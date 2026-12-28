@@ -18,11 +18,20 @@ const statements = new Set(
     ' ',
   ),
 );
+const continuationKeywords = new Set(
+  'let set show import include if else for in while as context and or not'.split(
+    ' ',
+  ),
+);
 
 interface Mode {
   kind: 'markup' | 'code';
   close?: string;
   statement?: boolean;
+  keyword?: string;
+  continuation?: boolean;
+  sawAssign?: boolean;
+  afterColon?: boolean;
 }
 
 interface TypstParserState {
@@ -66,18 +75,29 @@ function isPlainTypstMarkup(state: TypstParserState) {
   );
 }
 
+function setCodeContinuation(
+  mode: Mode | undefined,
+  continuation: boolean,
+  options?: { sawAssign?: boolean; afterColon?: boolean },
+) {
+  if (mode?.kind !== 'code' || mode.close) return;
+  mode.continuation = continuation;
+  if (options?.sawAssign) mode.sawAssign = true;
+  mode.afterColon = Boolean(options?.afterColon);
+}
+
 const typstParser: StreamParser<TypstParserState> = {
   startState: createTypstParserState,
   copyState: (state) => ({
     ...state,
-    modes: state.modes.slice(),
+    modes: state.modes.map((mode) => ({ ...mode })),
     emphasis: state.emphasis.slice(),
   }),
   mergeTokens: false,
   token(stream, state) {
     const plainState =
       !state.string && !state.raw && !state.math && !state.commentDepth;
-    if (stream.sol()) startTypstLine(state);
+    if (stream.sol()) startTypstLine(state, stream.string);
     const next = stream.peek() ?? '';
     const current = state.modes.at(-1);
     if (
@@ -103,6 +123,7 @@ const typstParser: StreamParser<TypstParserState> = {
         if (stream.peek() === '`') {
           if (backticks() === state.raw) {
             state.raw = 0;
+            if (!markup) setCodeContinuation(mode, false);
             break;
           }
         } else stream.next();
@@ -118,6 +139,7 @@ const typstParser: StreamParser<TypstParserState> = {
         if (stream.eat('\\')) stream.next();
         else if (stream.eat('"')) {
           state.string = false;
+          if (!markup) setCodeContinuation(mode, false);
           break;
         } else stream.next();
       }
@@ -140,6 +162,7 @@ const typstParser: StreamParser<TypstParserState> = {
     }
     if (stream.eat('$')) {
       state.math = !state.math;
+      if (!state.math && !markup) setCodeContinuation(mode, false);
       return 'string.special';
     }
     if (state.math) {
@@ -152,7 +175,9 @@ const typstParser: StreamParser<TypstParserState> = {
         !markup &&
         !mode?.close &&
         !mode?.statement &&
-        !/^\s*[.([]/.test(stream.string.slice(stream.pos))
+        !/^\s*(?:[([]|\.(?=[\p{L}_])|\/\*[\s\S]*?\*\/\s*(?:[([]|\.(?=[\p{L}_]))|\/\/)/u.test(
+          stream.string.slice(stream.pos),
+        )
       )
         state.modes.pop();
       return null;
@@ -161,13 +186,16 @@ const typstParser: StreamParser<TypstParserState> = {
       stream.next();
       state.modes.pop();
       const parent = state.modes.at(-1);
-      if (
-        parent?.kind === 'code' &&
-        !parent.close &&
-        !parent.statement &&
-        !stream.match(/^[.([]/, false)
-      )
-        state.modes.pop();
+      if (parent?.kind === 'code' && !parent.close) {
+        if (
+          !parent.statement &&
+          !stream.match(/^(?:[([]|[\t ]*\.(?=[\p{L}_]))/u, false)
+        ) {
+          state.modes.pop();
+        } else {
+          setCodeContinuation(parent, false);
+        }
+      }
       return 'punctuation bracket';
     }
     if (next === '#' && stream.eat('#')) {
@@ -177,15 +205,22 @@ const typstParser: StreamParser<TypstParserState> = {
         markup &&
         (name || /^(?:[([{<"\d]|\.\d)/.test(stream.string.slice(stream.pos)))
       ) {
-        state.modes.push({ kind: 'code', statement: statements.has(name) });
+        state.modes.push({
+          kind: 'code',
+          statement: statements.has(name),
+          keyword: statements.has(name) ? name : undefined,
+          continuation: continuationKeywords.has(name),
+        });
       }
       if (keywords.has(name)) return 'keyword';
       if (name && stream.match(/^\s*[([]/, false))
         return 'variableName.function';
       return name ? 'variableName' : 'punctuation';
     }
-    if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u))
+    if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u)) {
+      if (!markup) setCodeContinuation(mode, false);
       return markup ? 'tagName' : 'tagName atom';
+    }
     if (
       markup &&
       next === '@' &&
@@ -212,11 +247,18 @@ const typstParser: StreamParser<TypstParserState> = {
         stream.match(
           /^(?:0x[\da-fA-F]+|0o[0-7]+|0b[01]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:pt|mm|cm|in|em|deg|rad|fr|%)?)/,
         )
-      )
+      ) {
+        setCodeContinuation(mode, false);
         return 'number';
+      }
       const identifier = stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u);
       if (Array.isArray(identifier)) {
-        if (keywords.has(identifier[0])) return 'keyword';
+        const word = identifier[0];
+        if (keywords.has(word)) {
+          setCodeContinuation(mode, continuationKeywords.has(word));
+          return 'keyword';
+        }
+        setCodeContinuation(mode, false);
         if (stream.match(/^\s*[([]/, false)) return 'variableName.function';
         return 'variableName';
       }
@@ -262,6 +304,45 @@ const typstParser: StreamParser<TypstParserState> = {
       !stream.match(/^[\p{L}\p{N}]+/u)
     )
       stream.next();
+    if (!markup && mode && !mode.close) {
+      const ch = stream.current();
+      if (ch === ':') {
+        setCodeContinuation(mode, true, { afterColon: true });
+      } else if (ch === '=') {
+        const peek = stream.peek();
+        setCodeContinuation(mode, true, {
+          sawAssign: peek !== '=' && peek !== '>',
+        });
+      } else if (ch === '*') {
+        setCodeContinuation(
+          mode,
+          !(mode?.keyword === 'import' && mode.afterColon),
+        );
+      } else if (ch === '.') {
+        if (
+          !mode.statement &&
+          !/^(?:\/\*[\s\S]*?\*\/)*[\p{L}_]/u.test(
+            stream.string.slice(stream.pos),
+          )
+        ) {
+          state.modes.pop();
+        } else {
+          setCodeContinuation(mode, true);
+        }
+      } else if (
+        ch === ',' ||
+        ch === '+' ||
+        ch === '-' ||
+        ch === '/' ||
+        ch === '<' ||
+        ch === '>' ||
+        ch === '!'
+      ) {
+        setCodeContinuation(mode, true);
+      } else {
+        setCodeContinuation(mode, false);
+      }
+    }
     return (
       state.emphasis
         .map((marker) => (marker === '*' ? 'strong' : 'emphasis'))
@@ -276,14 +357,36 @@ const typstParser: StreamParser<TypstParserState> = {
 
 export const typstLanguage = StreamLanguage.define(typstParser);
 
-function startTypstLine(state: TypstParserState) {
+function isLineCodeContinuation(mode: Mode, lineText: string): boolean {
+  if (mode.continuation) return true;
+  if (/^[\t ]*\/\//.test(lineText)) return true;
+  if (/^[\t ]*\.(?=[\p{L}_])/u.test(lineText)) return true;
+  if (
+    (mode.keyword === 'import' || mode.keyword === 'show') &&
+    /^[\t ]*:(?!=)/.test(lineText)
+  ) {
+    return true;
+  }
+  if (
+    mode.keyword === 'let' &&
+    !mode.sawAssign &&
+    /^[\t ]*=(?![=>])/.test(lineText)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function startTypstLine(state: TypstParserState, lineText = '') {
   const plainState =
     !state.string && !state.raw && !state.math && !state.commentDepth;
   state.emphasis = [];
+  const top = state.modes.at(-1);
   if (
     plainState &&
-    state.modes.at(-1)?.kind === 'code' &&
-    !state.modes.at(-1)?.close
+    top?.kind === 'code' &&
+    !top.close &&
+    !isLineCodeContinuation(top, lineText)
   ) {
     state.modes.pop();
   }
@@ -303,7 +406,7 @@ export function* typstMarkupLines(doc: Text, through: number) {
   const state = createTypstParserState();
   for (let number = 1; number <= through; number++) {
     const line = doc.line(number);
-    startTypstLine(state);
+    startTypstLine(state, line.text);
     if (isPlainTypstMarkup(state)) yield line;
     scanTypstLine(line.text, state);
   }
@@ -322,7 +425,7 @@ export function isTypstMarkupRange(doc: Text, from: number, to: number) {
 
   for (let lineNumber = 1; lineNumber <= endLine; lineNumber++) {
     const line = doc.line(lineNumber);
-    startTypstLine(state);
+    startTypstLine(state, line.text);
 
     const fromCol = lineNumber === startLine ? from - line.from : -1;
     const toCol = lineNumber === endLine ? to - line.from : -1;
@@ -369,7 +472,7 @@ export function isTypstUnclosedRawSelection(
   if (!selected.includes('`')) return false;
   const state = createTypstParserState();
   for (const lineText of selected.split('\n')) {
-    startTypstLine(state);
+    startTypstLine(state, lineText);
     scanTypstLine(lineText, state);
   }
   return (

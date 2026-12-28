@@ -237,7 +237,7 @@ describe('typst-template generator', () => {
     const layout = components[0].content;
     expect(layout).toContain('#if toc [');
     expect(layout).toContain('#outline(indent: auto)');
-    expect(layout).toContain('#if abstract not in (none, "", []) [');
+    expect(layout).toContain('#if has-content(abstract) [');
     expect(layout).toContain('#abstract');
     expect(layout).toContain('#counter(page).update(1)');
     expect(layout).toContain(
@@ -575,14 +575,16 @@ describe('typst-template compilation with bundled Tinymist', () => {
         romanFrontMatter: true,
       };
       const pages = await templatePageText(options, (code) =>
-        code.replace(
-          '= Introduction',
-          '= Introduction\n\nINTRODUCTION BODY\n\n' +
-            Array.from(
-              { length: 75 },
-              (_, index) => `== Topic ${index + 1}`,
-            ).join('\n\n'),
-        ),
+        code
+          .replace('// Write your abstract here.', 'Summary of this paper.')
+          .replace(
+            '= Introduction',
+            '= Introduction\n\nINTRODUCTION BODY\n\n' +
+              Array.from(
+                { length: 75 },
+                (_, index) => `== Topic ${index + 1}`,
+              ).join('\n\n'),
+          ),
       );
       const mainPage = pages.findIndex((page) =>
         page.includes('INTRODUCTION BODY'),
@@ -780,6 +782,46 @@ describe('typst-template compilation with bundled Tinymist', () => {
       expect(withoutToc).toHaveLength(2);
       expect(withoutToc[1].join(' ')).toContain('Introduction');
       expect(withoutToc[1].at(-1)).toBe('1');
+    },
+  );
+
+  test.skipIf(!existsSync(bundled))(
+    'omits empty Abstract heading on freshly created split templates until content is added',
+    async () => {
+      for (const presetId of ['research-paper', 'apa'] as const) {
+        const options = applyTemplatePreset(
+          createDefaultTemplateOptions({
+            title: 'Starter Paper',
+            bibliography: false,
+          }),
+          presetId,
+        );
+        // Untouched starter abstract (`[\n  // Write your abstract here.\n]`) renders no Abstract heading or page.
+        const untouched = await templatePageText(options);
+        expect(untouched.flat().join(' ')).not.toContain('Abstract');
+
+        // Whitespace-only strings and blocks also stay hidden.
+        const whitespaceOnly = await templatePageText(options, (code) =>
+          code.replace(
+            '  abstract: [\n    // Write your abstract here.\n  ],',
+            '  abstract: [\n\n    // Comment\n  ],',
+          ),
+        );
+        expect(whitespaceOnly.flat().join(' ')).not.toContain('Abstract');
+
+        // Adding real abstract prose renders the heading and body cleanly.
+        const populated = await templatePageText(options, (code) =>
+          code.replace(
+            '// Write your abstract here.',
+            'This paper investigates Typst templates.',
+          ),
+        );
+        const populatedText = populated.flat().join(' ');
+        expect(populatedText).toContain('Abstract');
+        expect(populatedText).toContain(
+          'This paper investigates Typst templates.',
+        );
+      }
     },
   );
 

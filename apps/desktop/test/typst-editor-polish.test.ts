@@ -139,6 +139,176 @@ test('split templates resolve document language and exclude template controls fr
   ).toBe('de-CH');
 });
 
+test('scoped #set text(lang: ...) inside quotes or blocks does not hijack whole-document language', () => {
+  // Scoped foreign quotes without any top-level language setting stay undefined.
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      'English prose.\n#quote[\n  #set text(lang: "de")\n  Hallo Welt.\n]\n',
+    ).language,
+  ).toBeUndefined();
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      'English prose.\n#[#set text(lang: "fr") Bonjour le monde.]\n',
+    ).language,
+  ).toBeUndefined();
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      'English prose.\n#{ set text(lang: "de"); [Hallo] }\n#box({ set text(lang: "es"); [Hola] })\n',
+    ).language,
+  ).toBeUndefined();
+
+  // A chapter with a scoped foreign quote still inherits the root document's language.
+  const analyses = new Map([
+    [
+      'typst/main.typ',
+      analyzeTypstFile(
+        'typst/main.typ',
+        '#set text(lang: "en")\n#include "ch.typ"\n',
+      ),
+    ],
+    [
+      'typst/ch.typ',
+      analyzeTypstFile(
+        'typst/ch.typ',
+        'Chapter text.\n#quote[#set text(lang: "de") Zitat.]\n',
+      ),
+    ],
+  ]);
+  expect(analyses.get('typst/ch.typ')?.language).toBeUndefined();
+  expect(
+    resolveTypstDocumentLanguage('typst/ch.typ', 'typst/main.typ', analyses),
+  ).toBe('en');
+
+  // Top-level `#set text(lang: ...)` and top-level `#show: paper.with(lang: ...)` (single & multiline) still work.
+  expect(
+    analyzeTypstFile('typst/main.typ', '#set text(lang: "de")\nHallo.\n')
+      .language,
+  ).toBe('de');
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      '#set\n  text(\n    lang: "de",\n  )\nHallo.\n',
+    ).language,
+  ).toBe('de');
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      '#show: paper.with(lang: "de")\nHallo.\n',
+    ).language,
+  ).toBe('de');
+  expect(
+    analyzeTypstFile(
+      'typst/main.typ',
+      '#show: paper\n  .with(\n    lang: "de",\n  )\nHallo.\n',
+    ).language,
+  ).toBe('de');
+});
+
+test('multiline Typst statements stay in code mode across newlines while single-line expressions return to markup', () => {
+  // 1. Multiline #import (trailing colon, trailing comma, and keyword-before-newline)
+  const importColon = '#import "foo.typ":\n  bar,\n  baz\nNext paragraph.';
+  expect(tokens(importColon)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#import'],
+      ['string', '"foo.typ"'],
+      ['variableName', 'bar'],
+      ['variableName', 'baz'],
+    ]),
+  );
+  const importColonAnalysis = analyzeTypstFile('typst/main.typ', importColon);
+  expect(importColonAnalysis.imports).toEqual(['typst/foo.typ']);
+  expect(importColonAnalysis.words).toBe(2);
+
+  const importNewlinePath = '#import\n  "foo.typ": *\nNext paragraph.';
+  expect(tokens(importNewlinePath)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#import'],
+      ['string', '"foo.typ"'],
+    ]),
+  );
+  const importNewlineAnalysis = analyzeTypstFile(
+    'typst/main.typ',
+    importNewlinePath,
+  );
+  expect(importNewlineAnalysis.imports).toEqual(['typst/foo.typ']);
+  expect(importNewlineAnalysis.words).toBe(2);
+
+  // 2. Multiline #show: paper\n  .with(...)
+  const showWith =
+    '#show: paper\n  .with(\n    title: [My Paper],\n    lang: "de",\n  )\nNext paragraph.';
+  expect(tokens(showWith)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#show'],
+      ['variableName', 'paper'],
+      ['variableName.function', 'with'],
+      ['string', '"de"'],
+    ]),
+  );
+  const showWithAnalysis = analyzeTypstFile('typst/main.typ', showWith);
+  expect(showWithAnalysis.language).toBe('de');
+  expect(showWithAnalysis.otherWords).toBe(2);
+  expect(showWithAnalysis.words).toBe(2);
+
+  // 3. Multiline #let logo =\n  image("logo.png")
+  const letImage = '#let logo =\n  image("logo.png")\nNext paragraph.';
+  expect(tokens(letImage)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#let'],
+      ['variableName', 'logo'],
+      ['variableName.function', 'image'],
+      ['string', '"logo.png"'],
+    ]),
+  );
+  expect(analyzeTypstFile('typst/main.typ', letImage).words).toBe(2);
+
+  // 4. Multiline #show heading:\n  it => ...
+  const showHeading = '#show heading:\n  it =>\n    emph(it)\nNext paragraph.';
+  expect(tokens(showHeading)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#show'],
+      ['variableName', 'heading'],
+      ['variableName', 'it'],
+      ['variableName.function', 'emph'],
+    ]),
+  );
+  expect(analyzeTypstFile('typst/main.typ', showHeading).words).toBe(2);
+
+  // 5. Multiline #set
+  const setMultiline = '#set\n  text(\n    lang: "fr",\n  )\nNext paragraph.';
+  expect(tokens(setMultiline)).toEqual(
+    expect.arrayContaining([
+      ['keyword', '#set'],
+      ['variableName.function', 'text'],
+      ['string', '"fr"'],
+    ]),
+  );
+  const setAnalysis = analyzeTypstFile('typst/main.typ', setMultiline);
+  expect(setAnalysis.language).toBe('fr');
+  expect(setAnalysis.words).toBe(2);
+
+  // 6. Negative tests: complete single-line expressions return to markup cleanly
+  const emphThenProse = '#emph[hi]\nNext paragraph.';
+  expect(tokens(emphThenProse).filter(([, text]) => text === 'Next')).toEqual(
+    [],
+  );
+  expect(analyzeTypstFile('typst/main.typ', emphThenProse).words).toBe(3);
+
+  const letThenHeading = '#let x = 1\n= Heading\nBody text.';
+  expect(tokens(letThenHeading)).toContainEqual(['heading', '=']);
+  const letThenHeadingAnalysis = analyzeTypstFile(
+    'typst/main.typ',
+    letThenHeading,
+  );
+  expect(letThenHeadingAnalysis.otherWords).toBe(1);
+  expect(letThenHeadingAnalysis.words).toBe(2);
+
+  const sentenceDot = 'See #myvar.\nNext sentence.';
+  expect(analyzeTypstFile('typst/main.typ', sentenceDot).words).toBe(3);
+});
+
 test('chapters follow cyclic local imports only after checking explicit languages', () => {
   const analyses = new Map([
     ['main.typ', analyzeTypstFile('main.typ', '#import "theme.typ": paper')],

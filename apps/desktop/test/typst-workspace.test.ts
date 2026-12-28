@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectManager } from '../src/main/project-manager';
+import { clearMovedTypstPreviewStatus } from '../src/renderer/src/lib/stores/typst.svelte';
 import {
   buildTypstTree,
   canDropTypstEntry,
@@ -330,7 +331,19 @@ describe('typst workspace tree helpers', () => {
       '#bibliography(("../references.bib", "local.bib"), style: "styles/custom.csl")',
       '#bibliography(("local.bib",).map(p => "dir/" + p))',
       '#obj.read("key")',
+      '#obj\n  .read("key")',
+      '#obj .image("x")',
+      '#obj/*c*/.read("key")',
+      '#obj /* c1 */ . /* c2 */ read("key")',
+      '#obj // comment\n  .read("key")',
+      '#{ obj\n  .read("key") }',
+      '#foo.std.image("x")',
       '#std.image("assets/fig.png")',
+      '#std\n  .image("assets/fig.png")',
+      '#read("data.csv")',
+      'See @smith2024. #image("assets/fig.png")',
+      '#let logo =\n  image("assets/fig.png")',
+      '#import\n  "components/main-layout.typ": *',
       '#import "/typst/components/main-layout.typ": helper',
     ].join('\n');
 
@@ -346,6 +359,7 @@ describe('typst workspace tree helpers', () => {
       '// #import "components/main-layout.typ": ignored',
     );
     expect(afterComponentMove).toContain('#import "shared/layout.typ": paper');
+    expect(afterComponentMove).toContain('#import\n  "shared/layout.typ": *');
     expect(afterComponentMove).toContain(
       '#import "/typst/shared/layout.typ": helper',
     );
@@ -355,7 +369,7 @@ describe('typst workspace tree helpers', () => {
     );
 
     // Moving the document into a nested folder updates all relative paths,
-    // leaving packages, built-in citation styles, and root-anchored paths intact.
+    // leaving packages, built-in citation styles, method calls, and root-anchored paths intact.
     const afterDocMove = rewriteTypstMovedPaths(
       source,
       'typst/main.typ',
@@ -365,6 +379,9 @@ describe('typst workspace tree helpers', () => {
     );
     expect(afterDocMove).toContain(
       '#import "../components/main-layout.typ": paper',
+    );
+    expect(afterDocMove).toContain(
+      '#import\n  "../components/main-layout.typ": *',
     );
     expect(afterDocMove).toContain('#include "../chapters/intro.typ"');
     expect(afterDocMove).toContain('#image("../assets/fig.png", width: 80%)');
@@ -378,10 +395,91 @@ describe('typst workspace tree helpers', () => {
       '#bibliography(("local.bib",).map(p => "dir/" + p))',
     );
     expect(afterDocMove).toContain('#obj.read("key")');
+    expect(afterDocMove).toContain('#obj\n  .read("key")');
+    expect(afterDocMove).toContain('#obj .image("x")');
+    expect(afterDocMove).toContain('#obj/*c*/.read("key")');
+    expect(afterDocMove).toContain('#obj /* c1 */ . /* c2 */ read("key")');
+    expect(afterDocMove).toContain('#obj // comment\n  .read("key")');
+    expect(afterDocMove).toContain('#{ obj\n  .read("key") }');
+    expect(afterDocMove).toContain('#foo.std.image("x")');
     expect(afterDocMove).toContain('#std.image("../assets/fig.png")');
+    expect(afterDocMove).toContain('#std\n  .image("../assets/fig.png")');
+    expect(afterDocMove).toContain('#read("../data.csv")');
+    expect(afterDocMove).toContain(
+      'See @smith2024. #image("../assets/fig.png")',
+    );
+    expect(afterDocMove).toContain('#let logo =\n  image("../assets/fig.png")');
     expect(afterDocMove).toContain(
       '#import "/typst/components/main-layout.typ": helper',
     );
+  });
+
+  test('clears stale previewStatus entries on move instead of remapping dead proxy URLs', () => {
+    const statuses = {
+      'typst/main.typ': {
+        projectId: 'p1',
+        path: 'typst/main.typ',
+        status: 'ready' as const,
+        url: 'http://127.0.0.1:4100/old-main',
+      },
+      'typst/other.typ': {
+        projectId: 'p1',
+        path: 'typst/other.typ',
+        status: 'ready' as const,
+        url: 'http://127.0.0.1:4100/other',
+      },
+      'typst/chapters/ch1.typ': {
+        projectId: 'p1',
+        path: 'typst/chapters/ch1.typ',
+        status: 'ready' as const,
+        url: 'http://127.0.0.1:4100/old-ch1',
+      },
+      'typst/chapters2/ch2.typ': {
+        projectId: 'p1',
+        path: 'typst/chapters2/ch2.typ',
+        status: 'compiling' as const,
+      },
+    };
+
+    // Renaming a file drops its dying preview URL rather than copying it onto newPath.
+    const afterFileMove = clearMovedTypstPreviewStatus(
+      statuses,
+      'typst/main.typ',
+      'typst/renamed.typ',
+    );
+    expect(afterFileMove['typst/main.typ']).toBeUndefined();
+    expect(afterFileMove['typst/renamed.typ']).toBeUndefined();
+    expect(afterFileMove['typst/other.typ']).toEqual(
+      statuses['typst/other.typ'],
+    );
+
+    // Moving a folder drops nested preview statuses without touching sibling prefixes.
+    const afterFolderMove = clearMovedTypstPreviewStatus(
+      statuses,
+      'typst/chapters',
+      'typst/sections',
+    );
+    expect(afterFolderMove['typst/chapters/ch1.typ']).toBeUndefined();
+    expect(afterFolderMove['typst/sections/ch1.typ']).toBeUndefined();
+    expect(afterFolderMove['typst/chapters2/ch2.typ']).toEqual(
+      statuses['typst/chapters2/ch2.typ'],
+    );
+    expect(afterFolderMove['typst/main.typ']).toEqual(
+      statuses['typst/main.typ'],
+    );
+
+    // Moving onto a destination that had a stale status clears it too.
+    const clearedDest = clearMovedTypstPreviewStatus(
+      statuses,
+      'typst/fresh.typ',
+      'typst/main.typ',
+    );
+    expect(clearedDest['typst/main.typ']).toBeUndefined();
+
+    // Unrelated moves return the original reference unchanged.
+    expect(
+      clearMovedTypstPreviewStatus(statuses, 'typst/unused.typ', 'typst/z.typ'),
+    ).toBe(statuses);
   });
 });
 
@@ -462,6 +560,79 @@ describe('typst workspace filesystem moves and image imports', () => {
           await manager.readTypstAsset('typst/scratch.txt'),
         ),
       ).toContain('#import "../layout/main-layout.typ": paper');
+    } finally {
+      await manager.closeProject();
+    }
+  });
+
+  test('invalidates moved source, destination, and rewritten paths in VFS and commits rewrites transactionally', async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'ziegel-typst-vfs-')),
+    );
+    dirs.push(root);
+    const invalidated: string[][] = [];
+    const manager = new ProjectManager({
+      registryDir: join(root, 'registry'),
+      onTypstFilesCreated: (_projectId, _root, paths) => {
+        invalidated.push(paths);
+      },
+    });
+    const { path: projectRoot } = await manager.createProject(
+      join(root, 'project'),
+      'Project',
+    );
+    try {
+      await manager.createTypstFile('typst/standalone.typ', '= Standalone\n');
+      await manager.createTypstFile(
+        'typst/main.typ',
+        '#import "components/layout.typ": paper\n#show: paper\n',
+        [
+          {
+            path: 'typst/components/layout.typ',
+            content: '#let paper(body) = [#body]\n',
+          },
+          {
+            path: 'typst/chapters/ch1.typ',
+            content: '#import "../components/layout.typ": paper\n',
+          },
+        ],
+      );
+      invalidated.length = 0;
+
+      // Moving a file with no importers still invalidates both source and destination.
+      await manager.moveTypstEntry('typst/standalone.typ', 'typst/renamed.typ');
+      expect(invalidated).toHaveLength(1);
+      expect(invalidated[0]).toEqual(
+        expect.arrayContaining([
+          join(projectRoot, 'typst/standalone.typ'),
+          join(projectRoot, 'typst/renamed.typ'),
+        ]),
+      );
+      invalidated.length = 0;
+
+      // Moving a folder invalidates folder, nested files (old + new), and all rewritten importers.
+      await manager.moveTypstEntry('typst/components', 'typst/theme');
+      expect(invalidated).toHaveLength(1);
+      expect(invalidated[0]).toEqual(
+        expect.arrayContaining([
+          join(projectRoot, 'typst/components'),
+          join(projectRoot, 'typst/theme'),
+          join(projectRoot, 'typst/components/layout.typ'),
+          join(projectRoot, 'typst/theme/layout.typ'),
+          join(projectRoot, 'typst/main.typ'),
+          join(projectRoot, 'typst/chapters/ch1.typ'),
+        ]),
+      );
+      // Both importers were updated cleanly via commitFiles with no leftover transaction journal.
+      expect(await manager.readTypstFile('typst/main.typ')).toContain(
+        '#import "theme/layout.typ": paper',
+      );
+      expect(await manager.readTypstFile('typst/chapters/ch1.typ')).toContain(
+        '#import "../theme/layout.typ": paper',
+      );
+      expect(await readdir(join(projectRoot, '.ziegel'))).not.toContain(
+        '.ziegel-file-transaction',
+      );
     } finally {
       await manager.closeProject();
     }

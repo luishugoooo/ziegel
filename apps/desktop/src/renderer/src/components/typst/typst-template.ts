@@ -1172,7 +1172,26 @@ function templateParts(
     }
     frontMatter.push(
       options.splitComponents
-        ? `#if abstract not in (none, "", []) [\n${indentTypst(abstract.join('\n'))}\n]`
+        ? [
+            '#let has-content(value) = {',
+            '  if value in (none, "", []) {',
+            '    false',
+            '  } else if type(value) == str {',
+            '    value.trim() != ""',
+            '  } else if type(value) == content {',
+            '    if value.func() in ([ ].func(), parbreak) {',
+            '      false',
+            '    } else if value.has("children") {',
+            '      value.children.any(has-content)',
+            '    } else {',
+            '      true',
+            '    }',
+            '  } else {',
+            '    true',
+            '  }',
+            '}',
+            `#if has-content(abstract) [\n${indentTypst(abstract.join('\n'))}\n]`,
+          ].join('\n')
         : abstract.join('\n'),
     );
   }

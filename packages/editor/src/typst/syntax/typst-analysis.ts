@@ -1,7 +1,17 @@
 import type { TypstCitationForm, TypstCitationRef } from '@ziegel/shared';
+import {
+  findMatchingCodeClose,
+  isCodeBracketToken,
+  isTypstMemberAccessGap,
+  type ParsedTypstCallArg,
+  parseTypstCallArguments,
+  type TypstToken,
+  unquoteTypstString,
+} from './typst-helpers';
 import { typstLanguage } from './typst-syntax';
 
 export type { TypstCitationForm, TypstCitationRef };
+export { isCodeBracketToken };
 
 export interface TextSpan {
   from: number;
@@ -228,18 +238,6 @@ function splitSpansByRanges(
   return { inside, outside };
 }
 
-function unquoteTypstString(raw: string): string | null {
-  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return null;
-  return raw.slice(1, -1).replace(/\\(.)/g, '$1');
-}
-
-interface TypstToken {
-  name: string;
-  text: string;
-  from: number;
-  to: number;
-}
-
 export const ESCAPED_EMAIL_RE =
   /(?<![\p{L}\p{N}._%+\\/@-])[\p{L}\p{N}](?:[\p{L}\p{N}._%+-]*[\p{L}\p{N}])?\\?@[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)+(?!(?:\.[\p{L}\p{N}])|[\p{L}\p{N}_-])/gu;
 
@@ -268,31 +266,6 @@ function collectTypstTokens(doc: string): {
   return { tokens, excluded };
 }
 
-export function isCodeBracketToken(tok: TypstToken): boolean {
-  return (
-    tok.name === 'punctuation_bracket' || tok.name === 'punctuation_operator'
-  );
-}
-
-function findMatchingCodeClose(
-  tokens: readonly TypstToken[],
-  openIdx: number,
-  openChar: string,
-  closeChar: string,
-): number {
-  let depth = 1;
-  for (let j = openIdx + 1; j < tokens.length; j++) {
-    const tok = tokens[j];
-    if (!isCodeBracketToken(tok)) continue;
-    if (tok.text === openChar) depth++;
-    else if (tok.text === closeChar) {
-      depth--;
-      if (depth === 0) return j;
-    }
-  }
-  return -1;
-}
-
 const supplementBracketToken =
   /^(?:punctuation(?:_(?:bracket|operator))?|(?:strong|emphasis)(?:_(?:strong|emphasis))*)$/;
 
@@ -315,77 +288,7 @@ export function findTypstSupplementClose(
   return -1;
 }
 
-interface ParsedArg {
-  name?: string;
-  startIdx: number;
-  endIdx: number; // inclusive
-  valueStartIdx: number;
-  from: number;
-  to: number;
-}
-
-function parseCallArguments(
-  tokens: readonly TypstToken[],
-  openParenIdx: number,
-  closeParenIdx: number,
-): ParsedArg[] {
-  const args: ParsedArg[] = [];
-  let argStart = openParenIdx + 1;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-
-  const flush = (endIdx: number) => {
-    if (endIdx < argStart) return;
-    const first = tokens[argStart];
-    const second = argStart + 1 <= endIdx ? tokens[argStart + 1] : undefined;
-    if (first.name === 'variableName' && second?.text === ':') {
-      const valueStartIdx = argStart + 2;
-      if (valueStartIdx <= endIdx) {
-        args.push({
-          name: first.text,
-          startIdx: argStart,
-          endIdx,
-          valueStartIdx,
-          from: tokens[valueStartIdx].from,
-          to: tokens[endIdx].to,
-        });
-      }
-    } else {
-      args.push({
-        startIdx: argStart,
-        endIdx,
-        valueStartIdx: argStart,
-        from: first.from,
-        to: tokens[endIdx].to,
-      });
-    }
-  };
-
-  for (let j = openParenIdx + 1; j < closeParenIdx; j++) {
-    const tok = tokens[j];
-    if (isCodeBracketToken(tok)) {
-      if (tok.text === '(') parenDepth++;
-      else if (tok.text === ')' && parenDepth > 0) parenDepth--;
-      else if (tok.text === '[') bracketDepth++;
-      else if (tok.text === ']' && bracketDepth > 0) bracketDepth--;
-      else if (tok.text === '{') braceDepth++;
-      else if (tok.text === '}' && braceDepth > 0) braceDepth--;
-    } else if (
-      parenDepth === 0 &&
-      bracketDepth === 0 &&
-      braceDepth === 0 &&
-      tok.text === ','
-    ) {
-      flush(j - 1);
-      argStart = j + 1;
-    }
-  }
-  flush(closeParenIdx - 1);
-  return args;
-}
-
-function citationKey(tokens: readonly TypstToken[], arg: ParsedArg) {
+function citationKey(tokens: readonly TypstToken[], arg: ParsedTypstCallArg) {
   if (arg.name && arg.name !== 'key' && arg.name !== 'target') return;
   const i = arg.valueStartIdx;
   const start = tokens[i];
@@ -412,7 +315,7 @@ export function citationArguments(tokens: readonly TypstToken[]) {
   if (tokens[0]?.text !== '(') return;
   const close = findMatchingCodeClose(tokens, 0, '(', ')');
   if (close < 0) return;
-  const args = parseCallArguments(tokens, 0, close);
+  const args = parseTypstCallArguments(tokens, 0, close);
   for (const arg of args) {
     const key = citationKey(tokens, arg);
     if (key)
@@ -451,7 +354,8 @@ function resolveFunctionCall(
   if (
     prev &&
     prev.name === 'variableName' &&
-    doc.slice(prev.to, fnTok.from) === '.'
+    !fnTok.text.startsWith('#') &&
+    isTypstMemberAccessGap(doc, prev.to, fnTok.from)
   ) {
     const owner = prev.text.startsWith('#') ? prev.text.slice(1) : prev.text;
     name = `${owner}.${baseName}`;
@@ -538,6 +442,45 @@ function pushStringSpan(target: TextSpan[], tok: TypstToken) {
   }
 }
 
+const CONTINUATION_SHOW_TOKENS = new Set([
+  '=',
+  '>',
+  ':',
+  ',',
+  '+',
+  '-',
+  '*',
+  '/',
+  'set',
+  'show',
+  'let',
+  'if',
+  'else',
+  'for',
+  'in',
+  'while',
+  'context',
+  'and',
+  'or',
+  'not',
+]);
+
+function isMultilineContinuationToken(
+  doc: string,
+  prevTok: TypstToken | undefined,
+  tok: TypstToken,
+): boolean {
+  if (!prevTok) return false;
+  if (CONTINUATION_SHOW_TOKENS.has(prevTok.text)) return true;
+  if (
+    !tok.text.startsWith('#') &&
+    isTypstMemberAccessGap(doc, prevTok.to, tok.from)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function findShowRuleStatementEnd(
   doc: string,
   tokens: readonly TypstToken[],
@@ -548,6 +491,7 @@ function findShowRuleStatementEnd(
   let braceDepth = 0;
   let sawBodyToken = false;
   let end = tokens[colonIdx].to;
+  let prevTok: TypstToken | undefined = tokens[colonIdx];
 
   for (let j = colonIdx + 1; j < tokens.length; j++) {
     const tok = tokens[j];
@@ -557,7 +501,8 @@ function findShowRuleStatementEnd(
       parenDepth === 0 &&
       bracketDepth === 0 &&
       braceDepth === 0 &&
-      gap.includes('\n')
+      gap.includes('\n') &&
+      !isMultilineContinuationToken(doc, prevTok, tok)
     ) {
       break;
     }
@@ -580,6 +525,7 @@ function findShowRuleStatementEnd(
       else if (tok.text === '}' && braceDepth > 0) braceDepth--;
     }
     end = tok.to;
+    prevTok = tok;
   }
   return end;
 }
@@ -632,7 +578,7 @@ function extractStructureFromTokens(
     if (tok.name === 'keyword' && (tok.text === '#set' || tok.text === 'set')) {
       const call = resolveFunctionCall(doc, tokens, i + 1);
       if (call && call.openParenIdx !== -1) {
-        const args = parseCallArguments(
+        const args = parseTypstCallArguments(
           tokens,
           call.openParenIdx,
           call.closeParenIdx,
@@ -696,7 +642,9 @@ function extractStructureFromTokens(
             bracketDepth === 0 &&
             braceDepth === 0 &&
             (t.text === ';' ||
-              (j > i + 2 && doc.slice(tokens[j - 1].to, t.from).includes('\n')))
+              (j > i + 2 &&
+                doc.slice(tokens[j - 1].to, t.from).includes('\n') &&
+                !isMultilineContinuationToken(doc, tokens[j - 1], t)))
           ) {
             break;
           }
@@ -709,7 +657,7 @@ function extractStructureFromTokens(
             const call = resolveFunctionCall(doc, tokens, j);
             if (call) {
               if (call.openParenIdx !== -1) {
-                for (const arg of parseCallArguments(
+                for (const arg of parseTypstCallArguments(
                   tokens,
                   call.openParenIdx,
                   call.closeParenIdx,
@@ -759,7 +707,10 @@ function extractStructureFromTokens(
           parenDepth === 0 &&
           bracketDepth === 0 &&
           braceDepth === 0 &&
-          doc.slice(tokens[j - 1].to, t.from).includes('\n')
+          j > i + 1 &&
+          t.text !== ':' &&
+          doc.slice(tokens[j - 1].to, t.from).includes('\n') &&
+          !isMultilineContinuationToken(doc, tokens[j - 1], t)
         ) {
           break;
         }
@@ -801,7 +752,7 @@ function extractStructureFromTokens(
       if (OTHER_FUNCTIONS.has(call.name)) {
         otherRanges.push([call.callFrom, call.callTo]);
         if (call.openParenIdx !== -1) {
-          const args = parseCallArguments(
+          const args = parseTypstCallArguments(
             tokens,
             call.openParenIdx,
             call.closeParenIdx,
@@ -826,7 +777,7 @@ function extractStructureFromTokens(
 
       // `#quote(attribution: ...)[...]`: attribution is citation/other, quote body stays body text.
       if (call.name === 'quote' && call.openParenIdx !== -1) {
-        const args = parseCallArguments(
+        const args = parseTypstCallArguments(
           tokens,
           call.openParenIdx,
           call.closeParenIdx,
@@ -898,7 +849,7 @@ function extractStructureFromTokens(
 
       if (call.name === 'cite' || call.name === 'ref') {
         wordExcluded.push([call.callFrom, call.callTo]);
-        const args = parseCallArguments(
+        const args = parseTypstCallArguments(
           tokens,
           call.openParenIdx,
           call.closeParenIdx,
@@ -950,7 +901,7 @@ function extractStructureFromTokens(
 
       // `#quote(attribution: <key>)`
       if (call.name === 'quote') {
-        const args = parseCallArguments(
+        const args = parseTypstCallArguments(
           tokens,
           call.openParenIdx,
           call.closeParenIdx,
@@ -1024,7 +975,11 @@ function languageFromNamedArgs(
 ): string | undefined {
   let lang: string | undefined;
   let region: string | undefined;
-  for (const arg of parseCallArguments(tokens, openParenIdx, closeParenIdx)) {
+  for (const arg of parseTypstCallArguments(
+    tokens,
+    openParenIdx,
+    closeParenIdx,
+  )) {
     if (arg.valueStartIdx !== arg.endIdx) continue;
     const tok = tokens[arg.valueStartIdx];
     if (tok.name !== 'string') continue;
@@ -1042,7 +997,6 @@ function detectTypstLanguageFromTokens(
 ): string | undefined {
   const langVars = new Map<string, string | undefined>();
   let showLang: string | undefined;
-  let nestedSetLang: string | undefined;
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
@@ -1066,9 +1020,8 @@ function detectTypstLanguageFromTokens(
             const explicit = languageFromNamedArgs(tokens, i + 2, close);
             if (explicit) {
               if (atTopLevel) return explicit;
-              if (!nestedSetLang) nestedSetLang = explicit;
             } else {
-              const args = parseCallArguments(tokens, i + 2, close);
+              const args = parseTypstCallArguments(tokens, i + 2, close);
               let literalRegion: string | undefined;
               let langVar: string | undefined;
               for (const arg of args) {
@@ -1102,7 +1055,9 @@ function detectTypstLanguageFromTokens(
             bDepth === 0 &&
             cDepth === 0 &&
             (t.text === ';' ||
-              (j > i + 2 && doc.slice(tokens[j - 1].to, t.from).includes('\n')))
+              (j > i + 2 &&
+                doc.slice(tokens[j - 1].to, t.from).includes('\n') &&
+                !isMultilineContinuationToken(doc, tokens[j - 1], t)))
           ) {
             break;
           }
@@ -1149,7 +1104,6 @@ function detectTypstLanguageFromTokens(
   }
 
   if (showLang) return showLang;
-  if (nestedSetLang) return nestedSetLang;
 
   if (langVars.size > 0) {
     for (let i = 0; i < tokens.length - 2; i++) {
