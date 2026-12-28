@@ -54,6 +54,8 @@ import {
   parseHighlightRectFlag,
 } from './pdf-anchor';
 import {
+  acquireProjectLock,
+  assertStandaloneProjectWritable,
   atomicWrite,
   canonicalProjectRoot,
   findNearestProjectRoot,
@@ -84,6 +86,7 @@ export { runCiteCommand, runCreateCommand, runTagsCommand } from './library';
 function formatSourceSummaryLine(
   source: SourceItem,
   collectionsById: ReadonlyMap<string, string>,
+  readerKey: string | null,
 ): string {
   const authors = formatSourceAuthors(source);
   const metaParts = [
@@ -95,7 +98,7 @@ function formatSourceSummaryLine(
       ? `(${source.collectionIds.map((id) => collectionsById.get(id) ?? id).join(', ')})`
       : '',
   ].filter(Boolean);
-  const readMarker = isSourceRead(source) ? '✓' : '·';
+  const readMarker = isSourceRead(source, readerKey) ? '✓' : '·';
   return `${readMarker} ${source.title}  —  ${metaParts.join(' · ')}`;
 }
 
@@ -142,41 +145,47 @@ export async function runInitCommand(
     );
   }
 
-  const agentsPath = await projectPath(root, 'AGENTS.md');
-  let existing: string | undefined;
+  await assertStandaloneProjectWritable(root);
+  const releaseLock = await acquireProjectLock(root);
   try {
-    existing = await readFile(agentsPath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-  }
-
-  if (existing !== undefined) {
-    if (!isManagedProjectAgentsMd(existing) && !globals.force) {
-      throw new CliError(
-        `A custom AGENTS.md already exists at ${agentsPath}. Pass --force to overwrite it.`,
-        1,
-        'AGENTS_MD_EXISTS',
-      );
+    const agentsPath = await projectPath(root, 'AGENTS.md');
+    let existing: string | undefined;
+    try {
+      existing = await readFile(agentsPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }
-    if (existing === PROJECT_AGENTS_MD) {
-      emit(
-        io,
-        globals,
-        { ok: true, path: agentsPath, status: 'unchanged' },
-        () => `AGENTS.md is already up to date (${agentsPath})`,
-      );
-      return;
-    }
-  }
 
-  await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
-  const status = existing === undefined ? 'created' : 'updated';
-  emit(
-    io,
-    globals,
-    { ok: true, path: agentsPath, status },
-    () => `${status === 'created' ? 'Created' : 'Updated'} ${agentsPath}`,
-  );
+    if (existing !== undefined) {
+      if (!isManagedProjectAgentsMd(existing) && !globals.force) {
+        throw new CliError(
+          `A custom AGENTS.md already exists at ${agentsPath}. Pass --force to overwrite it.`,
+          1,
+          'AGENTS_MD_EXISTS',
+        );
+      }
+      if (existing === PROJECT_AGENTS_MD) {
+        emit(
+          io,
+          globals,
+          { ok: true, path: agentsPath, status: 'unchanged' },
+          () => `AGENTS.md is already up to date (${agentsPath})`,
+        );
+        return;
+      }
+    }
+
+    await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+    const status = existing === undefined ? 'created' : 'updated';
+    emit(
+      io,
+      globals,
+      { ok: true, path: agentsPath, status },
+      () => `${status === 'created' ? 'Created' : 'Updated'} ${agentsPath}`,
+    );
+  } finally {
+    await releaseLock();
+  }
 }
 
 export async function runStatusCommand(
@@ -275,6 +284,7 @@ export async function runSourcesCommand(
       smartCollection: stringFlag(parsed, 'smart-collection'),
       read,
       query: stringFlag(parsed, 'query') ?? parsed.positionals.join(' ').trim(),
+      readerKey: workspace.readActor,
     });
     const type = stringFlag(parsed, 'type');
     const year = stringFlag(parsed, 'year');
@@ -316,7 +326,7 @@ export async function runSourcesCommand(
           venue: s.venue,
           tags: s.tags,
           collectionIds: s.collectionIds,
-          read: isSourceRead(s),
+          read: isSourceRead(s, workspace.readActor),
           attachmentKinds: s.attachments.map((a) => a.kind),
           hasAttachment: sourceAttachments(s).length > 0,
           highlightCount: s.highlights.length,
@@ -325,7 +335,13 @@ export async function runSourcesCommand(
       () =>
         sources.length
           ? sources
-              .map((s) => formatSourceSummaryLine(s, collectionsById))
+              .map((s) =>
+                formatSourceSummaryLine(
+                  s,
+                  collectionsById,
+                  workspace.readActor,
+                ),
+              )
               .join('\n')
           : 'No matching sources.',
     );
@@ -351,7 +367,7 @@ export async function runSourcesCommand(
         mode: workspace.mode,
         source,
         collections,
-        read: isSourceRead(source),
+        read: isSourceRead(source, workspace.readActor),
       },
       () => {
         const lines = [
@@ -366,7 +382,7 @@ export async function runSourcesCommand(
           ...(source.venue ? [`Venue:       ${source.venue}`] : []),
           ...(source.doi ? [`DOI:         ${source.doi}`] : []),
           ...(source.url ? [`URL:         ${source.url}`] : []),
-          `Read:        ${isSourceRead(source) ? 'yes' : 'no'}`,
+          `Read:        ${isSourceRead(source, workspace.readActor) ? 'yes' : 'no'}`,
           `Tags:        ${source.tags.length ? source.tags.join(', ') : '(none)'}`,
           `Collections: ${collections.length ? collections.map((c) => c.name).join(', ') : '(none)'}`,
           `Attachments: ${
@@ -610,6 +626,7 @@ export async function runSourcesCommand(
       collection,
       smartCollection,
       tags,
+      readerKey: workspace.readActor,
     }).filter((s) => !selected.size || selected.has(s.id));
     const targetIds = targets.map((s) => s.id);
     if (action !== 'tag') {
@@ -752,7 +769,11 @@ export async function runSourcesCommand(
     emit(
       io,
       globals,
-      { mode: workspace.mode, source: updated, read: isSourceRead(updated) },
+      {
+        mode: workspace.mode,
+        source: updated,
+        read: isSourceRead(updated, workspace.readActor),
+      },
       () => `Updated ${updated.citekey} (${updated.title})`,
     );
     return;
@@ -1217,14 +1238,19 @@ export async function runSmartCollectionsCommand(
         count: list.length,
         smartCollections: list.map((sc) => ({
           ...sc,
-          matchCount: evaluateSmartCollection(data, sc).length,
+          matchCount: evaluateSmartCollection(data, sc, workspace.readActor)
+            .length,
         })),
       },
       () =>
         list.length
           ? list
               .map((sc) => {
-                const count = evaluateSmartCollection(data, sc).length;
+                const count = evaluateSmartCollection(
+                  data,
+                  sc,
+                  workspace.readActor,
+                ).length;
                 const rulesDesc = sc.rules
                   .map((r) => `${r.field} ${r.operator} ${r.value}`.trim())
                   .join(sc.match === 'all' ? ' AND ' : ' OR ');
@@ -1272,7 +1298,7 @@ export async function runSmartCollectionsCommand(
       throw new CliError('Invalid smart collection definition.');
     }
     await workspace.bulkSources({ kind: 'saveFilter', filter });
-    const matches = evaluateSmartCollection(data, filter);
+    const matches = evaluateSmartCollection(data, filter, workspace.readActor);
     emit(
       io,
       globals,
@@ -1331,7 +1357,7 @@ export async function runSmartCollectionsCommand(
       throw new CliError('Invalid smart collection definition.');
     }
     await workspace.bulkSources({ kind: 'saveFilter', filter: updated });
-    const matches = evaluateSmartCollection(data, updated);
+    const matches = evaluateSmartCollection(data, updated, workspace.readActor);
     emit(
       io,
       globals,
@@ -1378,7 +1404,7 @@ export async function runSmartCollectionsCommand(
     }
     const { data } = await workspace.load(false);
     const filter = resolveSmartCollection(data.smartCollections, selector);
-    const sources = evaluateSmartCollection(data, filter);
+    const sources = evaluateSmartCollection(data, filter, workspace.readActor);
     const collectionsById = new Map(
       data.collections.map((c) => [c.id, c.name]),
     );
@@ -1397,13 +1423,19 @@ export async function runSmartCollectionsCommand(
           year: s.year,
           authors: s.authors,
           tags: s.tags,
-          read: isSourceRead(s),
+          read: isSourceRead(s, workspace.readActor),
         })),
       },
       () =>
         sources.length
           ? sources
-              .map((s) => formatSourceSummaryLine(s, collectionsById))
+              .map((s) =>
+                formatSourceSummaryLine(
+                  s,
+                  collectionsById,
+                  workspace.readActor,
+                ),
+              )
               .join('\n')
           : `Smart collection "${filter.name}" matched 0 sources.`,
     );
@@ -1717,15 +1749,12 @@ export async function runNotesCommand(
     const { data, notes } = await workspace.load();
     validateEmbeds(data, embedIds);
     const note = resolveNote(notes, selector);
-    const existing = await workspace.readNote(note.path);
     const blocks: string[] = [];
     if (appendText) blocks.push(appendText.trim());
     for (const id of embedIds) {
       blocks.push(formatHighlightEmbed(id.trim()));
     }
-    const separator = existing.trimEnd().length ? '\n\n' : '';
-    const updatedContent = `${existing.trimEnd()}${separator}${blocks.join('\n\n')}\n`;
-    const updated = await workspace.writeNote(note.path, updatedContent);
+    const updated = await workspace.appendNote(note.path, blocks.join('\n\n'));
     emit(
       io,
       globals,
@@ -1796,9 +1825,10 @@ export async function runSearchCommand(
   const requested = selector
     ? resolveSource(data.sources, selector)
     : undefined;
-  const sources = filterSources(data, scope).filter(
-    (s) => !requested || s.id === requested.id,
-  );
+  const sources = filterSources(data, {
+    ...scope,
+    readerKey: workspace.readActor,
+  }).filter((s) => !requested || s.id === requested.id);
   const index = new ProjectSearchIndex();
   const warnings: string[] = [];
   const files = new Map<string, { source: SourceItem; hash?: string }>();

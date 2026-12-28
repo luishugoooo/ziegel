@@ -560,6 +560,8 @@ if (!app.requestSingleInstanceLock()) {
         runtimeFilePath: join(registryDir, 'cli-bridge.json'),
         version: app.getVersion(),
         authToken: connectorToken,
+        getReadActor: () => sync.getReadActor(),
+        getHighlightAuthor: () => sync.getHighlightAuthor(),
         onOpenSource: (source) =>
           deepLinks.dispatch({ kind: 'source', ...source }),
         onError: (error) => console.warn('Ziegel connector:', error.message),

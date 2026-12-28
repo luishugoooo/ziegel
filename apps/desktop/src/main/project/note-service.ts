@@ -176,10 +176,10 @@ export class NoteService {
     return this.commands.runRead(() => this.list(this.commands.active()));
   }
 
-  readNote(path: string) {
+  readNote(path: string, projectId?: string) {
     return this.commands.runRead(async () =>
       readFile(
-        await projectPath(this.commands.active().path, path, 'notes'),
+        await projectPath(this.commands.active(projectId).path, path, 'notes'),
         'utf8',
       ),
     );
@@ -257,9 +257,10 @@ export class NoteService {
     content: string,
     create: boolean,
     collectionId?: string,
+    projectId?: string,
   ): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
+      const project = this.commands.active(projectId);
       const text = create
         ? await this.initializeNoteIdentity(project, path, content)
         : content;
@@ -268,20 +269,50 @@ export class NoteService {
     });
   }
 
-  createNote(path: string, content = '', collectionId?: string) {
-    return this.writeNoteFile(path, content, true, collectionId);
+  createNote(
+    path: string,
+    content = '',
+    collectionId?: string,
+    projectId?: string,
+  ) {
+    return this.writeNoteFile(path, content, true, collectionId, projectId);
   }
 
-  writeNote(path: string, content: string) {
-    return this.writeNoteFile(path, content, false);
+  writeNote(path: string, content: string, projectId?: string) {
+    return this.writeNoteFile(path, content, false, undefined, projectId);
+  }
+
+  appendNote(
+    path: string,
+    addition: string,
+    projectId?: string,
+  ): Promise<NoteSummary> {
+    return this.commands.run(async () => {
+      const project = this.commands.active(projectId);
+      this.commands.assertWritable(project);
+      const trimmedAddition = addition.trim();
+      if (!trimmedAddition) {
+        throw new Error('Content to append cannot be empty.');
+      }
+      const absolute = await projectPath(project.path, path, 'notes');
+      if (!(await fileInfo(absolute))?.isFile()) {
+        throw new Error(`File not found: ${path}`);
+      }
+      const existing = await readFile(absolute, 'utf8');
+      const separator = existing.trimEnd().length ? '\n\n' : '';
+      const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
+      await this.writeDocument(project, path, content, false);
+      return this.cached(project, path) ?? this.summary(project, path);
+    });
   }
 
   updateNoteCollections(
     path: string,
     collectionIds: string[],
+    projectId?: string,
   ): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
+      const project = this.commands.active(projectId);
       this.commands.assertWritable(project);
       const absolute = await projectPath(project.path, path, 'notes');
       if (!(await fileInfo(absolute)))

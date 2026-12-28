@@ -3,11 +3,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
   Collection,
-  ConnectorStatusResponse,
   NoteSummary,
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared/cli';
+import { isPidAlive } from '@ziegel/shared/project-files';
 import {
   type BridgeConfig,
   type BridgeProjectSnapshot,
@@ -98,24 +98,33 @@ export async function discoverBridgeCandidates(options: {
   }
 
   for (const dir of candidateUserDataDirs(options.env)) {
-    const settings = await readJsonFile<{ connectorToken?: string }>(
-      join(dir, 'settings.json'),
-    );
-    const token = explicitToken || settings?.connectorToken?.trim();
-    if (!token) continue;
     const runtime = await readJsonFile<BridgeRuntimeDescriptor>(
       join(dir, 'cli-bridge.json'),
     );
+    if (!runtime) continue;
     if (
-      runtime &&
-      (!Number.isInteger(runtime.port) ||
-        runtime.port < 1 ||
-        runtime.port > 65535)
-    )
-      throw new CliError('Invalid desktop bridge port.', 1, 'BRIDGE_ERROR');
+      !Number.isInteger(runtime.port) ||
+      runtime.port < 1 ||
+      runtime.port > 65535
+    ) {
+      if (explicitUrl || explicitToken) {
+        throw new CliError('Invalid desktop bridge port.', 1, 'BRIDGE_ERROR');
+      }
+      continue;
+    }
+    if (
+      !explicitUrl &&
+      !explicitToken &&
+      typeof runtime.pid === 'number' &&
+      !isPidAlive(runtime.pid)
+    ) {
+      continue;
+    }
+    const token = explicitToken || runtime.token?.trim();
+    if (!token) continue;
     const url = explicitUrl
       ? explicitUrl.replace(/\/+$/, '')
-      : `http://127.0.0.1:${runtime?.port ?? DEFAULT_BRIDGE_PORT}`;
+      : `http://127.0.0.1:${runtime.port}`;
     candidates.push({
       url,
       token,
@@ -124,20 +133,41 @@ export async function discoverBridgeCandidates(options: {
     });
   }
 
+  if (candidates.length === 0 && explicitToken) {
+    candidates.push({
+      url: (explicitUrl ?? `http://127.0.0.1:${DEFAULT_BRIDGE_PORT}`).replace(
+        /\/+$/,
+        '',
+      ),
+      token: explicitToken,
+      source: options.bridgeToken || options.bridgeUrl ? 'flag' : 'env',
+    });
+  }
+
   return candidates;
 }
 
 export interface BridgeProbeResult {
   config: BridgeConfig;
-  status: ConnectorStatusResponse;
   activeProject: BridgeProjectSnapshot | null;
+}
+
+class BridgeHttpError extends CliError {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly isZiegelConnector: boolean,
+    code?: string,
+  ) {
+    super(message, 1, code);
+  }
 }
 
 async function fetchJson<T>(
   config: BridgeConfig,
   path: string,
   init: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {},
-): Promise<T> {
+): Promise<{ data: T; isZiegelConnector: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
@@ -166,6 +196,8 @@ async function fetchJson<T>(
             : undefined,
       signal: controller.signal,
     });
+    const isZiegelConnector =
+      response.headers.get('x-ziegel-connector') === '1';
     const text = await response.text();
     let parsed: unknown;
     try {
@@ -181,10 +213,15 @@ async function fetchJson<T>(
         typeof (parsed as { error?: unknown }).error === 'string'
           ? (parsed as { error: string }).error
           : `Bridge request failed with HTTP ${response.status}.`;
-      throw new CliError(
+      throw new BridgeHttpError(
         errorMessage,
-        1,
-        response.status === 409 ? 'BRIDGE_CONFLICT' : 'BRIDGE_ERROR',
+        response.status,
+        isZiegelConnector,
+        response.status === 401
+          ? 'BRIDGE_AUTH'
+          : response.status === 409
+            ? 'BRIDGE_CONFLICT'
+            : 'BRIDGE_ERROR',
       );
     }
     if (
@@ -193,12 +230,13 @@ async function fetchJson<T>(
       !('ok' in parsed) ||
       parsed.ok !== true
     )
-      throw new CliError(
+      throw new BridgeHttpError(
         'Invalid response from Ziegel Desktop.',
-        1,
+        response.status,
+        isZiegelConnector,
         'BRIDGE_ERROR',
       );
-    return parsed as T;
+    return { data: parsed as T, isZiegelConnector };
   } finally {
     clearTimeout(timer);
   }
@@ -211,54 +249,53 @@ export async function probeBridge(options: {
 }): Promise<BridgeProbeResult | undefined> {
   const candidates = await discoverBridgeCandidates(options);
   let failure: unknown;
-  const explicit =
+  const explicit = Boolean(
     options.bridgeUrl ||
-    options.bridgeToken ||
-    options.env.ZIEGEL_BRIDGE_URL ||
-    options.env.ZIEGEL_BRIDGE_TOKEN;
+      options.bridgeToken ||
+      options.env.ZIEGEL_BRIDGE_URL ||
+      options.env.ZIEGEL_BRIDGE_TOKEN,
+  );
   for (const config of candidates) {
     try {
-      const status = await fetchJson<ConnectorStatusResponse>(
-        config,
-        '/api/status',
-        { timeoutMs: PROBE_TIMEOUT_MS },
-      );
-      if (!status.authenticated)
-        throw new CliError(
-          'Ziegel Desktop rejected the bridge token.',
-          1,
-          'BRIDGE_AUTH',
-        );
-      const projectResponse = await fetchJson<{
+      const { data: projectResponse, isZiegelConnector } = await fetchJson<{
         ok: true;
+        app?: string;
+        version?: string;
         project: BridgeProjectSnapshot | null;
-      }>(config, '/api/cli/project');
+      }>(config, '/api/cli/project', { timeoutMs: PROBE_TIMEOUT_MS });
+      if (!isZiegelConnector && projectResponse.app !== 'ziegel') {
+        throw new BridgeHttpError(
+          'Endpoint is not a Ziegel Desktop bridge.',
+          200,
+          false,
+          'BRIDGE_ERROR',
+        );
+      }
       if (
         projectResponse.project !== null &&
         !projectResponse.project?.project?.meta?.id
-      )
-        throw new CliError(
+      ) {
+        throw new BridgeHttpError(
           'Invalid project response from Ziegel Desktop.',
-          1,
+          200,
+          isZiegelConnector,
           'BRIDGE_ERROR',
         );
+      }
       return {
         config,
-        status,
         activeProject: projectResponse.project ?? null,
       };
     } catch (error) {
-      // A refused connection is normal when the desktop app is closed.
-      const e = error as { code?: string; cause?: { code?: string } };
-      if (
-        explicit ||
-        (e.code !== 'ECONNREFUSED' && e.cause?.code !== 'ECONNREFUSED')
-      )
+      if (explicit) {
         failure = error;
+      }
+      // In auto-discovery mode, connection errors, timeouts, or a non-Ziegel
+      // service occupying the port fall back cleanly to standalone mode.
     }
   }
   if (failure instanceof CliError) throw failure;
-  if (explicit || failure)
+  if (explicit)
     throw new CliError(
       'Could not verify Ziegel Desktop. Check bridge settings and retry.',
       1,
@@ -274,16 +311,16 @@ export class BridgeClient {
   ) {}
 
   private async uploadPdf(bytes: Uint8Array) {
-    const uploaded = await fetchJson<{ uploadId: string }>(
+    const { data: uploaded } = await fetchJson<{ uploadId: string }>(
       this.config,
-      '/api/attachment-uploads/pdf',
+      '/api/cli/attachment-uploads/pdf',
       { method: 'POST', body: bytes, timeoutMs: 60000 },
     );
     return uploaded.uploadId;
   }
 
   async addSources(sources: SourceItem[], pdf?: Uint8Array) {
-    const response = await fetchJson<{ sources: SourceItem[] }>(
+    const { data: response } = await fetchJson<{ sources: SourceItem[] }>(
       this.config,
       '/api/cli/sources/add',
       {
@@ -301,7 +338,7 @@ export class BridgeClient {
   }
 
   async attachPdf(sourceId: string, pdf: Uint8Array, pdfName?: string) {
-    const response = await fetchJson<{ source: SourceItem }>(
+    const { data: response } = await fetchJson<{ source: SourceItem }>(
       this.config,
       '/api/cli/sources/attach',
       {
@@ -323,27 +360,23 @@ export class BridgeClient {
     changes?: CliSourceUpdateFields,
     read?: boolean,
   ): Promise<SourceItem> {
-    const response = await fetchJson<{ ok: true; source: SourceItem }>(
-      this.config,
-      '/api/cli/sources/update',
-      {
-        method: 'POST',
-        body: { projectId: this.projectId, sourceId, changes, read },
-      },
-    );
+    const { data: response } = await fetchJson<{
+      ok: true;
+      source: SourceItem;
+    }>(this.config, '/api/cli/sources/update', {
+      method: 'POST',
+      body: { projectId: this.projectId, sourceId, changes, read },
+    });
     return response.source;
   }
 
-  async bulkSources(
-    action: CliLibraryAction,
-    reader?: string,
-  ): Promise<number> {
-    const response = await fetchJson<{ ok: true; updated: number }>(
+  async bulkSources(action: CliLibraryAction): Promise<number> {
+    const { data: response } = await fetchJson<{ ok: true; updated: number }>(
       this.config,
       '/api/cli/sources/bulk',
       {
         method: 'POST',
-        body: { projectId: this.projectId, action, reader },
+        body: { projectId: this.projectId, action },
       },
     );
     return response.updated;
@@ -353,14 +386,13 @@ export class BridgeClient {
     sourceId: string,
     input: CliHighlightInput,
   ): Promise<SourceHighlight> {
-    const response = await fetchJson<{ ok: true; highlight: SourceHighlight }>(
-      this.config,
-      '/api/cli/highlights/add',
-      {
-        method: 'POST',
-        body: { projectId: this.projectId, sourceId, input },
-      },
-    );
+    const { data: response } = await fetchJson<{
+      ok: true;
+      highlight: SourceHighlight;
+    }>(this.config, '/api/cli/highlights/add', {
+      method: 'POST',
+      body: { projectId: this.projectId, sourceId, input },
+    });
     return response.highlight;
   }
 
@@ -369,25 +401,24 @@ export class BridgeClient {
     highlightId: string,
     changes: CliHighlightUpdateFields,
   ): Promise<SourceHighlight> {
-    const response = await fetchJson<{ ok: true; highlight: SourceHighlight }>(
-      this.config,
-      '/api/cli/highlights/update',
-      {
-        method: 'POST',
-        body: {
-          projectId: this.projectId,
-          sourceId,
-          highlightId,
-          changes: {
-            ...changes,
-            ...(Object.hasOwn(changes, 'annotation') &&
-            changes.annotation === undefined
-              ? { annotation: null }
-              : {}),
-          },
+    const { data: response } = await fetchJson<{
+      ok: true;
+      highlight: SourceHighlight;
+    }>(this.config, '/api/cli/highlights/update', {
+      method: 'POST',
+      body: {
+        projectId: this.projectId,
+        sourceId,
+        highlightId,
+        changes: {
+          ...changes,
+          ...(Object.hasOwn(changes, 'annotation') &&
+          changes.annotation === undefined
+            ? { annotation: null }
+            : {}),
         },
       },
-    );
+    });
     return response.highlight;
   }
 
@@ -404,7 +435,7 @@ export class BridgeClient {
     changes: Partial<Pick<Collection, 'name' | 'parentId'>>,
     id?: string,
   ) {
-    const response = await fetchJson<{ collection: Collection }>(
+    const { data: response } = await fetchJson<{ collection: Collection }>(
       this.config,
       `/api/cli/collections/${action}`,
       {
@@ -423,7 +454,7 @@ export class BridgeClient {
   }
 
   async readNote(path: string): Promise<string> {
-    const response = await fetchJson<{
+    const { data: response } = await fetchJson<{
       ok: true;
       path: string;
       content: string;
@@ -439,31 +470,40 @@ export class BridgeClient {
     content: string,
     collectionId?: string,
   ): Promise<NoteSummary> {
-    const response = await fetchJson<{ ok: true; note: NoteSummary }>(
-      this.config,
-      '/api/cli/notes/create',
-      {
-        method: 'POST',
-        body: { projectId: this.projectId, path, content, collectionId },
-      },
-    );
+    const { data: response } = await fetchJson<{
+      ok: true;
+      note: NoteSummary;
+    }>(this.config, '/api/cli/notes/create', {
+      method: 'POST',
+      body: { projectId: this.projectId, path, content, collectionId },
+    });
     return response.note;
   }
 
   async writeNote(path: string, content: string): Promise<NoteSummary> {
-    const response = await fetchJson<{ ok: true; note: NoteSummary }>(
-      this.config,
-      '/api/cli/notes/write',
-      {
-        method: 'POST',
-        body: { projectId: this.projectId, path, content },
-      },
-    );
+    const { data: response } = await fetchJson<{
+      ok: true;
+      note: NoteSummary;
+    }>(this.config, '/api/cli/notes/write', {
+      method: 'POST',
+      body: { projectId: this.projectId, path, content },
+    });
+    return response.note;
+  }
+
+  async appendNote(path: string, content: string): Promise<NoteSummary> {
+    const { data: response } = await fetchJson<{
+      ok: true;
+      note: NoteSummary;
+    }>(this.config, '/api/cli/notes/append', {
+      method: 'POST',
+      body: { projectId: this.projectId, path, content },
+    });
     return response.note;
   }
 
   async regenerateBib(): Promise<string> {
-    const response = await fetchJson<{ ok: true; bibtex: string }>(
+    const { data: response } = await fetchJson<{ ok: true; bibtex: string }>(
       this.config,
       '/api/cli/bib',
       {

@@ -501,7 +501,7 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
       cwd: root,
       env: {
         ZIEGEL_BRIDGE_URL: endpoint(''),
-        ZIEGEL_BRIDGE_TOKEN: 'test-token',
+        ZIEGEL_BRIDGE_TOKEN: connector.cliAuthToken,
       },
       stdout: (text) => {
         stdout += text;
@@ -626,6 +626,30 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   expect(cleared.source.year).toBeUndefined();
   await execute('sources', 'delete', 'survey', '--yes');
   expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+});
+
+test('keeps browser extension token and CLI bridge token strictly separated', async () => {
+  await manager.createProject(root, 'Research');
+  // Browser extension token must be rejected on /api/cli/*
+  const cliWithExtToken = await authorizedFetch(endpoint('/api/cli/project'));
+  expect(cliWithExtToken.status).toBe(401);
+
+  // CLI token must be rejected on browser extension endpoints
+  const extStatusWithCliToken = await fetch(endpoint('/api/status'), {
+    headers: { Authorization: `Bearer ${connector.cliAuthToken}` },
+  });
+  expect(extStatusWithCliToken.status).toBe(200);
+  expect((await extStatusWithCliToken.json()).authenticated).toBe(false);
+
+  const extOpenWithCliToken = await fetch(endpoint('/api/open-source'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${connector.cliAuthToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ url: 'ziegel://source/paper?project=research' }),
+  });
+  expect(extOpenWithCliToken.status).toBe(401);
 });
 
 test('CLI rejects a failed bridge authentication without writing behind the desktop', async () => {

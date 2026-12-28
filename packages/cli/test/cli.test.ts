@@ -8,8 +8,9 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   isValidSourceHighlight,
   PROJECT_AGENTS_MD,
@@ -20,7 +21,8 @@ import {
 } from '@ziegel/shared';
 import {
   computePdfHighlightAnchor,
-  parsePdfPageBoxesFromBytes,
+  noscoBBoxToNormalizedRect,
+  PROJECT_LOCK_PATH,
   readProjectFromDisk,
   runCli,
 } from '../src/index';
@@ -333,14 +335,16 @@ describe('CLI parsing, help, and project discovery', () => {
 });
 
 describe('Demo 1: read paper text and highlight key results with accurate PDF bounding rects', () => {
-  test('parses PDF MediaBox and computes normalized rects from Nosco bboxes', () => {
-    const pdf = buildMinimalPdf([
-      { width: 612, height: 792 },
-      { width: 595, height: 842, rotate: 90 },
-    ]);
-    const boxes = parsePdfPageBoxesFromBytes(pdf);
-    expect(boxes.get(1)).toEqual({ view: [0, 0, 612, 792], rotate: 0 });
-    expect(boxes.get(2)).toEqual({ view: [0, 0, 595, 842], rotate: 90 });
+  test('computes normalized rects from Nosco bboxes and throws on missing passages', () => {
+    const rect = noscoBBoxToNormalizedRect(
+      { page: 1, x: 61.2, y: 79.2, width: 306, height: 39.6 },
+      [0, 0, 612, 792],
+      0,
+    );
+    expect(rect.x).toBeCloseTo(0.1, 4);
+    expect(rect.y).toBeCloseTo(0.1, 4);
+    expect(rect.width).toBeCloseTo(0.5, 4);
+    expect(rect.height).toBeCloseTo(0.05, 4);
 
     expect(() =>
       computePdfHighlightAnchor({
@@ -941,24 +945,226 @@ test('rejects unsafe paths, busy writes, invalid arguments and nonlocal bridge U
     ['sources', 'text', 'smith2024', '--page', '0'],
     ['sources', 'oops', '--help'],
     ['sources', 'list', '--constructor'],
-    ['sources', 'update', 'lee2023', '--year', '--read'],
+    ['sources', 'update', 'lee2023', '--year'],
     ['status', '--bridge-url', 'https://example.com'],
   ]) {
-    const res = await execCli([...args, '--json']);
+    const res = await execCli(['--json', ...args]);
     expect(res.exitCode).toBe(2);
     expect(JSON.parse(res.stderr).code).toBeTruthy();
     expect(res.stdout).toBe('');
   }
-  await writeFile(join(projectDir, '.ziegel', '.ziegel-cli.lock'), '1');
-  const res = await execCli([
+  await writeFile(
+    join(projectDir, PROJECT_LOCK_PATH),
+    JSON.stringify({
+      pid: process.pid,
+      hostname: hostname(),
+      createdAt: Date.now(),
+      token: 'live-lock',
+    }),
+  );
+  const res = await execCli(
+    ['sources', 'update', 'lee2023', '--read', '--json'],
+    {
+      env: {
+        HOME: scratch,
+        XDG_CONFIG_HOME: join(scratch, 'no-cfg'),
+        ZIEGEL_LOCK_TIMEOUT_MS: '60',
+      },
+    },
+  );
+  expect(JSON.parse(res.stderr).code).toBe('PROJECT_BUSY');
+  expect((await json('sources', 'show', 'lee2023')).read).toBe(false);
+
+  // Stale lock from a dead PID is recovered automatically.
+  const dead = Bun.spawn([process.execPath, '--eval', 'process.exit(0)']);
+  await dead.exited;
+  await writeFile(
+    join(projectDir, PROJECT_LOCK_PATH),
+    JSON.stringify({
+      pid: dead.pid,
+      hostname: hostname(),
+      createdAt: Date.now(),
+      token: 'dead-lock',
+    }),
+  );
+  const recovered = await execCli([
     'sources',
     'update',
     'lee2023',
     '--read',
     '--json',
   ]);
-  expect(JSON.parse(res.stderr).code).toBe('PROJECT_BUSY');
-  expect((await json('sources', 'show', 'lee2023')).read).toBe(false);
+  expect(recovered.exitCode).toBe(0);
+  expect((await json('sources', 'show', 'lee2023')).read).toBe(true);
+});
+
+test('accepts dash-prefixed option values while still rejecting missing values at end of argv', async () => {
+  // Dash-prefixed --content (e.g. YAML frontmatter or bullet list) in notes create & append
+  const frontmatter = '---\ntitle: Frontmatter Note\n---\n\n- item one';
+  const created = await execCli([
+    'notes',
+    'create',
+    'notes/frontmatter.md',
+    '--content',
+    frontmatter,
+    '--json',
+  ]);
+  expect(created.exitCode).toBe(0);
+  expect(await readFile(join(projectDir, 'notes/frontmatter.md'), 'utf8')).toBe(
+    `${frontmatter}\n`,
+  );
+
+  const appended = await execCli([
+    'notes',
+    'append',
+    'notes/frontmatter.md',
+    '--content',
+    '- item two',
+    '--json',
+  ]);
+  expect(appended.exitCode).toBe(0);
+  expect(
+    await readFile(join(projectDir, 'notes/frontmatter.md'), 'utf8'),
+  ).toContain('- item two');
+
+  // Dash-prefixed --bridge-token (e.g. base64url token starting with '-') is accepted by arg parser
+  const dashToken = await execCli([
+    'status',
+    '--standalone',
+    '--force',
+    '--bridge-token',
+    '-abc_123',
+    '--json',
+  ]);
+  expect(dashToken.exitCode).toBe(0);
+  expect(JSON.parse(dashToken.stdout).mode).toBe('standalone');
+
+  // Missing option value at end of argv still returns usage error (exit 2)
+  for (const missingArgs of [
+    ['--json', 'status', '--bridge-token'],
+    ['--json', 'notes', 'create', 'notes/missing.md', '--content'],
+  ]) {
+    const res = await execCli(missingArgs);
+    expect(res.exitCode).toBe(2);
+  }
+});
+
+test('refuses standalone CLI mutations on read-only or paused synced projects while allowing reads and writable synced projects', async () => {
+  const syncDir = join(projectDir, '.ziegel', 'sync');
+  await mkdir(syncDir, { recursive: true });
+  const dbPath = join(syncDir, 'state.db');
+
+  function writeSyncLink(config: Record<string, unknown>) {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(
+        'CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;',
+      );
+      db.prepare('INSERT OR REPLACE INTO config VALUES (?, ?)').run(
+        'link',
+        JSON.stringify(config),
+      );
+    } finally {
+      db.close();
+    }
+  }
+
+  // 1. Viewer (read-only) synced project blocks mutations even with --force, allows reads.
+  writeSyncLink({
+    remoteProjectId: 'rem-1',
+    endpointUrl: 'https://sync.example.com',
+    role: 'viewer',
+    blobPolicy: 'on-demand',
+  });
+  const viewerRead = await execCli(['status', '--json']);
+  expect(viewerRead.exitCode).toBe(0);
+
+  const viewerWrite = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--read',
+    '--force',
+    '--json',
+  ]);
+  expect(viewerWrite.exitCode).toBe(1);
+  expect(JSON.parse(viewerWrite.stderr).code).toBe('PROJECT_READ_ONLY');
+
+  const viewerInit = await execCli(['init', '--force', '--json']);
+  expect(viewerInit.exitCode).toBe(1);
+  expect(JSON.parse(viewerInit.stderr).code).toBe('PROJECT_READ_ONLY');
+
+  // 2. Paused synced project blocks mutations with SYNC_PAUSED.
+  writeSyncLink({
+    remoteProjectId: 'rem-1',
+    endpointUrl: 'https://sync.example.com',
+    role: 'owner',
+    blobPolicy: 'all',
+    paused: true,
+    pausedReason: 'git-branch-switched',
+  });
+  const pausedWrite = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--read',
+    '--force',
+    '--json',
+  ]);
+  expect(pausedWrite.exitCode).toBe(1);
+  expect(JSON.parse(pausedWrite.stderr).code).toBe('SYNC_PAUSED');
+  expect(JSON.parse(pausedWrite.stderr).error).toContain('git-branch-switched');
+
+  // 3. updateRequired fenced synced project blocks mutations with PROJECT_READ_ONLY.
+  writeSyncLink({
+    remoteProjectId: 'rem-1',
+    endpointUrl: 'https://sync.example.com',
+    role: 'owner',
+    blobPolicy: 'all',
+    updateRequired: true,
+  });
+  const fencedWrite = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--read',
+    '--json',
+  ]);
+  expect(fencedWrite.exitCode).toBe(1);
+  expect(JSON.parse(fencedWrite.stderr).code).toBe('PROJECT_READ_ONLY');
+
+  // 4. Writable (editor, not paused) synced project allows standalone mutation when Desktop is closed.
+  writeSyncLink({
+    remoteProjectId: 'rem-1',
+    endpointUrl: 'https://sync.example.com',
+    role: 'editor',
+    blobPolicy: 'all',
+    paused: false,
+  });
+  const writableRes = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--read',
+    '--json',
+  ]);
+  expect(writableRes.exitCode).toBe(0);
+
+  // 5. Fallback .ziegel/sync/config.json with billing-paused also blocks mutations.
+  await rm(dbPath, { force: true });
+  await writeFile(
+    join(syncDir, 'config.json'),
+    JSON.stringify({ role: 'owner', status: 'billing-paused' }),
+  );
+  const billingPaused = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--unread',
+    '--json',
+  ]);
+  expect(billingPaused.exitCode).toBe(1);
+  expect(JSON.parse(billingPaused.stderr).code).toBe('SYNC_PAUSED');
 });
 
 test('lookup previews a BibTeX entry outside a project and add preserves explicit overrides', async () => {

@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
 import { open, rm } from 'node:fs/promises';
 import {
@@ -18,6 +18,7 @@ import type {
 } from '@ziegel/shared';
 import {
   extendedTextFields,
+  isSmartCollection,
   isSourceAuthor,
   LOCAL_READ_KEY,
   optionalSourceTextFields,
@@ -71,6 +72,114 @@ class RequestError extends Error {
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonEmptyStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString)
+  );
+}
+
+function validateCliBulkAction(
+  action: unknown,
+): Parameters<ProjectManager['bulkSources']>[1] {
+  if (!record(action) || typeof action.kind !== 'string') {
+    throw new RequestError(400, 'A bulk library action is required.');
+  }
+  switch (action.kind) {
+    case 'tags':
+      if (
+        !isNonEmptyStringArray(action.ids) ||
+        !Array.isArray(action.add) ||
+        !action.add.every(isNonEmptyString) ||
+        !Array.isArray(action.remove) ||
+        !action.remove.every(isNonEmptyString) ||
+        action.add.length + action.remove.length === 0
+      ) {
+        throw new RequestError(
+          400,
+          'Provide non-empty source ids and tags to add or remove.',
+        );
+      }
+      return {
+        kind: 'tags',
+        ids: action.ids,
+        add: action.add,
+        remove: action.remove,
+      };
+    case 'tag':
+    case 'collection':
+      if (
+        !isNonEmptyStringArray(action.ids) ||
+        !isNonEmptyString(action.value) ||
+        typeof action.remove !== 'boolean'
+      ) {
+        throw new RequestError(
+          400,
+          `Invalid bulk ${action.kind} action payload.`,
+        );
+      }
+      return {
+        kind: action.kind,
+        ids: action.ids,
+        value: action.value,
+        remove: action.remove,
+      };
+    case 'read':
+      if (
+        !isNonEmptyStringArray(action.ids) ||
+        typeof action.read !== 'boolean'
+      ) {
+        throw new RequestError(400, 'Invalid bulk read action payload.');
+      }
+      return {
+        kind: 'read',
+        ids: action.ids,
+        read: action.read,
+      };
+    case 'delete':
+      if (!isNonEmptyStringArray(action.ids)) {
+        throw new RequestError(400, 'Invalid bulk delete action payload.');
+      }
+      return {
+        kind: 'delete',
+        ids: action.ids,
+      };
+    case 'renameTag':
+      if (
+        !isNonEmptyString(action.tag) ||
+        (action.replacement !== null && !isNonEmptyString(action.replacement))
+      ) {
+        throw new RequestError(400, 'Invalid renameTag action payload.');
+      }
+      return {
+        kind: 'renameTag',
+        tag: action.tag,
+        replacement: action.replacement,
+      };
+    case 'saveFilter':
+      if (!isSmartCollection(action.filter)) {
+        throw new RequestError(400, 'Invalid smart collection filter payload.');
+      }
+      return {
+        kind: 'saveFilter',
+        filter: action.filter,
+      };
+    case 'deleteFilter':
+      if (!isNonEmptyString(action.id)) {
+        throw new RequestError(400, 'Invalid deleteFilter action payload.');
+      }
+      return {
+        kind: 'deleteFilter',
+        id: action.id,
+      };
+    default:
+      throw new RequestError(400, `Unsupported bulk action: ${action.kind}`);
+  }
 }
 
 function optionalStrings(
@@ -197,6 +306,7 @@ function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Ziegel-Connector': '1',
   });
   response.end(JSON.stringify(body));
 }
@@ -206,12 +316,16 @@ interface ConnectorServerOptions {
   runtimeFilePath?: string;
   version: string;
   authToken: string;
+  cliAuthToken?: string;
+  getReadActor?: () => Promise<string>;
+  getHighlightAuthor?: () => Promise<{ id: string; name: string } | undefined>;
   onOpenSource?: (source: SourceLink) => void;
   onError?: (error: Error) => void;
 }
 
 export class ConnectorServer {
   private readonly server;
+  private readonly cliTokenValue: string;
   private starting?: Promise<boolean>;
   private stopping?: Promise<void>;
   private readonly uploads = new Map<
@@ -219,6 +333,7 @@ export class ConnectorServer {
     {
       path: string;
       kind: 'pdf' | 'snapshot';
+      scope: 'connector' | 'cli';
       timer: ReturnType<typeof setTimeout>;
     }
   >();
@@ -228,6 +343,8 @@ export class ConnectorServer {
     private readonly manager: ProjectManager,
     private readonly options: ConnectorServerOptions,
   ) {
+    this.cliTokenValue =
+      options.cliAuthToken?.trim() || randomBytes(24).toString('base64url');
     this.server = createServer(
       {
         requestTimeout: 15_000,
@@ -259,6 +376,10 @@ export class ConnectorServer {
     return (this.server.address() as AddressInfo | null)?.port;
   }
 
+  get cliAuthToken(): string {
+    return this.cliTokenValue;
+  }
+
   async start(): Promise<boolean> {
     if (this.stopping) await this.stopping;
     if (this.server.listening) return true;
@@ -285,6 +406,7 @@ export class ConnectorServer {
           {
             port: this.port,
             pid: process.pid,
+            token: this.cliTokenValue,
             version: this.options.version,
             startedAt: new Date().toISOString(),
           },
@@ -353,6 +475,7 @@ export class ConnectorServer {
   private async uploadAttachment(
     request: IncomingMessage,
     kind: 'pdf' | 'snapshot',
+    scope: 'connector' | 'cli' = 'connector',
   ): Promise<ConnectorAttachmentUploadResponse> {
     const mime = request.headers['content-type']
       ?.split(';')[0]
@@ -441,7 +564,7 @@ export class ConnectorServer {
         );
       }, uploadTtl);
       timer.unref();
-      this.uploads.set(uploadId, { path, kind, timer });
+      this.uploads.set(uploadId, { path, kind, scope, timer });
       return { ok: true, uploadId, kind, bytes };
     } finally {
       this.incomingUploads.delete(temporary);
@@ -473,6 +596,39 @@ export class ConnectorServer {
     }
   }
 
+  private isCliAuthorized(request: IncomingMessage): boolean {
+    const expected = this.cliTokenValue;
+    if (!expected) return false;
+    const header = request.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return false;
+    return tokenMatches(expected, header.slice('Bearer '.length).trim());
+  }
+
+  private requireCliAuthorized(request: IncomingMessage): void {
+    if (!this.isCliAuthorized(request)) {
+      throw new RequestError(401, 'CLI bridge token is missing or invalid.');
+    }
+  }
+
+  private async resolveReadActor(): Promise<string> {
+    if (this.options.getReadActor) {
+      return this.options.getReadActor();
+    }
+    return LOCAL_READ_KEY;
+  }
+
+  private async resolveSnapshotReadActor(): Promise<string | null> {
+    if (!this.options.getReadActor) return LOCAL_READ_KEY;
+    try {
+      return await this.options.getReadActor();
+    } catch {
+      const author = await this.options
+        .getHighlightAuthor?.()
+        .catch(() => undefined);
+      return author?.id ?? null;
+    }
+  }
+
   private async requireActiveCliProject(projectId: unknown): Promise<string> {
     if (typeof projectId !== 'string' || !projectId.trim()) {
       throw new RequestError(400, 'A projectId is required.');
@@ -495,6 +651,14 @@ export class ConnectorServer {
       return await action();
     } catch (error: unknown) {
       if (error instanceof RequestError) throw error;
+      if (
+        error instanceof Error &&
+        (error.message === 'The active project has changed.' ||
+          error.message === 'The active project changed.' ||
+          error.message === 'Open a project first.')
+      ) {
+        throw new RequestError(409, error.message);
+      }
       throw new RequestError(
         400,
         error instanceof Error ? error.message : 'CLI request failed.',
@@ -515,16 +679,27 @@ export class ConnectorServer {
         'Browser origins are not allowed on CLI bridge endpoints.',
       );
     }
-    this.requireAuthorized(request);
+    this.requireCliAuthorized(request);
 
     if (method === 'GET' && pathname === '/api/cli/project') {
       const project = await this.manager.getActiveProject();
-      send(response, 200, { ok: true, project });
+      const readActor = project ? await this.resolveSnapshotReadActor() : null;
+      send(response, 200, {
+        ok: true,
+        app: 'ziegel',
+        version: this.options.version,
+        project: project ? { ...project, readActor } : null,
+      });
       return true;
     }
 
     if (method !== 'POST') {
       throw new RequestError(405, 'Method not allowed.');
+    }
+
+    if (pathname === '/api/cli/attachment-uploads/pdf') {
+      send(response, 201, await this.uploadAttachment(request, 'pdf', 'cli'));
+      return true;
     }
 
     const body = await readJsonBody(request, maxCliBodyBytes);
@@ -539,7 +714,10 @@ export class ConnectorServer {
         typeof body.uploadId === 'string'
           ? this.uploads.get(body.uploadId)
           : undefined;
-      if (body.uploadId !== undefined && upload?.kind !== 'pdf')
+      if (
+        body.uploadId !== undefined &&
+        (upload?.kind !== 'pdf' || upload.scope !== 'cli')
+      )
         throw new RequestError(400, 'Expected an unused PDF upload.');
       if (upload) {
         this.uploads.delete(body.uploadId as string);
@@ -607,10 +785,6 @@ export class ConnectorServer {
         ? (body.changes as SourceUpdateFields)
         : undefined;
       const read = typeof body.read === 'boolean' ? body.read : undefined;
-      const readerKey =
-        typeof body.readerKey === 'string' && body.readerKey.trim()
-          ? body.readerKey
-          : LOCAL_READ_KEY;
       if (!changes && read === undefined) {
         throw new RequestError(400, 'Provide source changes or a read state.');
       }
@@ -618,50 +792,33 @@ export class ConnectorServer {
         for (const key of optionalSourceTextFields)
           if (changes[key] === '') changes[key] = undefined;
       }
-      const source = await this.runCliAction(() =>
-        this.manager.updateSource(sourceId, changes ?? {}, {
+      const source = await this.runCliAction(async () => {
+        const readerKey =
+          read !== undefined ? await this.resolveReadActor() : LOCAL_READ_KEY;
+        return this.manager.updateSource(sourceId, changes ?? {}, {
           projectId,
           read,
           readerKey,
-        }),
-      );
+        });
+      });
       send(response, 200, { ok: true, source });
       return true;
     }
 
     if (pathname === '/api/cli/sources/bulk') {
       const projectId = await this.requireActiveCliProject(body.projectId);
-      if (!record(body.action) || typeof body.action.kind !== 'string') {
-        throw new RequestError(400, 'A bulk library action is required.');
-      }
-      if (
-        body.action.kind === 'tags' &&
-        ![body.action.add, body.action.remove].every(
-          (list) =>
-            Array.isArray(list) &&
-            list.every((tag) => typeof tag === 'string' && tag.trim()),
-        )
-      )
-        throw new RequestError(400, 'Provide lists of tags to add and remove.');
-      const reader =
-        typeof body.reader === 'string' && body.reader.trim()
-          ? body.reader
-          : LOCAL_READ_KEY;
-      const updated = await this.runCliAction(() =>
-        this.manager.bulkSources(
-          projectId,
-          body.action as unknown as Parameters<
-            ProjectManager['bulkSources']
-          >[1],
-          reader,
-        ),
-      );
+      const action = validateCliBulkAction(body.action);
+      const updated = await this.runCliAction(async () => {
+        const reader =
+          action.kind === 'read' ? await this.resolveReadActor() : undefined;
+        return this.manager.bulkSources(projectId, action, reader);
+      });
       send(response, 200, { ok: true, updated });
       return true;
     }
 
     if (pathname === '/api/cli/highlights/add') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -673,18 +830,19 @@ export class ConnectorServer {
         );
       }
       const sourceId = body.sourceId;
-      const highlight = await this.runCliAction(() =>
-        this.manager.addHighlight(
-          sourceId,
-          body.input as unknown as HighlightInput,
-        ),
-      );
+      const rawInput = body.input as unknown as HighlightInput;
+      const highlight = await this.runCliAction(async () => {
+        const author = await this.options.getHighlightAuthor?.();
+        const { author: _ignored, ...rest } = rawInput;
+        const input: HighlightInput = author ? { ...rest, author } : rest;
+        return this.manager.addHighlight(sourceId, input, undefined, projectId);
+      });
       send(response, 201, { ok: true, highlight });
       return true;
     }
 
     if (pathname === '/api/cli/highlights/update') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -705,6 +863,7 @@ export class ConnectorServer {
           sourceId,
           highlightId,
           body.changes as unknown as HighlightUpdateFields,
+          projectId,
         ),
       );
       send(response, 200, { ok: true, highlight });
@@ -712,7 +871,7 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/highlights/delete') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -724,14 +883,14 @@ export class ConnectorServer {
       const sourceId = body.sourceId;
       const highlightId = body.highlightId;
       await this.runCliAction(() =>
-        this.manager.deleteHighlight(sourceId, highlightId),
+        this.manager.deleteHighlight(sourceId, highlightId, projectId),
       );
       send(response, 200, { ok: true });
       return true;
     }
 
     if (/^\/api\/cli\/collections\/(create|update|delete)$/.test(pathname)) {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       const notes = body.notes === true;
       const id = body.id;
       const name = body.name;
@@ -745,8 +904,8 @@ export class ConnectorServer {
           throw new RequestError(400, 'A collection name is required.');
         const collection = await this.runCliAction(() =>
           notes
-            ? this.manager.addNoteCollection({ name, parentId })
-            : this.manager.addCollection({ name, parentId }),
+            ? this.manager.addNoteCollection({ name, parentId }, projectId)
+            : this.manager.addCollection({ name, parentId }, projectId),
         );
         send(response, 201, { ok: true, collection });
       } else {
@@ -755,15 +914,23 @@ export class ConnectorServer {
         if (pathname.endsWith('/delete')) {
           await this.runCliAction(() =>
             notes
-              ? this.manager.deleteNoteCollection(id)
-              : this.manager.deleteCollection(id),
+              ? this.manager.deleteNoteCollection(id, projectId)
+              : this.manager.deleteCollection(id, projectId),
           );
           send(response, 200, { ok: true });
         } else {
           const collection = await this.runCliAction(() =>
             notes
-              ? this.manager.updateNoteCollection(id, { name, parentId })
-              : this.manager.updateCollection(id, { name, parentId }),
+              ? this.manager.updateNoteCollection(
+                  id,
+                  { name, parentId },
+                  projectId,
+                )
+              : this.manager.updateCollection(
+                  id,
+                  { name, parentId },
+                  projectId,
+                ),
           );
           send(response, 200, { ok: true, collection });
         }
@@ -772,7 +939,7 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/notes/collections') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       const { path, collectionIds } = body;
       if (
         typeof path !== 'string' ||
@@ -781,27 +948,27 @@ export class ConnectorServer {
       )
         throw new RequestError(400, 'Provide a note path and collection IDs.');
       const note = await this.runCliAction(() =>
-        this.manager.updateNoteCollections(path, collectionIds),
+        this.manager.updateNoteCollections(path, collectionIds, projectId),
       );
       send(response, 200, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/notes/read') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (typeof body.path !== 'string' || !body.path.trim()) {
         throw new RequestError(400, 'A note path is required.');
       }
       const notePath = body.path;
       const content = await this.runCliAction(() =>
-        this.manager.readNote(notePath),
+        this.manager.readNote(notePath, projectId),
       );
       send(response, 200, { ok: true, path: notePath, content });
       return true;
     }
 
     if (pathname === '/api/cli/notes/create') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (typeof body.path !== 'string' || !body.path.trim()) {
         throw new RequestError(400, 'A note path is required.');
       }
@@ -810,14 +977,14 @@ export class ConnectorServer {
       const collectionId =
         typeof body.collectionId === 'string' ? body.collectionId : undefined;
       const note = await this.runCliAction(() =>
-        this.manager.createNote(notePath, content, collectionId),
+        this.manager.createNote(notePath, content, collectionId, projectId),
       );
       send(response, 201, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/notes/write') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (
         typeof body.path !== 'string' ||
         !body.path.trim() ||
@@ -828,7 +995,29 @@ export class ConnectorServer {
       const notePath = body.path;
       const content = body.content;
       const note = await this.runCliAction(() =>
-        this.manager.writeNote(notePath, content),
+        this.manager.writeNote(notePath, content, projectId),
+      );
+      send(response, 200, { ok: true, note });
+      return true;
+    }
+
+    if (pathname === '/api/cli/notes/append') {
+      const projectId = await this.requireActiveCliProject(body.projectId);
+      if (
+        typeof body.path !== 'string' ||
+        !body.path.trim() ||
+        typeof body.content !== 'string' ||
+        !body.content.trim()
+      ) {
+        throw new RequestError(
+          400,
+          'A note path and non-empty content to append are required.',
+        );
+      }
+      const notePath = body.path;
+      const content = body.content;
+      const note = await this.runCliAction(() =>
+        this.manager.appendNote(notePath, content, projectId),
       );
       send(response, 200, { ok: true, note });
       return true;
@@ -931,7 +1120,7 @@ export class ConnectorServer {
       const upload = payload.attachmentUploadId
         ? this.uploads.get(payload.attachmentUploadId)
         : undefined;
-      if (payload.attachmentUploadId && !upload) {
+      if (payload.attachmentUploadId && upload?.scope !== 'connector') {
         throw new RequestError(
           400,
           'The attachment upload has expired or was already used.',

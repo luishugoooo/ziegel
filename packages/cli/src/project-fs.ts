@@ -1,5 +1,6 @@
-import { readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   assertUniqueProjectSources,
   assertValidProjectFileData,
@@ -17,33 +18,158 @@ import {
   scanHighlightEmbeds,
 } from '@ziegel/shared/cli';
 import {
+  acquireProjectLock as acquireSharedProjectLock,
   atomicWrite,
   canonicalJson,
   commitFiles,
   type FileChange,
   fileInfo,
   isMissing,
+  PROJECT_LOCK_PATH,
+  ProjectLockError,
+  type ProjectLockOptions,
   projectPath,
+  releaseHeldProjectLocksSync,
+  withRecoveredProjectFiles,
 } from '@ziegel/shared/project-files';
 import { CliError } from './types';
 
-export { atomicWrite, canonicalJson };
+export { atomicWrite, canonicalJson, PROJECT_LOCK_PATH };
 
 export const PROJECT_META_REL = '.ziegel/project.json';
 
-export async function acquireProjectLock(root: string) {
-  const path = await projectPath(root, '.ziegel/.ziegel-cli.lock');
+let signalHandlersInstalled = false;
+
+export function installCliLockSignalHandlers(): void {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  const handleSignal = (signal: NodeJS.Signals, exitCode: number) => {
+    releaseHeldProjectLocksSync();
+    process.exit(exitCode);
+    void signal;
+  };
+  process.on('SIGINT', () => handleSignal('SIGINT', 130));
+  process.on('SIGTERM', () => handleSignal('SIGTERM', 143));
+}
+
+export async function acquireProjectLock(
+  root: string,
+  options?: ProjectLockOptions,
+) {
   try {
-    await writeFile(path, String(process.pid), { flag: 'wx' });
+    return await acquireSharedProjectLock(root, options);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if (error instanceof ProjectLockError) {
+      throw new CliError(error.message, 1, 'PROJECT_BUSY');
+    }
+    throw error;
+  }
+}
+
+export interface StandaloneSyncConfig {
+  role?: unknown;
+  paused?: unknown;
+  updateRequired?: unknown;
+  pausedReason?: unknown;
+  status?: unknown;
+  readOnly?: unknown;
+}
+
+export async function readStandaloneSyncConfig(
+  root: string,
+): Promise<StandaloneSyncConfig | undefined> {
+  const syncDirInfo = await fileInfo(join(root, '.ziegel', 'sync'));
+  if (!syncDirInfo) return undefined;
+  if (!syncDirInfo.isDirectory()) {
     throw new CliError(
-      `Another CLI write is in progress. Retry after it finishes. If it crashed, verify the PID in ${path} before removing the stale lock.`,
+      'Invalid .ziegel/sync entry in project directory.',
       1,
-      'PROJECT_BUSY',
+      'SYNC_STATE_ERROR',
     );
   }
-  return () => rm(path, { force: true });
+
+  const dbPath = await projectPath(root, '.ziegel/sync/state.db');
+  const dbInfo = await fileInfo(dbPath);
+  if (dbInfo?.isFile()) {
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db
+        .prepare("SELECT value FROM config WHERE key = 'link'")
+        .get() as { value?: unknown } | undefined;
+      if (typeof row?.value === 'string') {
+        const parsed: unknown = JSON.parse(row.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as StandaloneSyncConfig;
+        }
+      }
+    } catch (error) {
+      throw new CliError(
+        `Could not inspect sync state (${error instanceof Error ? error.message : String(error)}). Open the project in Ziegel Desktop before mutating it.`,
+        1,
+        'SYNC_STATE_ERROR',
+      );
+    } finally {
+      db?.close();
+    }
+  }
+
+  const jsonPath = await projectPath(root, '.ziegel/sync/config.json');
+  const jsonInfo = await fileInfo(jsonPath);
+  if (jsonInfo?.isFile()) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(jsonPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as StandaloneSyncConfig;
+      }
+      throw new Error('Sync config must be a JSON object.');
+    } catch (error) {
+      throw new CliError(
+        `Could not read .ziegel/sync/config.json (${error instanceof Error ? error.message : String(error)}). Open the project in Ziegel Desktop before mutating it.`,
+        1,
+        'SYNC_STATE_ERROR',
+      );
+    }
+  }
+
+  return undefined;
+}
+
+export async function assertStandaloneProjectWritable(
+  root: string,
+): Promise<void> {
+  const syncConfig = await readStandaloneSyncConfig(root);
+  if (!syncConfig) return;
+  if (syncConfig.updateRequired === true) {
+    throw new CliError(
+      'This synced project is read-only until Ziegel is updated.',
+      1,
+      'PROJECT_READ_ONLY',
+    );
+  }
+  if (syncConfig.role === 'viewer' || syncConfig.readOnly === true) {
+    throw new CliError(
+      'This synced project is read-only (viewer role). Standalone CLI mutations are not allowed.',
+      1,
+      'PROJECT_READ_ONLY',
+    );
+  }
+  const pausedStatus =
+    syncConfig.status === 'paused' || syncConfig.status === 'billing-paused';
+  if (syncConfig.paused === true || pausedStatus) {
+    const reason =
+      typeof syncConfig.pausedReason === 'string' &&
+      syncConfig.pausedReason.trim()
+        ? ` (${syncConfig.pausedReason.trim()})`
+        : syncConfig.status === 'billing-paused'
+          ? ' (billing-paused)'
+          : '';
+    throw new CliError(
+      `Sync is paused for this project${reason}. Open Ziegel Desktop to resolve sync before mutating it in standalone mode.`,
+      1,
+      'SYNC_PAUSED',
+    );
+  }
 }
 
 export async function findNearestProjectRoot(
@@ -261,7 +387,7 @@ export async function writeBibliographyFile(
     return undefined;
   });
   if (existing !== bibtex) {
-    await atomicWrite(bibPath, bibtex);
+    await commitFiles(root, [{ path: bibPath, content: bibtex }]);
   }
   return bibtex;
 }
@@ -446,6 +572,45 @@ export async function writeNoteToDisk(
     updatedAt: (info?.mtime ?? new Date()).toISOString(),
     ...(highlightIds.length ? { highlightIds } : {}),
   };
+}
+
+export async function appendNoteToDisk(
+  root: string,
+  project: ProjectData,
+  notePath: string,
+  addition: string,
+): Promise<NoteSummary> {
+  const trimmedAddition = addition.trim();
+  if (!trimmedAddition) {
+    throw new CliError('Content to append cannot be empty.', 2);
+  }
+  const rel = validateNoteRelativePath(notePath);
+  return withRecoveredProjectFiles(root, async () => {
+    const abs = await projectPath(root, rel, 'notes');
+    let existing: string;
+    try {
+      existing = await readFile(abs, 'utf8');
+    } catch (error) {
+      if (isMissing(error)) throw new CliError(`Note not found: ${rel}`);
+      throw error;
+    }
+    const separator = existing.trimEnd().length ? '\n\n' : '';
+    const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
+    await saveChanges(root, project, {
+      files: [{ path: abs, content }],
+    });
+    const info = await fileInfo(abs);
+    const name = basename(rel, extname(rel));
+    const highlightIds = scanHighlightEmbeds(content).map((embed) => embed.id);
+    return {
+      path: rel,
+      name,
+      title: extractNoteTitle(content, name),
+      collectionIds: sortedUnique(project.noteCollectionIds[rel] ?? []),
+      updatedAt: (info?.mtime ?? new Date()).toISOString(),
+      ...(highlightIds.length ? { highlightIds } : {}),
+    };
+  });
 }
 
 // Use the editor parsers so a key change leaves literal code, links and labels intact.

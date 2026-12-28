@@ -22,6 +22,8 @@ import { projectPath, recoverProjectFiles } from '@ziegel/shared/project-files';
 import { BridgeClient, type BridgeProbeResult, probeBridge } from './bridge';
 import {
   acquireProjectLock,
+  appendNoteToDisk,
+  assertStandaloneProjectWritable,
   canonicalProjectRoot,
   findNearestProjectRoot,
   listNotesFromDisk,
@@ -61,6 +63,7 @@ export class ProjectWorkspace {
     readonly bridge?: BridgeClient,
     readonly bridgeConfig?: BridgeConfig,
     readonly forcedStandalone = false,
+    readonly readActor: string | null = LOCAL_READ_KEY,
   ) {}
 
   get projectId() {
@@ -87,11 +90,14 @@ export class ProjectWorkspace {
       targetRoot = await findNearestProjectRoot(cwd);
     }
 
-    const probe: BridgeProbeResult | undefined = await probeBridge({
-      bridgeUrl: options.bridgeUrl,
-      bridgeToken: options.bridgeToken,
-      env,
-    });
+    const skipBridgeProbe = options.standalone && options.force;
+    const probe: BridgeProbeResult | undefined = skipBridgeProbe
+      ? undefined
+      : await probeBridge({
+          bridgeUrl: options.bridgeUrl,
+          bridgeToken: options.bridgeToken,
+          env,
+        });
 
     const activeBridgePath = probe?.activeProject?.path
       ? await realpath(probe.activeProject.path).catch(
@@ -113,6 +119,8 @@ export class ProjectWorkspace {
           active.notes,
           new BridgeClient(probe.config, active.project.meta.id),
           probe.config,
+          false,
+          active.readActor !== undefined ? active.readActor : LOCAL_READ_KEY,
         );
       if (targetRoot && !options.force)
         throw new CliError(
@@ -128,8 +136,21 @@ export class ProjectWorkspace {
         'PROJECT_NOT_FOUND',
       );
 
+    if (writable) {
+      await assertStandaloneProjectWritable(targetRoot);
+    }
+
+    const lockTimeoutMs =
+      env.ZIEGEL_LOCK_TIMEOUT_MS && /^\d+$/.test(env.ZIEGEL_LOCK_TIMEOUT_MS)
+        ? Number(env.ZIEGEL_LOCK_TIMEOUT_MS)
+        : undefined;
     const releaseLock = writable
-      ? await acquireProjectLock(targetRoot)
+      ? await acquireProjectLock(
+          targetRoot,
+          lockTimeoutMs !== undefined
+            ? { timeoutMs: lockTimeoutMs }
+            : undefined,
+        )
       : undefined;
     try {
       if (writable) await recoverProjectFiles(targetRoot);
@@ -141,9 +162,7 @@ export class ProjectWorkspace {
         undefined,
         undefined,
         probe?.config,
-        Boolean(
-          activeBridgePath && sameCanonicalPath(targetRoot, activeBridgePath),
-        ),
+        skipBridgeProbe,
       );
       workspace.releaseLock = releaseLock;
       return workspace;
@@ -265,7 +284,7 @@ export class ProjectWorkspace {
 
   async bulkSources(action: CliLibraryAction): Promise<number> {
     if (this.mode === 'bridge' && this.bridge) {
-      return this.bridge.bulkSources(action, LOCAL_READ_KEY);
+      return this.bridge.bulkSources(action);
     }
 
     const data = this.data;
@@ -603,6 +622,14 @@ export class ProjectWorkspace {
     return writeNoteToDisk(this.projectPath, data, path, content, {
       create: false,
     });
+  }
+
+  async appendNote(path: string, addition: string): Promise<NoteSummary> {
+    if (this.mode === 'bridge' && this.bridge) {
+      return this.bridge.appendNote(path, addition);
+    }
+    const data = this.data;
+    return appendNoteToDisk(this.projectPath, data, path, addition);
   }
 
   async regenerateBib(): Promise<string> {

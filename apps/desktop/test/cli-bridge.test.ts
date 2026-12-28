@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SemanticPdfIndex } from '@ziegel/shared';
@@ -327,26 +329,53 @@ describe('ConnectorServer CLI bridge integration', () => {
     });
   });
 
-  test('rejects unauthorized and mismatched projectId requests on /api/cli/*', async () => {
+  test('rejects unauthorized, extension-token, and mismatched projectId requests on /api/cli/*', async () => {
     const base = `http://127.0.0.1:${connector.port}`;
     const unauth = await fetch(`${base}/api/cli/project`);
     expect(unauth.status).toBe(401);
 
-    const token = (await new SettingsStore(userDataDir).get()).connectorToken;
+    const extToken = (await new SettingsStore(userDataDir).get())
+      .connectorToken;
+    expect(extToken).toBeTruthy();
+    expect(connector.cliAuthToken).not.toBe(extToken);
+
+    // Runtime file stores the separate CLI token, not the extension token.
+    const runtime = JSON.parse(
+      await readFile(join(userDataDir, 'cli-bridge.json'), 'utf8'),
+    );
+    expect(runtime.token).toBe(connector.cliAuthToken);
+
+    // Extension token must be rejected on /api/cli/*
+    const extOnCli = await fetch(`${base}/api/cli/project`, {
+      headers: { Authorization: `Bearer ${extToken}` },
+    });
+    expect(extOnCli.status).toBe(401);
+
+    // CLI token must be rejected on browser extension endpoints
+    const cliOnExt = await fetch(`${base}/api/match`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${connector.cliAuthToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ source: { title: 'Test' } }),
+    });
+    expect(cliOnExt.status).toBe(401);
+
     const mismatch = await fetch(`${base}/api/cli/collections/create`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${connector.cliAuthToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ projectId: 'wrong-project-id', name: 'Nope' }),
     });
     expect(mismatch.status).toBe(409);
 
-    // Browser origins must be rejected on /api/cli/* even with a valid token.
+    // Browser origins must be rejected on /api/cli/* even with a valid CLI token.
     const browserGet = await fetch(`${base}/api/cli/project`, {
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${connector.cliAuthToken}`,
         Origin: 'http://localhost:3000',
       },
     });
@@ -363,5 +392,392 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(
       browserPreflight.headers.get('access-control-allow-origin'),
     ).toBeNull();
+
+    // --bridge-token overrides cli-bridge.json (and supports dash-prefixed tokens)
+    const dashConnector = new ConnectorServer(manager, {
+      port: 0,
+      authToken: 'ext-tok',
+      cliAuthToken: '-dash-prefixed-token',
+      version: '0.1.0',
+    });
+    expect(await dashConnector.start()).toBe(true);
+    try {
+      const override = await execCli([
+        'status',
+        '--bridge-url',
+        `http://127.0.0.1:${dashConnector.port}`,
+        '--bridge-token',
+        '-dash-prefixed-token',
+        '--json',
+      ]);
+      expect(override.exitCode).toBe(0);
+      expect(JSON.parse(override.stdout)).toMatchObject({
+        mode: 'bridge',
+        bridgeUrl: `http://127.0.0.1:${dashConnector.port}`,
+      });
+    } finally {
+      await dashConnector.stop();
+    }
+  });
+
+  test('derives sync read actor and highlight author server-side and ignores spoofed readerKey', async () => {
+    let role: 'editor' | 'viewer' = 'editor';
+    const syncedConnector = new ConnectorServer(manager, {
+      port: 0,
+      runtimeFilePath: join(userDataDir, 'cli-bridge.json'),
+      authToken: 'ext-token',
+      cliAuthToken: 'sync-cli-token',
+      version: '0.1.0',
+      getReadActor: async () => {
+        if (role === 'viewer') {
+          throw new Error('Viewers cannot update read status.');
+        }
+        return 'user-sync-42';
+      },
+      getHighlightAuthor: async () => ({
+        id: 'user-sync-42',
+        name: 'Ada Lovelace',
+      }),
+    });
+    await connector.stop();
+    expect(await syncedConnector.start()).toBe(true);
+    try {
+      const active = await manager.getActiveProject();
+      if (!active) throw new Error('Expected active project');
+      const projectId = active.project.meta.id;
+      const rossi = active.project.sources.find((s) =>
+        s.citekey.startsWith('rossi2025'),
+      );
+      if (!rossi) throw new Error('Expected rossi2025 source');
+      const base = `http://127.0.0.1:${syncedConnector.port}`;
+
+      // Spoofed readerKey in /api/cli/sources/update must be ignored.
+      const updResp = await fetch(`${base}/api/cli/sources/update`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer sync-cli-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          projectId,
+          sourceId: rossi.id,
+          read: true,
+          readerKey: 'spoofed-actor',
+        }),
+      });
+      expect(updResp.status).toBe(200);
+      const updJson = await updResp.json();
+      expect(updJson.source.readBy).toEqual(['user-sync-42']);
+
+      // CLI reads the active readActor from /api/cli/project and recognizes read state.
+      const listRead = await execCli(['sources', 'list', '--read', '--json']);
+      expect(listRead.exitCode).toBe(0);
+      expect(JSON.parse(listRead.stdout).count).toBe(1);
+
+      const showRes = await execCli(['sources', 'show', 'rossi2025', '--json']);
+      expect(showRes.exitCode).toBe(0);
+      expect(JSON.parse(showRes.stdout).read).toBe(true);
+
+      // Spoofed reader in /api/cli/sources/bulk must be ignored.
+      const bulkResp = await fetch(`${base}/api/cli/sources/bulk`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer sync-cli-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          projectId,
+          action: { kind: 'read', ids: [rossi.id], read: false },
+          reader: 'spoofed-actor',
+        }),
+      });
+      expect(bulkResp.status).toBe(200);
+      expect(
+        (await manager.getActiveProject())?.project.sources.find(
+          (s) => s.id === rossi.id,
+        )?.readBy,
+      ).toBeUndefined();
+
+      // Highlight add stamps server-side author and ignores any spoofed input.author.
+      const hlResp = await fetch(`${base}/api/cli/highlights/add`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer sync-cli-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          projectId,
+          sourceId: rossi.id,
+          input: {
+            attachmentSha256: rossi.attachments[0].sha256,
+            text: 'Server authored highlight',
+            color: 'amber',
+            author: { id: 'evil', name: 'Spoofer' },
+            anchor: {
+              kind: 'pdf',
+              page: 1,
+              rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+            },
+          },
+        }),
+      });
+      expect(hlResp.status).toBe(201);
+      const hlJson = await hlResp.json();
+      expect(hlJson.highlight.author).toEqual({
+        id: 'user-sync-42',
+        name: 'Ada Lovelace',
+      });
+
+      // Viewer role cannot update read state via bridge.
+      role = 'viewer';
+      const viewerResp = await fetch(`${base}/api/cli/sources/update`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer sync-cli-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          projectId,
+          sourceId: rossi.id,
+          read: true,
+        }),
+      });
+      expect(viewerResp.status).toBe(400);
+      expect((await viewerResp.json()).error).toContain('Viewers');
+    } finally {
+      await syncedConnector.stop();
+    }
+  });
+
+  test('validates /api/cli/sources/bulk payloads and returns 400 on invalid shapes', async () => {
+    const active = await manager.getActiveProject();
+    if (!active) throw new Error('Expected active project');
+    const projectId = active.project.meta.id;
+    const base = `http://127.0.0.1:${connector.port}`;
+    const postBulk = (action: unknown) =>
+      fetch(`${base}/api/cli/sources/bulk`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${connector.cliAuthToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ projectId, action }),
+      });
+
+    for (const invalidAction of [
+      null,
+      {},
+      { kind: 'unknown', ids: ['a'] },
+      { kind: 'delete', ids: [] },
+      { kind: 'delete', ids: [123] },
+      { kind: 'delete', ids: ['   '] },
+      { kind: 'read', ids: ['a'], read: 'yes' },
+      { kind: 'read', ids: [], read: true },
+      { kind: 'tags', ids: ['a'], add: [], remove: [] },
+      { kind: 'tags', ids: [], add: ['x'], remove: [] },
+      { kind: 'tags', ids: ['a'], add: [''], remove: [] },
+      { kind: 'collection', ids: ['a'], value: '', remove: false },
+      { kind: 'collection', ids: ['a'], value: 'col', remove: 'no' },
+      { kind: 'renameTag', tag: '', replacement: 'new' },
+      { kind: 'renameTag', tag: 'old', replacement: '' },
+      { kind: 'saveFilter', filter: { bad: true } },
+      { kind: 'deleteFilter', id: '' },
+    ]) {
+      const resp = await postBulk(invalidAction);
+      expect(resp.status).toBe(400);
+    }
+  });
+
+  test('revalidates projectId inside the write lock for highlights, collections, and notes (TOCTOU)', async () => {
+    const activeA = await manager.getActiveProject();
+    if (!activeA) throw new Error('Expected active project A');
+    const projectAId = activeA.project.meta.id;
+    const rossi = activeA.project.sources.find((s) =>
+      s.citekey.startsWith('rossi2025'),
+    );
+    if (!rossi) throw new Error('Expected rossi2025 source');
+    await manager.createNote('notes/shared.md', '# Shared\n');
+    const colA = await manager.addCollection({ name: 'ColA' });
+    const hlA = await manager.addHighlight(rossi.id, {
+      attachmentSha256: rossi.attachments[0].sha256,
+      text: 'Original',
+      color: 'amber',
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+      },
+    });
+
+    // Switch active project to closedProjectDir so projectAId is now stale inside the lock.
+    await manager.openProject(closedProjectDir);
+    const activeB = await manager.getActiveProject();
+    if (!activeB) throw new Error('Expected active project B');
+    const projectBId = activeB.project.meta.id;
+    expect(projectBId).not.toBe(projectAId);
+
+    // Direct calls with stale projectAId must be rejected inside ProjectManager's lock
+    // without touching project B.
+    await expect(
+      manager.addCollection({ name: 'ShouldFail' }, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.updateCollection(colA.id, { name: 'Nope' }, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(manager.deleteCollection(colA.id, projectAId)).rejects.toThrow(
+      'The active project has changed.',
+    );
+    await expect(
+      manager.addNoteCollection({ name: 'ShouldFail' }, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.addHighlight(
+        rossi.id,
+        {
+          attachmentSha256: rossi.attachments[0].sha256,
+          text: 'Stale',
+          color: 'amber',
+          anchor: {
+            kind: 'pdf',
+            page: 1,
+            rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+          },
+        },
+        undefined,
+        projectAId,
+      ),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.updateHighlight(rossi.id, hlA.id, { color: 'sage' }, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.deleteHighlight(rossi.id, hlA.id, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.createNote('notes/stale.md', 'content', undefined, projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.writeNote('notes/shared.md', 'overwrite', projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.appendNote('notes/shared.md', 'append', projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.updateNoteCollections('notes/shared.md', [], projectAId),
+    ).rejects.toThrow('The active project has changed.');
+    await expect(
+      manager.readNote('notes/shared.md', projectAId),
+    ).rejects.toThrow('The active project has changed.');
+
+    // Verify Project B remained completely untouched.
+    const afterB = await manager.getActiveProject();
+    expect(afterB?.project.collections).toHaveLength(0);
+    expect(afterB?.project.noteCollections).toHaveLength(0);
+    expect(afterB?.notes).toHaveLength(0);
+  });
+
+  test('executes concurrent notes append atomically via single bridge endpoint without lost updates', async () => {
+    await manager.createNote('notes/log.md', '# Log\n');
+    const active = await manager.getActiveProject();
+    if (!active) throw new Error('Expected active project');
+    const projectId = active.project.meta.id;
+    const base = `http://127.0.0.1:${connector.port}`;
+
+    // Empty append payload returns 400.
+    const badAppend = await fetch(`${base}/api/cli/notes/append`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${connector.cliAuthToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ projectId, path: 'notes/log.md', content: '   ' }),
+    });
+    expect(badAppend.status).toBe(400);
+
+    // Run 5 concurrent appends via CLI/bridge and verify none are lost.
+    const results = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) =>
+        execCli([
+          'notes',
+          'append',
+          'notes/log.md',
+          '--content',
+          `Entry #${n}`,
+          '--json',
+        ]),
+      ),
+    );
+    for (const res of results) {
+      expect(res.exitCode).toBe(0);
+    }
+    const finalContent = await manager.readNote('notes/log.md');
+    for (const n of [1, 2, 3, 4, 5]) {
+      expect(finalContent).toContain(`Entry #${n}`);
+    }
+  });
+
+  test('bypasses probeBridge with --standalone --force and falls back gracefully when port is occupied by a non-Ziegel process', async () => {
+    await connector.stop();
+    let spyRequests = 0;
+    const foreignServer = createServer((_req, res) => {
+      spyRequests++;
+      res.writeHead(401, { 'Content-Type': 'text/plain' });
+      res.end('Some other local app');
+    });
+    await new Promise<void>((done) =>
+      foreignServer.listen(0, '127.0.0.1', () => done()),
+    );
+    const foreignPort = (foreignServer.address() as AddressInfo).port;
+    try {
+      // Write a cli-bridge.json pointing at the non-Ziegel server with a live PID.
+      await writeFile(
+        join(userDataDir, 'cli-bridge.json'),
+        JSON.stringify({
+          port: foreignPort,
+          pid: process.pid,
+          token: 'stale-or-other',
+          version: '0.1.0',
+        }),
+      );
+
+      // 1. Auto mode falls back cleanly to standalone instead of hard-failing.
+      const autoRes = await execCli(['status', '--json']);
+      expect(autoRes.exitCode).toBe(0);
+      expect(JSON.parse(autoRes.stdout).mode).toBe('standalone');
+      expect(spyRequests).toBeGreaterThan(0);
+
+      // 2. Explicit --bridge-url against non-Ziegel server still reports an error.
+      const explicitRes = await execCli([
+        'status',
+        '--bridge-url',
+        `http://127.0.0.1:${foreignPort}`,
+        '--bridge-token',
+        'some-token',
+        '--json',
+      ]);
+      expect(explicitRes.exitCode).toBe(1);
+      expect(JSON.parse(explicitRes.stderr).code).toBe('BRIDGE_AUTH');
+
+      // 3. --standalone --force bypasses probeBridge completely (0 HTTP hits).
+      const beforeForce = spyRequests;
+      const forceRes = await execCli([
+        'status',
+        '--standalone',
+        '--force',
+        '--bridge-url',
+        `http://127.0.0.1:${foreignPort}`,
+        '--bridge-token',
+        'some-token',
+        '--json',
+      ]);
+      expect(forceRes.exitCode).toBe(0);
+      expect(JSON.parse(forceRes.stdout)).toMatchObject({
+        mode: 'standalone',
+        forcedStandalone: true,
+      });
+      expect(spyRequests).toBe(beforeForce);
+    } finally {
+      await new Promise<void>((done) => foreignServer.close(() => done()));
+    }
   });
 });
