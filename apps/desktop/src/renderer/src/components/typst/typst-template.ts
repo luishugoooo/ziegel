@@ -69,6 +69,7 @@ export interface TypstTemplateOptions {
   bibliography: boolean;
   bibliographyPath?: string;
   runningHeader: boolean;
+  wordCount: boolean;
   starterSections: StarterSections;
 
   language: TypstLanguage;
@@ -288,6 +289,7 @@ interface LocaleStrings {
   course: string;
   lecturer: string;
   date: string;
+  wordCount: string;
   dateFormat: string;
   sections: {
     intro: string;
@@ -309,6 +311,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Course',
     lecturer: 'Lecturer',
     date: 'Date',
+    wordCount: 'Word count',
     dateFormat: '[month repr:long] [day], [year]',
     sections: {
       intro: 'Introduction',
@@ -328,6 +331,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Kurs',
     lecturer: 'Dozent/in',
     date: 'Datum',
+    wordCount: 'Wortzahl',
     dateFormat: '[day].[month].[year]',
     sections: {
       intro: 'Einleitung',
@@ -347,6 +351,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Cours',
     lecturer: 'Enseignant',
     date: 'Date',
+    wordCount: 'Nombre de mots',
     dateFormat: '[day]/[month]/[year]',
     sections: {
       intro: 'Introduction',
@@ -366,6 +371,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Curso',
     lecturer: 'Docente',
     date: 'Fecha',
+    wordCount: 'Número de palabras',
     dateFormat: '[day]/[month]/[year]',
     sections: {
       intro: 'Introducción',
@@ -385,6 +391,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Corso',
     lecturer: 'Docente',
     date: 'Data',
+    wordCount: 'Numero di parole',
     dateFormat: '[day]/[month]/[year]',
     sections: {
       intro: 'Introduzione',
@@ -404,6 +411,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Vak',
     lecturer: 'Docent',
     date: 'Datum',
+    wordCount: 'Aantal woorden',
     dateFormat: '[day]-[month]-[year]',
     sections: {
       intro: 'Inleiding',
@@ -423,6 +431,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Curso',
     lecturer: 'Docente',
     date: 'Data',
+    wordCount: 'Número de palavras',
     dateFormat: '[day]/[month]/[year]',
     sections: {
       intro: 'Introdução',
@@ -442,6 +451,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Kurs',
     lecturer: 'Handledare',
     date: 'Datum',
+    wordCount: 'Antal ord',
     dateFormat: '[year]-[month]-[day]',
     sections: {
       intro: 'Inledning',
@@ -461,6 +471,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Kursus',
     lecturer: 'Underviser',
     date: 'Dato',
+    wordCount: 'Antal ord',
     dateFormat: '[day].[month].[year]',
     sections: {
       intro: 'Indledning',
@@ -480,6 +491,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Emne',
     lecturer: 'Foreleser',
     date: 'Dato',
+    wordCount: 'Antall ord',
     dateFormat: '[day].[month].[year]',
     sections: {
       intro: 'Innledning',
@@ -499,6 +511,7 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     course: 'Przedmiot',
     lecturer: 'Prowadzący',
     date: 'Data',
+    wordCount: 'Liczba słów',
     dateFormat: '[day].[month].[year]',
     sections: {
       intro: 'Wstęp',
@@ -595,6 +608,7 @@ export function createDefaultTemplateOptions(
     customDate: '',
     language: 'en',
     splitComponents: true,
+    wordCount: false,
     ...TEMPLATE_PRESETS[0].settings,
     ...overrides,
   };
@@ -750,6 +764,7 @@ function templateMetadata(
     course: options.course.trim(),
     lecturer: options.lecturer.trim(),
     date: options.dateMode === 'custom' ? options.customDate.trim() : '',
+    'word-count': options.wordCount ? '0' : '',
   };
 }
 
@@ -777,7 +792,11 @@ function formatTitlePage(
 
   const { institution, subtitle, date } = info;
   const hasDetails =
-    info.course || info.lecturer || info['student-id'] || info.email;
+    info.course ||
+    info.lecturer ||
+    info['student-id'] ||
+    info.email ||
+    info['word-count'];
   const centerLines = [
     ...(institution ? [`    #text(size: 1.1em)[${institution}]`] : []),
     '    #v(1fr)',
@@ -804,6 +823,7 @@ function formatTitlePage(
       [locale.studentId, info['student-id']],
       [locale.email, info.email],
       [locale.date, hasDetails ? date : ''],
+      [locale.wordCount, info['word-count']],
     ] as [string, string][]
   ).filter(([, value]) => Boolean(value));
 
@@ -843,7 +863,9 @@ function formatInlineTitle(
   ]
     .filter(Boolean)
     .join(' · ');
-  const metaLines = [studentLine, courseLine, info.date].filter(
+  const wordCountLine =
+    info['word-count'] && `${locale.wordCount}: ${info['word-count']}`;
+  const metaLines = [studentLine, courseLine, info.date, wordCountLine].filter(
     (entry): entry is string => Boolean(entry),
   );
 
@@ -900,6 +922,7 @@ function formatSplitTitlePage(
   course: none,
   lecturer: none,
   date: none,
+  word-count: none,
 ) = {
   let author = if type(author) == array {
     author.filter(x => x not in (none, "", [])).join([, ])
@@ -913,15 +936,23 @@ function formatSplitTitlePage(
   } else {
     date
   }
+  let shown-word-count = if type(word-count) in (int, float) {
+    str(word-count)
+  } else {
+    word-count
+  }
   let details = (
     (${typstString(locale.course)}, course),
     (${typstString(locale.lecturer)}, lecturer),
     (${typstString(locale.studentId)}, student-id),
     (${typstString(locale.email)}, email),
   ).filter(((_, value)) => value not in (none, "", []))
-  let has-details = details.len() > 0
+  let has-details = details.len() > 0 or shown-word-count not in (none, false, "", [])
   if has-details and shown-date not in (none, "", []) {
     details.push((${typstString(locale.date)}, shown-date))
+  }
+  if shown-word-count not in (none, false, "", []) {
+    details.push((${typstString(locale.wordCount)}, shown-word-count))
   }
 
   ${pageHeader}
@@ -964,6 +995,7 @@ function formatSplitTitlePage(
 
 function formatSplitInlineTitle(locale: LocaleStrings): string {
   const lecturerLabel = escapeTypstContent(locale.lecturer);
+  const wordCountLabel = escapeTypstContent(locale.wordCount);
   return `#let title-block(
   title: none,
   subtitle: none,
@@ -974,6 +1006,7 @@ function formatSplitInlineTitle(locale: LocaleStrings): string {
   course: none,
   lecturer: none,
   date: none,
+  word-count: none,
 ) = {
   let author = if type(author) == array {
     author.filter(x => x not in (none, "", [])).join([, ])
@@ -986,6 +1019,11 @@ function formatSplitInlineTitle(locale: LocaleStrings): string {
     date.display(${typstString(locale.dateFormat)})
   } else {
     date
+  }
+  let shown-word-count = if type(word-count) in (int, float) {
+    str(word-count)
+  } else {
+    word-count
   }
   let author-part = (
     author,
@@ -1000,10 +1038,14 @@ function formatSplitInlineTitle(locale: LocaleStrings): string {
     course,
     if lecturer not in (none, "", []) { [${lecturerLabel}: #lecturer] },
   ).filter(x => x not in (none, "", [])).join([ · ])
+  let word-count-line = if shown-word-count not in (none, false, "", []) {
+    [${wordCountLabel}: #shown-word-count]
+  }
   let meta-lines = (
     student-line,
     course-line,
     shown-date,
+    word-count-line,
   ).filter(x => x not in (none, "", []))
 
   align(center)[
@@ -1331,6 +1373,7 @@ export function generateTypstTemplateFiles(
     course: '#course',
     lecturer: '#lecturer',
     date: '#date',
+    'word-count': '#word-count',
   };
   // Relative bibliography paths now resolve from the layout component.
   const {
@@ -1372,6 +1415,7 @@ export function generateTypstTemplateFiles(
     '  course: course,',
     '  lecturer: lecturer,',
     '  date: date,',
+    '  word-count: word-count,',
     ')',
   ].join('\n');
 
@@ -1395,6 +1439,7 @@ export function generateTypstTemplateFiles(
     '  course: none,',
     '  lecturer: none,',
     '  date: none,',
+    '  word-count: none,',
     `  lang: ${typstString(options.language)},`,
     ...(options.toc ? ['  toc: false,'] : []),
     `  citation-style: ${typstString(options.citationStyle)},`,
@@ -1421,6 +1466,9 @@ export function generateTypstTemplateFiles(
     mainArgs.push('  date: auto,');
   } else if (metadata.date) {
     mainArgs.push(`  date: ${typstString(metadata.date)},`);
+  }
+  if (options.wordCount) {
+    mainArgs.push('  word-count: 0,');
   }
   mainArgs.push(`  lang: ${typstString(options.language)},`);
   if (options.toc) {

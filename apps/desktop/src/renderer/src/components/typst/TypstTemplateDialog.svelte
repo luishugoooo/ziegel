@@ -161,13 +161,14 @@
   ];
 
   const structureChecks: {
-    key: 'abstract' | 'toc' | 'bibliography' | 'runningHeader';
+    key: 'abstract' | 'toc' | 'bibliography' | 'runningHeader' | 'wordCount';
     label: string;
   }[] = [
     { key: 'abstract', label: 'Abstract' },
     { key: 'toc', label: 'Table of contents' },
     { key: 'bibliography', label: 'Bibliography' },
     { key: 'runningHeader', label: 'Running header' },
+    { key: 'wordCount', label: 'Word count' },
   ];
 
   const formatSelects: {
