@@ -1,60 +1,17 @@
 import type { SourceItem } from '@ziegel/shared';
 import { rewriteAnnotation } from '../markdown/syntax/annotation-references';
-import { findTypstSupplementClose, typstLanguage } from '../typst/syntax';
-
-interface TextEdit {
-  from: number;
-  to: number;
-  insert: string;
-}
+import {
+  applyEdits,
+  collectTypstSyntaxTokens,
+  findTypstSupplementClose,
+  parseTypstCallArguments,
+  quoteTypstString,
+  type TextEdit,
+  unquoteTypstString,
+} from '../typst/syntax';
 
 const exactTypstReferenceKey =
   /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?$/u;
-
-function applyEdits(text: string, edits: readonly TextEdit[]): string {
-  if (!edits.length) return text;
-  const sorted = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
-  let cursor = 0;
-  let result = '';
-  for (const edit of sorted) {
-    if (edit.from < cursor) continue;
-    result += text.slice(cursor, edit.from) + edit.insert;
-    cursor = edit.to;
-  }
-  return result + text.slice(cursor);
-}
-
-function unquoteTypstString(raw: string): string | null {
-  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return null;
-  let out = '';
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i];
-    if (ch !== '\\') {
-      out += ch;
-      continue;
-    }
-    const next = raw[++i];
-    if (next === undefined) return null;
-    if (next === 'n') out += '\n';
-    else if (next === 'r') out += '\r';
-    else if (next === 't') out += '\t';
-    else if (next === 'u' && raw[i + 1] === '{') {
-      const close = raw.indexOf('}', i + 2);
-      if (close < 0) return null;
-      const codePoint = Number.parseInt(raw.slice(i + 2, close), 16);
-      if (!Number.isFinite(codePoint)) return null;
-      out += String.fromCodePoint(codePoint);
-      i = close;
-    } else {
-      out += next;
-    }
-  }
-  return out;
-}
-
-function quoteTypstString(value: string): string {
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
 
 /**
  * Rewrite Markdown `@citekey` citations from `fromKey` to `toKey`, skipping
@@ -76,45 +33,6 @@ export function rewriteMarkdownCitations(
   });
 }
 
-interface TypstToken {
-  name: string;
-  from: number;
-  to: number;
-  text: string;
-}
-
-function firstTypstPositionalArgument(
-  tokens: readonly TypstToken[],
-  start: number,
-): readonly TypstToken[] {
-  let depth = 0;
-  for (let i = start; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (
-      depth === 0 &&
-      ((token.name === 'punctuation' && token.text === ',') ||
-        (token.name === 'punctuation_bracket' && token.text === ')'))
-    ) {
-      if (
-        tokens[start]?.name !== 'variableName' ||
-        tokens[start + 1]?.text !== ':'
-      )
-        return tokens.slice(start, i);
-      if (token.text === ')') break;
-      start = i + 1;
-    } else if (
-      token.name === 'punctuation_bracket' ||
-      token.name === 'punctuation_operator'
-    ) {
-      // Only structural brackets count. Markup can contain literal braces
-      // and parentheses, including unbalanced ones.
-      if ('([{'.includes(token.text)) depth++;
-      else if (')]}'.includes(token.text)) depth--;
-    }
-  }
-  return [];
-}
-
 /**
  * Rewrite Typst bibliography citations (`@key`, `#cite(<key>)`,
  * `#cite(label("key"))`, and non-shadowed `#ref(<key>)` / `#ref(label("key"))`)
@@ -129,17 +47,11 @@ export function rewriteTypstCitations(
   if (!fromKey || !toKey || fromKey === toKey || !typst.includes(fromKey))
     return typst;
 
-  const tokens: TypstToken[] = [];
+  const tokens = collectTypstSyntaxTokens(typst);
   const localLabels = new Set<string>();
-  typstLanguage.parser.parse(typst).iterate({
-    enter(node) {
-      if (node.name === 'Document' || node.from === node.to) return;
-      if (node.name === 'lineComment' || node.name === 'blockComment') return;
-      const text = typst.slice(node.from, node.to);
-      if (node.name === 'tagName') localLabels.add(text.slice(1, -1));
-      tokens.push({ name: node.name, from: node.from, to: node.to, text });
-    },
-  });
+  for (const tok of tokens) {
+    if (tok.name === 'tagName') localLabels.add(tok.text.slice(1, -1));
+  }
 
   const shadowedByLocalLabel = localLabels.has(fromKey);
   const refReplacement = exactTypstReferenceKey.test(toKey)
@@ -177,7 +89,12 @@ export function rewriteTypstCitations(
     if (!isCite && (!isRef || shadowedByLocalLabel)) continue;
     if (tokens[i + 1]?.text !== '(') continue;
 
-    const args = firstTypstPositionalArgument(tokens, i + 2);
+    const firstPositional = parseTypstCallArguments(tokens, i + 1).find(
+      (entry) => !entry.name,
+    );
+    const args = firstPositional
+      ? tokens.slice(firstPositional.valueStartIdx, firstPositional.endIdx + 1)
+      : [];
     const [arg, open, key, close] = args;
     if (
       args.length === 1 &&

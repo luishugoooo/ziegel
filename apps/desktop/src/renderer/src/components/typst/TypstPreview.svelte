@@ -42,6 +42,7 @@
   let percent = $state(100);
   let revision = $state(0);
   let startFailed = $state(false);
+  let sessionStarted = $state(false);
   let failed = $derived(Boolean(workbench.typst.typstErrorFor(filePath)));
   let status = $derived(workbench.typst.previewStatus[filePath]);
 
@@ -64,13 +65,21 @@
     let started = false;
     const api = window.ziegel.typst;
     resetView();
+    sessionStarted = false;
     const previousClose = closingPreviews.get(session);
     const start = (async () => {
       await previousClose;
       if (!active || !isCurrentProject()) return;
       started = true;
+      sessionStarted = true;
       const result = await api.previewStart(path);
-      if (active && isCurrentProject()) previewUrl = result.url;
+      if (
+        active &&
+        isCurrentProject() &&
+        untrack(() => previewUrl) !== result.url
+      ) {
+        resetView(result.url);
+      }
     })().catch(() => {
       if (active && isCurrentProject() && workbench.typst.previewStatus[path]?.status !== 'ready') startFailed = true;
     });
@@ -87,7 +96,7 @@
   });
 
   $effect(() => {
-    if (status?.status !== 'ready' || !status.url) return;
+    if (!sessionStarted || status?.status !== 'ready' || !status.url) return;
     const currentUrl = untrack(() => previewUrl);
     if (currentUrl === status.url) return;
     resetView(status.url);

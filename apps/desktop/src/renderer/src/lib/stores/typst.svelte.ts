@@ -24,6 +24,25 @@ import { errorMessage } from './project.svelte';
 
 const chromeState = readViewState(chromeViewKey);
 
+/**
+ * Drop preview status entries affected by moving/renaming `from` -> `to`
+ * instead of copying a dying proxy URL onto `to`.
+ */
+export function clearMovedTypstPreviewStatus(
+  previewStatus: Readonly<Record<string, TypstPreviewStatusEvent>>,
+  from: string,
+  to: string,
+): Record<string, TypstPreviewStatusEvent> {
+  let next: Record<string, TypstPreviewStatusEvent> | undefined;
+  for (const key of Object.keys(previewStatus)) {
+    if (isTypstPathInside(key, from) || isTypstPathInside(key, to)) {
+      next ??= { ...previewStatus };
+      delete next[key];
+    }
+  }
+  return next ?? (previewStatus as Record<string, TypstPreviewStatusEvent>);
+}
+
 export class TypstStore {
   constructor(
     private readonly project: ProjectStore,
@@ -168,14 +187,10 @@ export class TypstStore {
           ),
         })),
     );
-    this.previewStatus = this.remapRecord(
+    this.previewStatus = clearMovedTypstPreviewStatus(
       this.previewStatus,
       from,
       to,
-      (event) => ({
-        ...event,
-        path: remapTypstPath(event.path, from, to) ?? event.path,
-      }),
     );
     this.exporting = this.remapRecord(this.exporting, from, to);
     if (this.liveDependencies.size) {

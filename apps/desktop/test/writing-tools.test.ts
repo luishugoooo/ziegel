@@ -88,6 +88,43 @@ describe('prose extraction and Typst multi-file word count', () => {
     ]) {
       expect(joined).not.toContain(excluded);
     }
+
+    // Multiline typstyle-formatted statements keep code out of prose spans while keeping following prose.
+    const multilineDoc = [
+      '#import "helpers.typ":',
+      '  mispelled_symbol, another_ident',
+      '#let logo =',
+      '  image("teh_logo.png")',
+      '#show heading:',
+      '  it =>',
+      '    emph(it)',
+      '#show: paper',
+      '  .with(',
+      '    lang: "en",',
+      '  )',
+      '#set',
+      '  text(',
+      '    size: 11pt,',
+      '  )',
+      '#emph[hi]',
+      'Next prose paragraph.',
+    ].join('\n');
+    const multilineProse = extractTypstProseSpans(multilineDoc)
+      .map((s) => s.text)
+      .join(' ');
+    expect(multilineProse).toContain('hi');
+    expect(multilineProse).toContain('Next prose paragraph.');
+    for (const excluded of [
+      'mispelled_symbol',
+      'another_ident',
+      'teh_logo',
+      'emph',
+      'paper',
+      'with',
+      '11pt',
+    ]) {
+      expect(multilineProse).not.toContain(excluded);
+    }
   });
 
   test('extracts Markdown prose skipping frontmatter, code, URLs, LinkTitle, math, citations, and highlight quotes', () => {
