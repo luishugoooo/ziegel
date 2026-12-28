@@ -38,7 +38,6 @@ test('exposes every published IPC event and the explicit window-save handshake e
     [
       ...Object.values(ipcDescriptor.events),
       ...Object.values(ipcDescriptor.windowSave),
-      ipcDescriptor.toolchainProgress,
     ].sort(),
   ).toEqual(declared.sort());
 

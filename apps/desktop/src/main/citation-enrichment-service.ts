@@ -18,8 +18,8 @@ import type {
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
 import { atomicWrite, fileInfo, isMissing, projectPath } from './project-files';
+import type { ProjectIndexService } from './project-index-service';
 import type { ProjectManager } from './project-manager';
-import type { SemanticIndexService } from './semantic-index-service';
 
 type Fetch = typeof globalThis.fetch;
 
@@ -34,7 +34,7 @@ export interface CitationEnrichmentServiceOptions {
     'addListener' | 'getActiveProjectContext' | 'getActiveProjectLocation'
   >;
   nosco: Pick<NoscoService, 'checkAvailability'>;
-  semanticIndex: Pick<SemanticIndexService, 'getVisualCitationGraph'>;
+  projectIndex: Pick<ProjectIndexService, 'getVisualCitationGraph'>;
   fetchImpl?: Fetch;
   getApiKey?: () => Promise<string | undefined> | string | undefined;
   onStatusUpdated?: (event: CitationEnrichmentStatusEvent) => void;
@@ -428,7 +428,7 @@ export class CitationEnrichmentService {
         state: 'enriching',
         message: 'Enriching referenced papers…',
       });
-      const baseGraph = await this.options.semanticIndex.getVisualCitationGraph(
+      const baseGraph = await this.options.projectIndex.getVisualCitationGraph(
         working,
         project.projectId,
       );

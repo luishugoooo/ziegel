@@ -10,11 +10,7 @@
 </script>
 
 <script lang="ts">
-  import {
-    balancePdfSearchHits,
-    EMBEDDING_MIN_QUERY_LENGTH,
-    type SemanticSearchHit,
-  } from "@ziegel/shared";
+  import type { SearchHit } from "@ziegel/shared";
   import { Command } from "bits-ui";
   import {
     BookOpen,
@@ -27,7 +23,6 @@
     X,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
-  import type { SemanticVectorSearchHit } from "../../../../shared/ipc";
   import { authorYear } from "../../lib/sources";
   import { workbench } from "../../lib/stores/workbench.svelte";
   import SourceIcon from "../sources/SourceIcon.svelte";
@@ -59,7 +54,7 @@
     cap: "caption",
     ref: "reference",
     note: "note",
-  } satisfies Record<string, SemanticSearchHit["zone"]>;
+  } satisfies Record<string, SearchHit["zone"]>;
   type ZonePrefix = keyof typeof zones;
   const zoneKeys: ZonePrefix[] = ["abs", "body", "cap", "ref", "note"];
   const zonePrompts: Record<ZonePrefix, string> = {
@@ -69,7 +64,7 @@
     ref: "references",
     note: "notes",
   };
-  const zoneNames: Record<SemanticSearchHit["zone"], string> = {
+  const zoneNames: Record<SearchHit["zone"], string> = {
     abstract: "Abstract",
     body: "Body",
     caption: "Caption",
@@ -89,22 +84,14 @@
   let emptyQuery = $derived(
     actionsOnly
       ? search.trimStart().slice(1).trim()
-      : prefix
-        ? prefixQuery
-        : trimmed,
+      : prefixQuery,
   );
-  let searchKey = $derived(JSON.stringify([projectId, prefix]));
+  let searchScope = $derived({ projectId, prefix });
   let searchEnabled = $derived(
     open && !quickOpen && !actionsOnly && !!projectId && trimmed.length >= 2 && !!prefixQuery,
   );
-  let selectedZones = $derived(prefix ? [zones[prefix]] : undefined);
-  let hits = $state.raw<Array<SemanticSearchHit & { y?: number }>>([]);
-  let hitsKey = $state<string | undefined>(undefined);
+  let hits = $state.raw<{ scope: typeof searchScope; items: SearchHit[] }>();
   let searching = $state(false);
-  let vectorHits = $state.raw<SemanticVectorSearchHit[]>([]);
-  let vectorHitsKey = $state<string | undefined>(undefined);
-  let vectorSearching = $state(false);
-  let vectorRequestSeq = 0;
   let inputSettled = $state(false);
   let noMatchQuery = $state("");
   // Extending a miss keeps the status steady. Replacing it starts a fresh search.
@@ -181,43 +168,13 @@
           .filter((file) => matches(words, file.path))
           .slice(0, MAX_FILES),
   );
-  let pdfHits = $derived(
-    searchEnabled && hitsKey === searchKey ? hits.filter((hit) => hit.zone !== "note") : [],
-  );
-  let noteHits = $derived(
-    searchEnabled && hitsKey === searchKey ? hits.filter((hit) => hit.zone === "note") : [],
-  );
-  let activeVectorHits = $derived(
-    searchEnabled &&
-      vectorHitsKey === searchKey &&
-      prefix !== "ref" &&
-      prefix !== "note" &&
-      prefixQuery.length >= EMBEDDING_MIN_QUERY_LENGTH
-      ? vectorHits
-      : [],
-  );
-  let balancedPdf = $derived(balancePdfSearchHits(pdfHits, activeVectorHits));
-  let hitGroups = $derived(
-    balancedPdf.semanticFirst
-      ? [
-          {
-            label: "Related in PDFs",
-            items: balancedPdf.semanticHits,
-            isNote: false,
-          },
-          { label: "In PDFs", items: balancedPdf.lexicalHits, isNote: false },
-          { label: "In notes", items: noteHits, isNote: true },
-        ]
-      : [
-          { label: "In PDFs", items: balancedPdf.lexicalHits, isNote: false },
-          { label: "In notes", items: noteHits, isNote: true },
-          {
-            label: "Related in PDFs",
-            items: balancedPdf.semanticHits,
-            isNote: false,
-          },
-        ],
-  );
+  let hitGroups = $derived.by(() => {
+    const results = searchEnabled && hits?.scope === searchScope ? hits.items : [];
+    return [
+      { label: "In PDFs", items: results.filter((hit) => hit.zone !== "note"), icon: BookOpen },
+      { label: "In notes", items: results.filter((hit) => hit.zone === "note"), icon: NotebookText },
+    ];
+  });
   let visibleValues = $derived([
     ...filteredCommands.map((item) => `cmd:${item.label}`),
     ...projects.map((entry) => `project:${entry.id}`),
@@ -232,12 +189,8 @@
   $effect.pre(() => {
     if (open) {
       search = "";
-      hits = [];
-      hitsKey = undefined;
+      hits = undefined;
       searching = false;
-      vectorHits = [];
-      vectorHitsKey = undefined;
-      vectorSearching = false;
       userNavigated = false;
       lastSearch = "";
       pointerSelectionDisabled = true;
@@ -268,95 +221,26 @@
   });
 
   $effect.pre(() => {
-    const key = searchKey;
     if (!searchEnabled) {
-      hits = [];
-      hitsKey = undefined;
+      hits = undefined;
       searching = false;
       return;
     }
+    const scope = searchScope;
     const query = prefixQuery;
-    const queryZones = selectedZones;
-    if (untrack(() => hitsKey) !== key) {
-      hits = [];
-      hitsKey = key;
-    }
+    const queryZones = scope.prefix ? [zones[scope.prefix]] : undefined;
     let live = true;
     searching = true;
-    const timer = setTimeout(() => {
-      void window.ziegel.semantic
-        .search(query, queryZones)
-        .then((results) => {
-          if (live) {
-            hits = results;
-            hitsKey = key;
-          }
-        })
-        .catch(() => {
-          if (live) hits = [];
-        })
-        .finally(() => {
-          if (live) searching = false;
-        });
+    const timer = setTimeout(async () => {
+      const items = await window.ziegel.projects.search(query, queryZones).catch(() => []);
+      if (live) {
+        hits = { scope, items };
+        searching = false;
+      }
     }, 50);
     return () => {
       live = false;
       clearTimeout(timer);
-    };
-  });
-
-  $effect.pre(() => {
-    const key = searchKey;
-    if (
-      !searchEnabled ||
-      prefix === "ref" ||
-      prefix === "note" ||
-      prefixQuery.length < EMBEDDING_MIN_QUERY_LENGTH
-    ) {
-      vectorHits = [];
-      vectorHitsKey = undefined;
-      vectorSearching = false;
-      return;
-    }
-    const query = prefixQuery;
-    const queryZones = selectedZones;
-    if (untrack(() => vectorHitsKey) !== key) {
-      vectorHits = [];
-      vectorHitsKey = key;
-    }
-    const requestId = `palette-${++vectorRequestSeq}`;
-    let live = true;
-    let started = false;
-    vectorSearching = true;
-    const timer = setTimeout(() => {
-      if (!live) return;
-      started = true;
-      void window.ziegel.semantic
-        .searchVectors({
-          requestId,
-          query,
-          zones: queryZones,
-          limit: 12,
-        })
-        .then((results) => {
-          if (live) {
-            vectorHits = results;
-            vectorHitsKey = key;
-          }
-        })
-        .catch(() => {
-          if (live) vectorHits = [];
-        })
-        .finally(() => {
-          if (live) vectorSearching = false;
-        });
-    }, 150);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      if (started) {
-        void window.ziegel.semantic.cancelVectorSearch(requestId).catch(() => {});
-      }
     };
   });
 
@@ -373,20 +257,20 @@
     if (!searchEnabled || hasResults) {
       noMatchQuery = "";
     } else if (inputSettled) {
-      noMatchQuery = searching || vectorSearching ? "" : trimmed;
+      noMatchQuery = searching ? "" : trimmed;
     }
   });
 
-  function hitLocation(hit: SemanticSearchHit) {
+  function hitLocation(hit: SearchHit) {
     const section = hit.section?.trim() || zoneNames[hit.zone];
     return [section, hit.page ? `p. ${hit.page}` : ""]
       .filter(Boolean)
       .join(" · ");
   }
 
-  function openHit(hit: SemanticSearchHit & { y?: number; lexicalIds?: string[] }) {
+  function openHit(hit: SearchHit) {
     if (hit.notePath && hit.highlightId) {
-      workbench.openNoteAtHighlight(hit.notePath,hit.highlightId);
+      workbench.openNoteAtHighlight(hit.notePath, hit.highlightId);
     } else if (hit.notePath) {
       workbench.layout.openTab(
         { kind: "note", notePath: hit.notePath },
@@ -400,11 +284,9 @@
         workbench.jumpToLocation(
           source.id,
           {
-            attachmentSha256:hit.attachmentSha256,
+            attachmentSha256: hit.attachmentSha256,
             page: hit.page ?? 1,
-            y: hit.y,
             bboxes: hit.bboxes,
-            chunkIds: hit.lexicalIds?.length ? hit.lexicalIds : [hit.id],
             snippet: hit.snippet,
             highlightId: hit.highlightId,
           },
@@ -721,19 +603,7 @@
                 class={cn(row, "h-auto min-h-8 items-start py-1.5")}
                 onSelect={() => void choose(() => openHit(hit))}
               >
-                {#if group.isNote}
-                  <NotebookText
-                    size={14}
-                    strokeWidth={1.75}
-                    class={cn(iconClass, "mt-0.5")}
-                  />
-                {:else}
-                  <BookOpen
-                    size={14}
-                    strokeWidth={1.75}
-                    class={cn(iconClass, "mt-0.5")}
-                  />
-                {/if}
+                <group.icon size={14} strokeWidth={1.75} class={cn(iconClass, "mt-0.5")} />
                 <div class="min-w-0 flex-1">
                   <div class="flex min-w-0 items-baseline gap-2">
                     <span

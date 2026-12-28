@@ -10,11 +10,11 @@ import {
   decodeNoscoDocument,
   NoscoContractError,
   type NoscoDocument,
+  ProjectSearchIndex,
   paragraphs,
   rootSections,
+  type SearchHit,
   type SemanticPdfIndex,
-  type SemanticSearchHit,
-  SemanticSearchIndex,
   type SourceAttachment,
   type SourceItem,
   sourceAttachment,
@@ -24,8 +24,8 @@ import {
 } from '@ziegel/shared';
 import type {
   NoscoAvailability,
+  PdfIndexUpdatedEvent,
   ProjectChangeEvent,
-  SemanticIndexUpdatedEvent,
 } from '../shared/ipc';
 import { searchDocuments, searchLocation } from './attachment-search';
 import { NoscoError, type NoscoService } from './nosco-service';
@@ -77,7 +77,7 @@ interface ActiveIndex {
   };
   graphRevision: number;
   searchRevision: number;
-  search: SemanticSearchIndex | null;
+  search: ProjectSearchIndex | null;
   building?: Promise<void>;
   updating: Set<Promise<void>>;
 }
@@ -182,7 +182,7 @@ function indexExtraction(document: NoscoDocument) {
   };
 }
 
-export class SemanticIndexService {
+export class ProjectIndexService {
   private readonly inFlight = new Map<
     string,
     {
@@ -197,9 +197,7 @@ export class SemanticIndexService {
   constructor(
     private readonly projects: ProjectManager,
     private readonly nosco: NoscoService,
-    private readonly onIndexUpdated?: (
-      event: SemanticIndexUpdatedEvent,
-    ) => void,
+    private readonly onIndexUpdated?: (event: PdfIndexUpdatedEvent) => void,
   ) {
     projects.addListener({
       onProjectChange: (event, updatedPdfHashes) =>
@@ -413,21 +411,6 @@ export class SemanticIndexService {
     const path = await projectPath(project.path, attachment.path, 'pdfSources');
     if (!(await fileInfo(path))) return null;
     return { relative: attachment.path, sha256: attachment.sha256 };
-  }
-
-  isBusy(): boolean {
-    return this.running > 0;
-  }
-
-  async readCachedPdfIndex(
-    projectRoot: string,
-    sha256: string,
-  ): Promise<SemanticPdfIndex | null> {
-    if (this.active?.path === projectRoot) {
-      const cached = this.active.pdfs.get(sha256);
-      if (cached) return cached;
-    }
-    return readIndex(projectRoot, sha256);
   }
 
   async getIndex(
@@ -982,7 +965,7 @@ export class SemanticIndexService {
     const revision = active.searchRevision;
     const snapshot = await this.projects.getActiveProject();
     if (!snapshot || this.active !== active) return;
-    const search = new SemanticSearchIndex();
+    const search = new ProjectSearchIndex();
     // Publish incrementally-updatable index immediately after populating so
     // concurrent background PDF finishes / note edits apply cleanly without
     // throwing away a 95%-complete build and livelocking.
@@ -1056,8 +1039,8 @@ export class SemanticIndexService {
 
   async search(
     query: string,
-    zones?: SemanticSearchHit['zone'][],
-  ): Promise<SemanticSearchHit[]> {
+    zones?: SearchHit['zone'][],
+  ): Promise<SearchHit[]> {
     if (!query.trim()) return [];
     const active = await this.currentIndex();
     if (!active) return [];

@@ -104,7 +104,7 @@ export class SemanticStore {
   ) {
     if (!hash || Object.hasOwn(this.semanticIndices, hash)) return;
     if (this.indexRequests.has(hash)) return this.indexRequests.get(hash);
-    const request = window.ziegel.semantic
+    const request = window.ziegel.nosco
       .getIndex(sourceId, hash)
       .then((index) => {
         if (this.indexRequests.get(hash) === request)
@@ -123,7 +123,7 @@ export class SemanticStore {
     const request = ++this.graphRequest;
     const generation = this.project.generation;
     try {
-      const graph = await window.ziegel.semantic.getCitationGraph();
+      const graph = await window.ziegel.nosco.getCitationGraph();
       if (
         request === this.graphRequest &&
         generation === this.project.generation
@@ -160,7 +160,7 @@ export class SemanticStore {
   async refreshNoscoAvailability() {
     const request = ++this.noscoRequest;
     try {
-      const availability = await window.ziegel.semantic.checkAvailability();
+      const availability = await window.ziegel.nosco.checkAvailability();
       if (request === this.noscoRequest) {
         this.applyNoscoAvailability(availability);
       }
@@ -176,7 +176,7 @@ export class SemanticStore {
     const request = ++this.visualGraphRequest;
     const generation = this.project.generation;
     try {
-      const graph = await window.ziegel.semantic.getVisualCitationGraph();
+      const graph = await window.ziegel.nosco.getVisualCitationGraph();
       if (
         request === this.visualGraphRequest &&
         generation === this.project.generation
@@ -210,7 +210,7 @@ export class SemanticStore {
       message: 'Enriching citation graph…',
     };
     try {
-      const result = await window.ziegel.semantic.enrichCitationGraph(options);
+      const result = await window.ziegel.nosco.enrichCitationGraph(options);
       if (generation !== this.project.generation || !this.noscoFullAvailable)
         return;
       this.citationEnrichmentStatus = result;
@@ -239,7 +239,7 @@ export class SemanticStore {
     if (!projectId || !this.noscoFullAvailable) return null;
     const generation = this.project.generation;
     const result = await this.project.run(() =>
-      window.ziegel.semantic.promoteGraphNode({
+      window.ziegel.nosco.promoteGraphNode({
         projectId,
         payload,
       }),

@@ -1,7 +1,7 @@
-import type { ToolchainProgressEvent } from '../../../shared/ipc';
+import type { NoscoInstallProgressEvent } from '../../../shared/ipc';
 
-export function toolchainProgressPercent(
-  event: ToolchainProgressEvent | null,
+export function noscoInstallProgressPercent(
+  event: NoscoInstallProgressEvent | null,
 ): number | null {
   if (!event) return null;
   if (event.stage === 'done') return 100;
@@ -19,20 +19,17 @@ export function toolchainProgressPercent(
   return null;
 }
 
-export function formatToolchainProgress(
-  event: ToolchainProgressEvent | null,
-  fallback = 'Installing…',
+export function formatNoscoInstallProgress(
+  event: NoscoInstallProgressEvent | null,
 ): string {
-  if (!event) return fallback;
+  if (!event) return 'Installing Nosco…';
   if (event.stage === 'downloading') {
     const label = event.message ?? 'Downloading…';
-    const percent = toolchainProgressPercent(event);
+    const percent = noscoInstallProgressPercent(event);
     return percent !== null ? `${label} ${percent}%` : label;
   }
-  if (event.stage === 'probing') return event.message ?? 'Verifying…';
   if (event.stage === 'verifying') return event.message ?? 'Verifying…';
   if (event.stage === 'extracting') return event.message ?? 'Extracting…';
   if (event.stage === 'done') return event.message ?? 'Installed';
-  if (event.stage === 'error') return event.message ?? 'Installation failed.';
-  return fallback;
+  return event.message ?? 'Installation failed.';
 }

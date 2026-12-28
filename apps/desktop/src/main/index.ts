@@ -16,14 +16,14 @@ import {
 } from 'electron';
 import {
   CITATION_ENRICHMENT_UPDATED,
-  EMBEDDINGS_STATUS_UPDATED,
   IMPORT_PROGRESS,
   NOSCO_AVAILABILITY_UPDATED,
+  NOSCO_INSTALL_PROGRESS,
   NOTE_UPDATED,
   type NoscoAvailability,
   PDF_FETCH_STATUS,
+  PDF_INDEX_UPDATED,
   PROJECT_UPDATED,
-  SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
   SPELLCHECK_UPDATED,
   SYNC_ACCOUNT_UPDATED,
@@ -32,8 +32,6 @@ import {
   SYNC_NOTIFICATION,
   SYNC_STATUS_UPDATED,
   SYNC_TEXT_DELTA,
-  TOOLCHAIN_PROGRESS,
-  type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
   TYPST_PREVIEW_STATUS,
   TYPST_SHOW_DOCUMENT,
@@ -43,13 +41,12 @@ import { ensureBundledCliOnPath } from './cli-installer';
 import { ConnectorServer } from './connector-server';
 import { startDesktopUpdates } from './desktop-updates';
 import { resolveDevSandbox } from './dev-sandbox';
-import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
 import { LibraryImportService } from './library-import-service';
-import { LlamaEmbeddingsRuntime } from './llama-embeddings-runtime';
+import { NoscoInstaller } from './nosco-installer';
 import { NoscoService } from './nosco-service';
+import { ProjectIndexService } from './project-index-service';
 import { ProjectManager } from './project-manager';
-import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
 import { SpellcheckService } from './spellcheck-service';
 import { SyncAuthStore } from './sync/auth-store';
@@ -57,9 +54,7 @@ import { bindDeepLinkWebContents, DeepLinkController } from './sync/deep-link';
 import { SyncService } from './sync/sync-service';
 import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
-import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
-import { VectorSearchClient } from './vector-search-client';
 import {
   finishDesktopShutdown,
   installWindowLifecycle,
@@ -87,7 +82,6 @@ let syncService: SyncService | undefined;
 let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
-let embeddingIndex: EmbeddingIndexService | undefined;
 let libraryImportService: LibraryImportService | undefined;
 let citationEnrichmentService: CitationEnrichmentService | undefined;
 let spellcheckService: SpellcheckService | undefined;
@@ -420,14 +414,13 @@ if (!app.requestSingleInstanceLock()) {
       ) {
         await settings.update({ setupCompleted: true });
       }
-      const emitToolchainProgress = (event: ToolchainProgressEvent) =>
-        mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event);
-      const toolchains = new ToolchainManager(registryDir, {
-        onProgress: emitToolchainProgress,
+      const noscoInstaller = new NoscoInstaller(registryDir, {
+        onProgress: (event) =>
+          mainWindow?.webContents.send(NOSCO_INSTALL_PROGRESS, event),
       });
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
-        managed: () => toolchains.getNoscoSelection(),
+        managed: () => noscoInstaller.getSelection(),
       });
       noscoService = nosco;
       const publishNoscoAvailability = (availability: NoscoAvailability) =>
@@ -455,7 +448,7 @@ if (!app.requestSingleInstanceLock()) {
           (await settings.get()).projectsDir ?? defaultProjectsDir,
         nosco,
         onPdfAttached: (projectId, sourceId) => {
-          void semanticIndex
+          void projectIndex
             .indexSource(sourceId, { projectId })
             .catch(console.warn);
         },
@@ -546,41 +539,17 @@ if (!app.requestSingleInstanceLock()) {
       });
       deepLinks.setSyncService(sync);
       deepLinks.handleArgv(process.argv);
-      const semanticIndex = new SemanticIndexService(
-        projects,
-        nosco,
-        (event) => {
-          mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event);
-          embeddingIndex?.onPdfIndexUpdated(event.projectId, event.sourceId);
-        },
-      );
+      const projectIndex = new ProjectIndexService(projects, nosco, (event) => {
+        mainWindow?.webContents.send(PDF_INDEX_UPDATED, event);
+      });
       const citationEnrichment = new CitationEnrichmentService({
         projects,
         nosco,
-        semanticIndex,
+        projectIndex,
         onStatusUpdated: (event) =>
           mainWindow?.webContents.send(CITATION_ENRICHMENT_UPDATED, event),
       });
       citationEnrichmentService = citationEnrichment;
-      const embeddingsRuntime = new LlamaEmbeddingsRuntime({
-        getBinaryPath: () => toolchains.getInstalledEmbeddingsServerBinary(),
-        getModelPath: () => toolchains.getInstalledEmbeddingsModel(),
-      });
-      const vectorWorker = new VectorSearchClient();
-      const embeddings = new EmbeddingIndexService({
-        projects,
-        settings,
-        toolchains,
-        runtime: embeddingsRuntime,
-        worker: vectorWorker,
-        readCachedPdfIndex: (projectRoot, sha256) =>
-          semanticIndex.readCachedPdfIndex(projectRoot, sha256),
-        isNoscoBusy: () => semanticIndex.isBusy(),
-        userDataDir: registryDir,
-        onStatusUpdated: (status) =>
-          mainWindow?.webContents.send(EMBEDDINGS_STATUS_UPDATED, status),
-      });
-      embeddingIndex = embeddings;
       const [connectorToken, launchSettings] = await Promise.all([
         settings.ensureConnectorToken(),
         settings.get(),
@@ -619,7 +588,7 @@ if (!app.requestSingleInstanceLock()) {
         },
         () => {
           if (!quitting) {
-            void semanticIndex.indexProjectInBackground().catch(console.warn);
+            void projectIndex.indexProjectInBackground().catch(console.warn);
           }
         },
       );
@@ -632,16 +601,13 @@ if (!app.requestSingleInstanceLock()) {
         connector,
         settings,
         nosco,
-        semanticIndex,
-        toolchains,
+        projectIndex,
+        noscoInstaller,
         defaultProjectsDir,
-        embeddings,
-        registryDir,
         citationEnrichment,
         sync,
         spellcheck,
         libraryImport,
-        emitToolchainProgress,
         publishNoscoAvailability,
         () => deepLinks.consumePendingEvents(),
       );
@@ -659,7 +625,7 @@ if (!app.requestSingleInstanceLock()) {
           .reopenLastProject(windowSession.projectId)
           .then((project) => {
             if (project && !quitting)
-              void semanticIndex.indexProjectInBackground().catch(console.warn);
+              void projectIndex.indexProjectInBackground().catch(console.warn);
           })
           .catch((error) =>
             console.warn('Could not reopen the last project:', error),
@@ -676,15 +642,15 @@ if (!app.requestSingleInstanceLock()) {
           }).catch((error) => console.warn('Ziegel CLI PATH setup:', error));
         }
         if (!devSandbox && launchSettings.noscoSource === 'managed') {
-          void toolchains
-            .updateInstalledNosco()
+          void noscoInstaller
+            .updateInstalled()
             .then(async (updated) => {
               if (!updated || quitting) return;
               const availability = await nosco.checkAvailability();
               if (quitting || availability.source !== 'managed') return;
               publishNoscoAvailability(availability);
               if (availability.canInspect)
-                await semanticIndex.indexProjectInBackground();
+                await projectIndex.indexProjectInBackground();
             })
             .catch((error) => console.warn('Ziegel Nosco update:', error));
         }
@@ -707,7 +673,6 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     updates?.stop();
-    let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       await libraryImportService?.dispose(2500);
       connector?.closeNow();
@@ -717,14 +682,9 @@ if (!app.requestSingleInstanceLock()) {
       typst?.dispose();
       citationEnrichmentService?.dispose();
       spellcheckService?.dispose();
-      const timeout = new Promise<void>((resolve) => {
-        deadline = setTimeout(resolve, 2500);
-      });
-      await Promise.race([embeddingIndex?.dispose(), timeout]);
     } catch (error) {
       console.warn('Ziegel shutdown:', error);
     } finally {
-      clearTimeout(deadline);
       finishDesktopShutdown(noscoService, devSandbox, () => app.exit(0));
     }
   };

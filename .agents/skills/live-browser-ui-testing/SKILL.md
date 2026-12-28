@@ -16,13 +16,13 @@ Use Ziegel's built-in dev-only UI harness for non-native desktop UI (layout, lig
    - `?scenario=empty` — active project with no sources, collections, notes, or Typst files.
    - `?scenario=typst` — split pane with `typst/main.typ` (`chapter.typ`, `empty.typ`) and live mock Typst preview.
    - `?scenario=notes` — Markdown notes with live highlights and long-form writing.
-   - `?scenario=pdf` — PDF reader with rendered 2-page fixture, colored highlights, semantic index, and a note with live embeds.
+   - `?scenario=pdf` — PDF reader with rendered 2-page fixture, colored highlights, PDF index, and a note with live embeds.
    - `?scenario=welcome` / `?scenario=setup` — Welcome screen or first-run Nosco setup screen.
    - Optional params: `&theme=light|dark|system`, `&latency=0` (default `20` ms), `&reset=1`.
 3. **Inspect & exercise in `preview_*`**:
    - Call `preview_status`, then `preview_open` with `target: { kind: 'environment-port', port: 4179, path: '/?scenario=...' }` if no usable tab exists.
    - Use `preview_snapshot` (`includeImage: true` for visual checks), `preview_act` for real interactions, `preview_resize` and `preview_set_appearance` for narrow/wide viewports and light/dark themes, and `preview_evaluate` for assertions or `window.__ziegelHarness` hooks:
-     - Push events: `window.__ziegelHarness.emit.diagnostics(path, [...])`, `.previewStatus(path, 'compiling'|'ready'|'error', msg)`, `.showDocument(path, line, col)`, `.projectUpdated()`, `.noteUpdated(path, content)`, `.toolchainProgress(...)`, `.semanticIndexUpdated(sourceId, index)`.
+     - Push events: `window.__ziegelHarness.emit.diagnostics(path, [...])`, `.previewStatus(path, 'compiling'|'ready'|'error', msg)`, `.showDocument(path, line, col)`, `.projectUpdated()`, `.noteUpdated(path, content)`, `.noscoInstallProgress(...)`, `.pdfIndexUpdated(sourceId, index)`.
      - Fault injection & logs: `window.__ziegelHarness.fail('notes.write', 'Disk full', { once: true })`, `window.__ziegelHarness.logs.{savedLog, externalLinks, lspCalls}`.
 4. **Iterate via HMR & clean up**:
    - Edit renderer components and verify live HMR updates.

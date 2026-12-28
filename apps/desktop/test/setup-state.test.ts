@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { SettingsStore } from '../src/main/settings-store';
 import { resolveFirstRunSetupState } from '../src/main/setup-state';
 import {
-  formatToolchainProgress,
-  toolchainProgressPercent,
-} from '../src/renderer/src/lib/toolchain-progress';
+  formatNoscoInstallProgress,
+  noscoInstallProgressPercent,
+} from '../src/renderer/src/lib/nosco-install-progress';
 import type { NoscoAvailability } from '../src/shared/ipc';
 import {
   formatApproxDownloadSize,
@@ -66,7 +66,6 @@ describe('first-run setup helpers', () => {
     expect(formatApproxDownloadSize(undefined)).toBeUndefined();
     expect(formatApproxDownloadSize(0)).toBeUndefined();
     expect(formatApproxDownloadSize(12_759_425)).toBe('~13 MB');
-    expect(formatApproxDownloadSize(333_152_354)).toBe('~333 MB');
   });
 
   test('decides whether to show the first-run setup screen', () => {
@@ -85,11 +84,10 @@ describe('first-run setup helpers', () => {
     expect(shouldShowFirstRunSetup({ completed: true })).toBe(false);
   });
 
-  test('computes and formats toolchain install progress percentages', () => {
-    expect(toolchainProgressPercent(null)).toBeNull();
+  test('computes and formats Nosco install progress percentages', () => {
+    expect(noscoInstallProgressPercent(null)).toBeNull();
     expect(
-      toolchainProgressPercent({
-        tool: 'nosco',
+      noscoInstallProgressPercent({
         stage: 'downloading',
         receivedBytes: 25,
         totalBytes: 100,
@@ -97,8 +95,7 @@ describe('first-run setup helpers', () => {
       }),
     ).toBe(25);
     expect(
-      formatToolchainProgress({
-        tool: 'nosco',
+      formatNoscoInstallProgress({
         stage: 'downloading',
         receivedBytes: 25,
         totalBytes: 100,
@@ -106,23 +103,20 @@ describe('first-run setup helpers', () => {
       }),
     ).toBe('Downloading PDF models… 25%');
     expect(
-      toolchainProgressPercent({
-        tool: 'nosco',
+      noscoInstallProgressPercent({
         stage: 'downloading',
         receivedBytes: 150,
         totalBytes: 100,
       }),
     ).toBe(100);
     expect(
-      toolchainProgressPercent({
-        tool: 'nosco',
+      noscoInstallProgressPercent({
         stage: 'verifying',
         message: 'Verifying…',
       }),
     ).toBeNull();
     expect(
-      toolchainProgressPercent({
-        tool: 'nosco',
+      noscoInstallProgressPercent({
         stage: 'done',
       }),
     ).toBe(100);

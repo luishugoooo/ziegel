@@ -17,9 +17,9 @@ import {
   operatorsFor,
   PROJECT_AGENTS_MD,
   type ProjectData,
+  ProjectSearchIndex,
   pdfPageLabel,
-  type SemanticSearchHit,
-  SemanticSearchIndex,
+  type SearchHit,
   type SmartCollection,
   type SourceHighlight,
   type SourceItem,
@@ -1764,8 +1764,8 @@ export async function runSearchCommand(
     );
   }
   const limit = intFlag(parsed, 'limit') ?? 20;
-  const zones = stringListFlag(parsed, 'zone') as SemanticSearchHit['zone'][];
-  const validZones = new Set<SemanticSearchHit['zone']>([
+  const zones = stringListFlag(parsed, 'zone') as SearchHit['zone'][];
+  const validZones = new Set<SearchHit['zone']>([
     'abstract',
     'body',
     'caption',
@@ -1799,7 +1799,7 @@ export async function runSearchCommand(
   const sources = filterSources(data, scope).filter(
     (s) => !requested || s.id === requested.id,
   );
-  const index = new SemanticSearchIndex();
+  const index = new ProjectSearchIndex();
   const warnings: string[] = [];
   const files = new Map<string, { source: SourceItem; hash?: string }>();
   const includePdf =

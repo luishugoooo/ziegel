@@ -12,12 +12,12 @@ import { join } from 'node:path';
 import type { NoscoDocument } from '@ziegel/shared';
 import { generateCitekey } from '@ziegel/shared';
 import { NoscoError, NoscoService } from '../src/main/nosco-service';
+import { ProjectIndexService } from '../src/main/project-index-service';
 import { ProjectManager } from '../src/main/project-manager';
-import { SemanticIndexService } from '../src/main/semantic-index-service';
 import type {
   NoteUpdatedEvent,
+  PdfIndexUpdatedEvent,
   ProjectChangeEvent,
-  SemanticIndexUpdatedEvent,
   SourceUpgradedEvent,
 } from '../src/shared/ipc';
 
@@ -79,11 +79,11 @@ let root: string;
 let pdf: string;
 let attached: Promise<unknown>[];
 let noteEvents: NoteUpdatedEvent[];
-let indexEvents: SemanticIndexUpdatedEvent[];
+let indexEvents: PdfIndexUpdatedEvent[];
 let upgraded: PromiseWithResolvers<SourceUpgradedEvent>;
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'ziegel-semantic-test-'));
+  dir = await mkdtemp(join(tmpdir(), 'ziegel-index-test-'));
   root = join(dir, 'project');
   pdf = join(dir, 'Paper.pdf');
   await writeFile(pdf, '%PDF-1.7\n');
@@ -111,37 +111,37 @@ async function setup(
     onNoteUpdated: (event) => noteEvents.push(event),
     onSourceUpgraded: upgraded.resolve,
     onPdfAttached: (projectId, id) =>
-      attached.push(semantic.indexSource(id, { projectId })),
+      attached.push(projectIndex.indexSource(id, { projectId })),
   });
-  const semantic = new SemanticIndexService(projects, nosco, (event) =>
+  const projectIndex = new ProjectIndexService(projects, nosco, (event) =>
     indexEvents.push(event),
   );
   await projects.createProject(root, 'Research');
-  return { projects, semantic, nosco };
+  return { projects, projectIndex, nosco };
 }
 
 test('refreshes existing PDF indices when the Nosco version changes', async () => {
-  const { projects, semantic, nosco } = await setup();
+  const { projects, projectIndex, nosco } = await setup();
   const result = await projects.importAttachmentFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const sourceId = result.source.id;
   await Promise.all(attached);
-  const original = await semantic.getIndex(sourceId);
+  const original = await projectIndex.getIndex(sourceId);
   expect(original?.noscoVersion).toBe('nosco 0.2.0');
 
-  await semantic.indexProjectInBackground();
-  expect(await semantic.getIndex(sourceId)).toEqual(original);
+  await projectIndex.indexProjectInBackground();
+  expect(await projectIndex.getIndex(sourceId)).toEqual(original);
   expect(indexEvents).toHaveLength(1);
 
   nosco.version = 'nosco 0.2.1';
   nosco.fulltext = undefined;
-  await semantic.indexProjectInBackground();
-  expect(await semantic.getIndex(sourceId)).toEqual(original);
+  await projectIndex.indexProjectInBackground();
+  expect(await projectIndex.getIndex(sourceId)).toEqual(original);
   expect(indexEvents).toHaveLength(1);
 
   nosco.fulltext = { ...document, references: [] };
-  await semantic.indexProjectInBackground();
-  expect(await semantic.getIndex(sourceId)).toMatchObject({
+  await projectIndex.indexProjectInBackground();
+  expect(await projectIndex.getIndex(sourceId)).toMatchObject({
     noscoVersion: 'nosco 0.2.1',
     document: nosco.fulltext,
   });
@@ -150,7 +150,7 @@ test('refreshes existing PDF indices when the Nosco version changes', async () =
 
 test('imports offline, indexes the PDF, and consolidates without overwriting a manual edit', async () => {
   const pending = Promise.withResolvers<Response>();
-  const { projects, semantic } = await setup(
+  const { projects, projectIndex } = await setup(
     Object.assign(() => pending.promise, { preconnect: fetch.preconnect }),
   );
   const result = await projects.importAttachmentFromPath(pdf);
@@ -163,7 +163,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   );
   await projects.updateSource(source.id, { title: 'My edited title' });
   await Promise.all(attached);
-  const index = await semantic.getIndex(source.id);
+  const index = await projectIndex.getIndex(source.id);
   expect(index).toMatchObject({
     engine: 'nosco',
     sha256: source.attachments[0]?.sha256,
@@ -272,7 +272,7 @@ test('reports preprint and content conflicts, supports forced duplicates and rep
 });
 
 test('parses raw citations, builds a citation graph, and searches selected zones', async () => {
-  const { projects, semantic } = await setup();
+  const { projects, projectIndex } = await setup();
   expect(
     await projects.lookupMetadata('Smith. A pasted reference.'),
   ).toMatchObject({
@@ -288,15 +288,17 @@ test('parses raw citations, builds a citation graph, and searches selected zones
   await Promise.all(attached);
   await projects.createNote('notes/reading.md', '# Reading\nZiegel in a note.');
   expect(
-    (await semantic.getCitationGraph()).referencesBySource[result.source.id],
+    (await projectIndex.getCitationGraph()).referencesBySource[
+      result.source.id
+    ],
   ).toMatchObject([{ matchedSourceId: reference.id }]);
-  expect(await semantic.search('Ziegel', ['body'])).toMatchObject([
+  expect(await projectIndex.search('Ziegel', ['body'])).toMatchObject([
     { zone: 'body', section: 'Methods' },
   ]);
-  expect(await semantic.search('Ziegel', ['note'])).toMatchObject([
+  expect(await projectIndex.search('Ziegel', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/reading.md' },
   ]);
-  expect(await semantic.search('Ziegel', ['reference'])).toEqual([]);
+  expect(await projectIndex.search('Ziegel', ['reference'])).toEqual([]);
 });
 
 test('note image import rejects invalid PNGs and symlink escapes', async () => {
@@ -617,18 +619,18 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
       return document;
     }
   }
-  const semantic = new SemanticIndexService(projects, new GatedNosco());
-  expect(await semantic.getIndex(sources[0].id)).toBeNull();
-  const indexing = semantic.indexProjectInBackground();
+  const projectIndex = new ProjectIndexService(projects, new GatedNosco());
+  expect(await projectIndex.getIndex(sources[0].id)).toBeNull();
+  const indexing = projectIndex.indexProjectInBackground();
   await firstStarted.promise;
   release.resolve();
   await indexing;
   expect(calls).toBe(3);
   expect(maxRunning).toBe(1);
-  expect(await semantic.getIndex(sources[0].id)).toEqual(
-    await semantic.getIndex(sources[3].id),
+  expect(await projectIndex.getIndex(sources[0].id)).toEqual(
+    await projectIndex.getIndex(sources[3].id),
   );
-  expect(await semantic.getIndex(sources[0].id)).toMatchObject({
+  expect(await projectIndex.getIndex(sources[0].id)).toMatchObject({
     engine: 'nosco',
   });
   expect(await readFile(join(root, '.ziegel/cache/.gitignore'), 'utf8')).toBe(
@@ -643,7 +645,7 @@ test('upgrades a cached failure when Nosco becomes available', async () => {
     title: 'Paper',
     localFilePath: pdf,
   });
-  const withoutNosco = new SemanticIndexService(
+  const withoutNosco = new ProjectIndexService(
     projects,
     new NoscoService({ binary: join(dir, 'missing-nosco'), env: {} }),
   );
@@ -653,7 +655,7 @@ test('upgrades a cached failure when Nosco becomes available', async () => {
     failureCategory: 'binary-missing',
   });
 
-  const withNosco = new SemanticIndexService(projects, new TestNosco());
+  const withNosco = new ProjectIndexService(projects, new TestNosco());
   await withNosco.indexProjectInBackground();
   expect(await withNosco.getIndex(source.id)).toMatchObject({
     engine: 'nosco',
@@ -673,19 +675,19 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     '.ziegel/cache',
     `${source.attachments[0]?.sha256}.json`,
   );
-  const writer = new SemanticIndexService(projects, new TestNosco());
+  const writer = new ProjectIndexService(projects, new TestNosco());
   await writer.reindex(source.id);
-  const semantic = new SemanticIndexService(projects, new TestNosco());
-  const index = await semantic.getIndex(source.id);
+  const projectIndex = new ProjectIndexService(projects, new TestNosco());
+  const index = await projectIndex.getIndex(source.id);
   expect(index?.document).toEqual(document);
   await rm(cache);
-  expect(await semantic.getIndex(source.id)).toBe(index);
-  const graph = await semantic.getCitationGraph();
-  expect(await semantic.getCitationGraph()).toBe(graph);
+  expect(await projectIndex.getIndex(source.id)).toBe(index);
+  const graph = await projectIndex.getCitationGraph();
+  expect(await projectIndex.getCitationGraph()).toBe(graph);
   await projects.createNote('notes/background.md', '# Notes\nPaleobotany');
-  expect(await semantic.getCitationGraph()).toBe(graph);
-  expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
-  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await projectIndex.getCitationGraph()).toBe(graph);
+  expect(await projectIndex.search('Paleobotany', ['note'])).toHaveLength(1);
+  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
 
   // Removing the backing files outside Ziegel makes a full rebuild observable.
   await rm(join(root, 'notes/background.md'));
@@ -693,7 +695,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     title: 'Earlier research',
     doi: '10.1234/reference',
   });
-  const updatedGraph = await semantic.getCitationGraph();
+  const updatedGraph = await projectIndex.getCitationGraph();
   expect(updatedGraph).not.toBe(graph);
   expect(updatedGraph.referencesBySource[source.id]).toMatchObject([
     { matchedSourceId: reference.id },
@@ -702,8 +704,10 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     'notes/reading.md',
     '# Fieldwork\nDendrochronology',
   );
-  expect(await semantic.search('Dendrochronology', ['note'])).toHaveLength(1);
-  expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
+  expect(await projectIndex.search('Dendrochronology', ['note'])).toHaveLength(
+    1,
+  );
+  expect(await projectIndex.search('Paleobotany', ['note'])).toHaveLength(1);
   const highlight = await projects.addHighlight(source.id, {
     attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
@@ -714,19 +718,19 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     text: 'Evergreen',
     color: 'amber',
   });
-  expect(await semantic.search('Evergreen', ['highlight'])).toHaveLength(1);
+  expect(await projectIndex.search('Evergreen', ['highlight'])).toHaveLength(1);
   await projects.updateHighlight(source.id, highlight.id, {
     text: 'Deciduous',
   });
-  expect(await semantic.search('Evergreen', ['highlight'])).toEqual([]);
-  expect(await semantic.search('Deciduous', ['highlight'])).toHaveLength(1);
-  expect(await semantic.getCitationGraph()).toBe(updatedGraph);
+  expect(await projectIndex.search('Evergreen', ['highlight'])).toEqual([]);
+  expect(await projectIndex.search('Deciduous', ['highlight'])).toHaveLength(1);
+  expect(await projectIndex.getCitationGraph()).toBe(updatedGraph);
   await projects.renameNote(reading.path, 'notes/fieldwork.md');
-  expect(await semantic.search('Dendrochronology', ['note'])).toMatchObject([
-    { notePath: 'notes/fieldwork.md' },
-  ]);
+  expect(await projectIndex.search('Dendrochronology', ['note'])).toMatchObject(
+    [{ notePath: 'notes/fieldwork.md' }],
+  );
   await projects.deleteNote('notes/fieldwork.md');
-  expect(await semantic.search('Dendrochronology', ['note'])).toEqual([]);
+  expect(await projectIndex.search('Dendrochronology', ['note'])).toEqual([]);
 
   class UpdatedNosco extends TestNosco {
     async processFulltext() {
@@ -743,7 +747,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     title: 'Second paper',
     localFilePath: latestPdf,
   });
-  const live = new SemanticIndexService(projects, new UpdatedNosco());
+  const live = new ProjectIndexService(projects, new UpdatedNosco());
   expect(await live.search('Photosynthesis', ['body'])).toEqual([]);
   const beforeParse = await live.getCitationGraph();
   await live.reindex(latest.id);
@@ -756,7 +760,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   expect(await live.getIndex(latest.id)).toBeNull();
   await projects.openRecent(project.project.meta.id);
   expect(await live.search('Photosynthesis', ['body'])).toHaveLength(1);
-  expect(await semantic.search('Paleobotany', ['note'])).toEqual([]);
+  expect(await projectIndex.search('Paleobotany', ['note'])).toEqual([]);
 });
 
 test('copies sources with cached PDFs and rebased highlights independently of notes', async () => {
@@ -774,10 +778,10 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     getProjectsDir: () => join(dir, 'managed'),
     onPdfAttached: (projectId, sourceId) => {
       attachedIds.push(sourceId);
-      attached.push(semantic.indexSource(sourceId, { projectId }));
+      attached.push(projectIndex.indexSource(sourceId, { projectId }));
     },
   });
-  const semantic = new SemanticIndexService(projects, new CountingNosco());
+  const projectIndex = new ProjectIndexService(projects, new CountingNosco());
   const origin = await projects.createManagedProject('Origin');
   const original = await projects.addSource({
     title: 'A red ziegel',
@@ -817,7 +821,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
   await writeFile(join(root, occupiedPdf), 'existing PDF');
   await projects.createNote(occupiedNote, '# Existing note');
   await rm(join(registryDir, 'recent-projects.json'));
-  expect(await semantic.search('Ziegel')).toEqual([]);
+  expect(await projectIndex.search('Ziegel')).toEqual([]);
 
   const input = {
     fromProjectId: origin.project.meta.id,
@@ -850,7 +854,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     '*\n',
   );
   expect(attachedIds).toEqual([original.id]);
-  expect(await semantic.search('Ziegel', ['body'])).toMatchObject([
+  expect(await projectIndex.search('Ziegel', ['body'])).toMatchObject([
     { sourceId: source.id },
   ]);
   expect(parses).toBe(1);
@@ -875,7 +879,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
       },
     ],
   });
-  const graph = await semantic.getCitationGraph();
+  const graph = await projectIndex.getCitationGraph();
   const existingFiles = await readdir(join(root, 'sources'));
   await expect(
     projects.copySourcesFromProject({
@@ -885,7 +889,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     }),
   ).rejects.toThrow('Source not found');
   expect(await readdir(join(root, 'sources'))).toEqual(existingFiles);
-  expect(await semantic.getCitationGraph()).toBe(graph);
+  expect(await projectIndex.getCitationGraph()).toBe(graph);
   const replacementIndex = {
     ...JSON.parse(await readFile(join(origin.path, relativeCache), 'utf8')),
     document: {
@@ -904,9 +908,9 @@ test('copies sources with cached PDFs and rebased highlights independently of no
       includeHighlights: false,
     })
   ).copied[0];
-  expect(await semantic.getCitationGraph()).not.toBe(graph);
-  expect(await semantic.search('Ziegel', ['body'])).toEqual([]);
-  expect(await semantic.search('Xylem', ['body'])).toMatchObject([
+  expect(await projectIndex.getCitationGraph()).not.toBe(graph);
+  expect(await projectIndex.search('Ziegel', ['body'])).toEqual([]);
+  expect(await projectIndex.search('Xylem', ['body'])).toMatchObject([
     { sourceId: source.id },
     { sourceId: withoutHighlights.id },
   ]);
@@ -944,10 +948,10 @@ test('requests indexing after committing a copied PDF with no source cache', asy
     registryDir: join(dir, 'registry'),
     onPdfAttached: (projectId, sourceId) => {
       if (indexCopies)
-        attached.push(semantic.indexSource(sourceId, { projectId }));
+        attached.push(projectIndex.indexSource(sourceId, { projectId }));
     },
   });
-  const semantic = new SemanticIndexService(projects, new CountingNosco());
+  const projectIndex = new ProjectIndexService(projects, new CountingNosco());
   const origin = await projects.createProject(join(dir, 'origin'), 'Origin');
   const source = await projects.addSource({
     title: 'Unindexed paper',
@@ -964,7 +968,7 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   expect(attached).toHaveLength(1);
   await Promise.all(attached);
   expect(parses).toBe(1);
-  expect(await semantic.getIndex(copy.id)).toMatchObject({
+  expect(await projectIndex.getIndex(copy.id)).toMatchObject({
     engine: 'nosco',
     sha256: copy.attachments[0]?.sha256,
   });
@@ -1051,8 +1055,8 @@ test.each([
         });
       }
     }
-    const semantic = new SemanticIndexService(projects, new InspectOnly());
-    expect(await semantic.indexSource(source.id)).toMatchObject({
+    const projectIndex = new ProjectIndexService(projects, new InspectOnly());
+    expect(await projectIndex.indexSource(source.id)).toMatchObject({
       version: 2,
       engine: 'inspect',
       extractionStatus: status,
@@ -1067,13 +1071,13 @@ test.each([
 );
 
 test('supplemental PDFs have independent search hits and leave the citation graph on the primary', async () => {
-  const { projects, semantic, nosco } = await setup();
+  const { projects, projectIndex, nosco } = await setup();
   const source = await projects.addSource({
     title: 'Paper',
     localFilePath: pdf,
   });
   await Promise.all(attached);
-  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
   const file = join(dir, 'extra.pdf');
   await writeFile(file, '%PDF-1.7\nAdditional content');
   nosco.fulltext = noscoDocument(1, {
@@ -1090,20 +1094,20 @@ test('supplemental PDFs have independent search hits and leave the citation grap
   await Promise.all(attached);
   const extra = result.attachments[1];
   if (!extra) throw new Error('Missing supplement');
-  expect(await semantic.search('Photosynthesis', ['body'])).toMatchObject([
+  expect(await projectIndex.search('Photosynthesis', ['body'])).toMatchObject([
     {
       sourceId: source.id,
       attachmentSha256: extra.sha256,
       title: 'Paper · extra.pdf',
     },
   ]);
-  expect((await semantic.getIndex(source.id, extra.sha256))?.sha256).toBe(
+  expect((await projectIndex.getIndex(source.id, extra.sha256))?.sha256).toBe(
     extra.sha256,
   );
-  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
   expect(
-    (await semantic.getCitationGraph()).referencesBySource[source.id],
+    (await projectIndex.getCitationGraph()).referencesBySource[source.id],
   ).toHaveLength(1);
   await projects.detachAttachment(source.id, extra.sha256);
-  expect(await semantic.search('Photosynthesis', ['body'])).toEqual([]);
+  expect(await projectIndex.search('Photosynthesis', ['body'])).toEqual([]);
 });

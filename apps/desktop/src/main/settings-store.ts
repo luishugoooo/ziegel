@@ -82,7 +82,6 @@ function parseSettings(raw: unknown): AppSettings {
     projectsDir: text(settings?.projectsDir),
     startupBehavior:
       settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
-    embeddingsEnabled: settings?.embeddingsEnabled === true ? true : undefined,
     setupCompleted: settings?.setupCompleted === true ? true : undefined,
     connectorToken: text(settings?.connectorToken),
     spellcheckEnabled:

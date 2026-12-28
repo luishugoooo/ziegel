@@ -25,19 +25,18 @@ import {
   noscoHeaderToSourceFields,
   noscoPersonToSourceAuthor,
   noteSearchChunk,
+  ProjectSearchIndex,
   reconcileSelectionText,
   resolveDataCite,
   resolveDoi,
-  resolveSearchChunkBBoxes,
+  type SearchChunk,
+  type SearchHit,
+  type SearchNote,
   type SemanticPdfIndex,
-  type SemanticSearchChunk,
-  type SemanticSearchHit,
-  SemanticSearchIndex,
-  type SemanticSearchNote,
   type SourceAuthor,
   type SourceHighlight,
   type SourceItem,
-  scoreSemanticSearchChunk,
+  searchSnippet,
   searchTokens,
   titleSimilarity,
   visitHighlightSearchChunks,
@@ -619,14 +618,14 @@ test('citation graph normalizes each source identifier once across 500 sources w
   }
 });
 
-type SearchOptions = NonNullable<Parameters<SemanticSearchIndex['search']>[1]>;
+type SearchOptions = NonNullable<Parameters<ProjectSearchIndex['search']>[1]>;
 
-function searchSemanticProject(
+function scanProject(
   query: string,
   sources: SourceItem[],
   indicesBySourceId: Record<string, SemanticPdfIndex>,
-  options?: SearchOptions & { notes?: SemanticSearchNote[] },
-): SemanticSearchHit[] {
+  options?: SearchOptions & { notes?: SearchNote[] },
+): SearchHit[] {
   const limit = normalizeSearchLimit(options?.limit);
   if (limit === 0) return [];
   const words = searchTokens(query).map(({ word }) => word);
@@ -634,10 +633,10 @@ function searchSemanticProject(
   const terms = new Set(words);
   const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
   if (!zones.size) return [];
-  const entries: { chunk: SemanticSearchChunk; text: string }[] = [];
+  const entries: { chunk: SearchChunk; text: string }[] = [];
   const docFreq = new Map<string, number>();
   let totalChunks = 0;
-  function collect(chunk: SemanticSearchChunk, content?: string) {
+  function collect(chunk: SearchChunk, content?: string) {
     const text = content?.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const tokens = searchTokens(text);
@@ -676,17 +675,24 @@ function searchSemanticProject(
     termWeights.set(word, weight);
     totalWeight += weight;
   }
-  const hits: SemanticSearchHit[] = [];
+  const hits: SearchHit[] = [];
   for (const { chunk, text } of entries) {
-    const hit = scoreSemanticSearchChunk(
-      chunk,
-      text,
-      words,
-      terms,
-      termWeights,
-      totalWeight,
-    );
-    if (hit) hits.push(hit);
+    const tokens = searchTokens(text).map(({ word }) => word);
+    const matched = new Set(tokens);
+    let matchedWeight = 0;
+    for (const [word, weight] of termWeights) {
+      if (matched.has(word)) matchedWeight += weight;
+    }
+    const phrase =
+      words.length > 1 &&
+      tokens.some((_, i) => words.every((word, j) => tokens[i + j] === word));
+    hits.push({
+      ...chunk,
+      score:
+        zoneWeights[chunk.zone] *
+        (matchedWeight / totalWeight + (phrase ? 0.75 : 0)),
+      snippet: searchSnippet(text, words, termWeights),
+    });
   }
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
@@ -708,7 +714,7 @@ function searchHighlight(
   };
 }
 
-test('semantic search weights zones, filters, centers snippets and returns jump info', () => {
+test('project search weights zones, filters, centers snippets and returns jump info', () => {
   const highlight = searchHighlight('paper', {
     id: 'h',
     section: 'Design',
@@ -742,7 +748,7 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
   const notes = [
     { path: 'notes/paper.md', title: 'Note', content: 'Semantic PDF' },
   ];
-  const hits = searchSemanticProject('Semantic pdf', [paper], indices, {
+  const hits = scanProject('Semantic pdf', [paper], indices, {
     notes,
   });
   expect(hits.map(({ zone }) => zone)).toEqual([
@@ -762,13 +768,6 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
   expect(hits[3].bboxes).toEqual([box(3, 7)]);
   expect(hits[5].bboxes).toEqual([box(5, 7)]);
   expect(hits[0].bboxes).toBeUndefined();
-  expect(
-    resolveSearchChunkBBoxes(indices.paper.document, 'paper', [
-      hits[1].id,
-      hits[3].id,
-      hits[1].id,
-    ]),
-  ).toEqual([box(2, 40), box(3, 7)]);
   const fallbackIndex = index({
     body: [
       {
@@ -784,24 +783,24 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
       },
     ],
   });
-  const fallbackHits = searchSemanticProject('Fallback semantic', [paper], {
+  const fallbackHits = scanProject('Fallback semantic', [paper], {
     paper: fallbackIndex,
   });
   expect(fallbackHits[0]).toMatchObject({ page: 4 });
   expect(fallbackHits[0].bboxes).toBeUndefined();
   expect(hits[1].snippet).toMatch(/^….{50,90}semantic PDF.{50,90}…$/);
   expect(
-    searchSemanticProject('PDF', [paper], indices, {
+    scanProject('PDF', [paper], indices, {
       zones: ['highlight', 'note'],
       notes,
       limit: 1,
     }),
   ).toMatchObject([{ zone: 'highlight', highlightId: 'h', page: 2 }]);
-  expect(searchSemanticProject('??', [paper], indices)).toEqual([]);
+  expect(scanProject('??', [paper], indices)).toEqual([]);
 });
 
-test('semantic search index matches scan results through incremental changes', () => {
-  const searchIndex = new SemanticSearchIndex();
+test('project search index matches scan results through incremental changes', () => {
+  const searchIndex = new ProjectSearchIndex();
   let paper = source('paper', {
     abstract: 'Café theory metadata',
     highlights: [
@@ -870,7 +869,7 @@ test('semantic search index matches scan results through incremental changes', (
   function compare(
     sources: SourceItem[],
     indices: Record<string, SemanticPdfIndex>,
-    notes: SemanticSearchNote[],
+    notes: SearchNote[],
   ) {
     for (const query of [
       'cafe theory',
@@ -892,7 +891,7 @@ test('semantic search index matches scan results through incremental changes', (
       ];
       for (const options of cases) {
         expect(searchIndex.search(query, options)).toEqual(
-          searchSemanticProject(query, sources, indices, { ...options, notes }),
+          scanProject(query, sources, indices, { ...options, notes }),
         );
       }
     }
@@ -1236,8 +1235,8 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
   expect(consolidated.pdfUrl).toBe('https://www.nber.org/chapters/c8024.pdf');
 });
 
-test('semantic search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
-  const searchIndex = new SemanticSearchIndex();
+test('project search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
+  const searchIndex = new ProjectSearchIndex();
   const sources = [];
   const indices: Record<string, SemanticPdfIndex> = {};
   // Create enough chunks containing common words to trigger posting-list skipping (limit=5).
@@ -1270,27 +1269,25 @@ test('semantic search weights rare query terms above stopwords, anchors snippets
 
   const query = 'how the attention matryoshka quantization works';
   const indexHits = searchIndex.search(query, { limit: 5 });
-  const scanHits = searchSemanticProject(query, sources, indices, { limit: 5 });
+  const scanHits = scanProject(query, sources, indices, { limit: 5 });
   expect(indexHits).toEqual(scanHits);
-  // Full-coverage caption hit without phrase bonus lands on exact LEXICAL_STRONG_SCORE (1.15).
+  // The out-of-order match earns the caption weight without a phrase bonus.
   expect(indexHits[0].zone).toBe('caption');
   expect(indexHits[0].score).toBe(1.15);
-  expect(indexHits[0].fullCoverage).toBe(true);
   // Body chunk with the two rare terms beats chunks matching 4+ common words.
   expect(indexHits[1].sourceId).toBe('paper-17');
   expect(indexHits[1].zone).toBe('body');
-  expect(indexHits[1].fullCoverage).toBe(false);
   // Non-phrase snippet anchors on the rare domain term instead of an early stopword.
   expect(indexHits[1].snippet).toContain('matryoshka');
   // NaN limit normalizes to zero hits like slice(0, NaN) and scan.
   expect(searchIndex.search(query, { limit: Number.NaN })).toEqual([]);
-  expect(
-    searchSemanticProject(query, sources, indices, { limit: Number.NaN }),
-  ).toEqual([]);
+  expect(scanProject(query, sources, indices, { limit: Number.NaN })).toEqual(
+    [],
+  );
 });
 
-test('semantic search maintains exact floating-point score parity independent of document word order', () => {
-  const searchIndex = new SemanticSearchIndex();
+test('project search maintains exact floating-point score parity independent of document word order', () => {
+  const searchIndex = new ProjectSearchIndex();
   const notes = [
     { path: 'notes/1.md', title: '1', content: 'a b c' },
     { path: 'notes/2.md', title: '2', content: 'c b a' },
@@ -1303,7 +1300,7 @@ test('semantic search maintains exact floating-point score parity independent of
 
   for (const limit of [1, 2, 10]) {
     const indexHits = searchIndex.search('a b c missing', { limit });
-    const scanHits = searchSemanticProject(
+    const scanHits = scanProject(
       'a b c missing',
       [],
       {},

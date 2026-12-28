@@ -7,16 +7,15 @@ import {
   open,
   readdir,
   readFile,
-  readlink,
   realpath,
   rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { ToolchainId, ToolchainProgressEvent } from '../shared/ipc';
+import type { NoscoInstallProgressEvent } from '../shared/ipc';
 import { NoscoService } from './nosco-service';
 import { isMissing } from './project-files';
 
@@ -27,9 +26,9 @@ export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.ziegel-toolchain.json';
 
-export type ArchiveFormat = 'tar.gz' | 'zip' | 'file';
+type ArchiveFormat = 'tar.gz' | 'zip';
 
-export interface ToolchainAsset {
+interface NoscoAsset {
   sizeBytes?: number;
   filename: string;
   url: string;
@@ -37,23 +36,19 @@ export interface ToolchainAsset {
   format: ArchiveFormat;
 }
 
-export interface ToolchainManifest {
-  embeddingsRuntimeVersion: string;
-  embeddingsModelId: string;
-  embeddingsRuntime: Record<string, ToolchainAsset>;
-  embeddingsModel: ToolchainAsset;
+export interface NoscoManifest {
   noscoVersion: string;
   noscoModelsVersion: string;
-  nosco: Record<string, ToolchainAsset>;
-  noscoModels: ToolchainAsset;
+  nosco: Record<string, NoscoAsset>;
+  noscoModels: NoscoAsset;
 }
 
-export interface ToolchainManagerOptions {
+interface NoscoInstallerOptions {
   platform?: NodeJS.Platform;
   arch?: string;
   fetchImpl?: typeof fetch;
-  onProgress?: (event: ToolchainProgressEvent) => void;
-  manifest?: ToolchainManifest;
+  onProgress?: (event: NoscoInstallProgressEvent) => void;
+  manifest?: NoscoManifest;
 }
 
 interface VerificationMarker {
@@ -65,136 +60,59 @@ interface VerificationMarker {
 const NOSCO_BASE_URL = `https://github.com/luishugoooo/nosco/releases/download/${NOSCO_VERSION}`;
 
 function asset(
-  baseUrl: string,
   filename: string,
   sha256: string,
-  format: ArchiveFormat,
-): ToolchainAsset {
+  sizeBytes: number,
+): NoscoAsset {
   return {
     filename,
-    url: `${baseUrl}/${filename}`,
+    url: `${NOSCO_BASE_URL}/${filename}`,
     sha256,
-    format,
+    sizeBytes,
+    format: filename.endsWith('.zip') ? 'zip' : 'tar.gz',
   };
 }
 
-export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
-  embeddingsRuntimeVersion: 'b12655',
-  embeddingsModelId: 'embeddinggemma-2-Q8_0',
-  embeddingsRuntime: {
-    'darwin/arm64': {
-      ...asset(
-        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
-        'llama-b12655-bin-macos-arm64.tar.gz',
-        '03278e8ea62d83d89c9be49f7058d4dbc8a73948a94b77ef6f489e246cba2ae0',
-        'tar.gz',
-      ),
-      sizeBytes: 16646909,
-    },
-    'linux/x64': {
-      ...asset(
-        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
-        'llama-b12655-bin-ubuntu-x64.tar.gz',
-        '372088458e55305e10989066b6f8f82541e96e4278539091b5a67f2223c4bbaf',
-        'tar.gz',
-      ),
-      sizeBytes: 23296898,
-    },
-    'win32/x64': {
-      ...asset(
-        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
-        'llama-b12655-bin-win-cpu-x64.zip',
-        '655857e8c4a795a0522743e4599395e0d7f829e812a3ed34216a8f6750f7c07d',
-        'zip',
-      ),
-      sizeBytes: 25097108,
-    },
-    'win32/arm64': {
-      ...asset(
-        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
-        'llama-b12655-bin-win-cpu-arm64.zip',
-        'ba3fa7097dc1a05ff7771524c3e7352887c3ca7587ef667befdee76da25125ae',
-        'zip',
-      ),
-      sizeBytes: 13192106,
-    },
-  },
-  embeddingsModel: {
-    ...asset(
-      'https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main',
-      'embeddinggemma-2-Q8_0.gguf',
-      '2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135',
-      'file',
-    ),
-    sizeBytes: 309855456,
-  },
+export const DEFAULT_NOSCO_MANIFEST: NoscoManifest = {
   noscoVersion: NOSCO_VERSION,
   noscoModelsVersion: NOSCO_MODELS_VERSION,
   nosco: {
-    'darwin/arm64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-aarch64-apple-darwin.tar.gz',
-        '011a6193fffcd93fe5f447045641fac0015d740b310a3dc49b6a15f0b31498ed',
-        'tar.gz',
-      ),
-      sizeBytes: 2528612,
-    },
-    'darwin/x64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-x86_64-apple-darwin.tar.gz',
-        '29fbcfa33c3e9de6974627b22fcff1099a5eb3a8d55a3fa7e9bd416175fa348e',
-        'tar.gz',
-      ),
-      sizeBytes: 2804515,
-    },
-    'linux/x64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-x86_64-unknown-linux-musl.tar.gz',
-        '9568158a79243fbf4734aac6f7c3b967aa6d35c77cca63375b106796fc31dd3e',
-        'tar.gz',
-      ),
-      sizeBytes: 2934039,
-    },
-    'linux/arm64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-aarch64-unknown-linux-musl.tar.gz',
-        '09d80a235a5d05106db38d055bcda6af14dbc68d8496a3349207b21c733f96a7',
-        'tar.gz',
-      ),
-      sizeBytes: 2725330,
-    },
-    'win32/x64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-x86_64-pc-windows-msvc.zip',
-        '08d24b75ae5b56a3619aa729e628ab165a6577f5047bdf13c62ec02ca5e13dcc',
-        'zip',
-      ),
-      sizeBytes: 2766190,
-    },
-    'win32/arm64': {
-      ...asset(
-        NOSCO_BASE_URL,
-        'nosco-aarch64-pc-windows-msvc.zip',
-        'c7bf3bbba3fd9e39ef6aa4d8ef163282a2e0b337c3a4f35eae0cd8842e1dfcfd',
-        'zip',
-      ),
-      sizeBytes: 2569347,
-    },
-  },
-  noscoModels: {
-    ...asset(
-      NOSCO_BASE_URL,
-      'nosco-models-grobid-0.9.1.tar.gz',
-      '38f2712d3b7ec27da3233df946611b4e43ee1027c02bba1dd75637e1b0aad2bb',
-      'tar.gz',
+    'darwin/arm64': asset(
+      'nosco-aarch64-apple-darwin.tar.gz',
+      '011a6193fffcd93fe5f447045641fac0015d740b310a3dc49b6a15f0b31498ed',
+      2528612,
     ),
-    sizeBytes: 9825863,
+    'darwin/x64': asset(
+      'nosco-x86_64-apple-darwin.tar.gz',
+      '29fbcfa33c3e9de6974627b22fcff1099a5eb3a8d55a3fa7e9bd416175fa348e',
+      2804515,
+    ),
+    'linux/x64': asset(
+      'nosco-x86_64-unknown-linux-musl.tar.gz',
+      '9568158a79243fbf4734aac6f7c3b967aa6d35c77cca63375b106796fc31dd3e',
+      2934039,
+    ),
+    'linux/arm64': asset(
+      'nosco-aarch64-unknown-linux-musl.tar.gz',
+      '09d80a235a5d05106db38d055bcda6af14dbc68d8496a3349207b21c733f96a7',
+      2725330,
+    ),
+    'win32/x64': asset(
+      'nosco-x86_64-pc-windows-msvc.zip',
+      '08d24b75ae5b56a3619aa729e628ab165a6577f5047bdf13c62ec02ca5e13dcc',
+      2766190,
+    ),
+    'win32/arm64': asset(
+      'nosco-aarch64-pc-windows-msvc.zip',
+      'c7bf3bbba3fd9e39ef6aa4d8ef163282a2e0b337c3a4f35eae0cd8842e1dfcfd',
+      2569347,
+    ),
   },
+  noscoModels: asset(
+    'nosco-models-grobid-0.9.1.tar.gz',
+    '38f2712d3b7ec27da3233df946611b4e43ee1027c02bba1dd75637e1b0aad2bb',
+    9825863,
+  ),
 };
 
 async function isRegularFile(path: string): Promise<boolean> {
@@ -234,10 +152,7 @@ function validateArchiveEntryPath(entry: string) {
   }
 }
 
-export async function validateExtractedTree(
-  rootDir: string,
-  options: { allowInternalSymlinks?: boolean } = {},
-) {
+async function validateExtractedTree(rootDir: string) {
   const resolvedRoot = await realpath(rootDir);
   const stack = [resolvedRoot];
   while (stack.length > 0) {
@@ -251,19 +166,6 @@ export async function validateExtractedTree(
       }
       const info = await lstat(target);
       if (info.isSymbolicLink()) {
-        if (options.allowInternalSymlinks) {
-          const link = await readlink(target);
-          const destination = await realpath(target).catch(() => undefined);
-          if (
-            !win32.isAbsolute(link) &&
-            !Array.from(link).some(
-              (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
-            ) &&
-            destination?.startsWith(resolvedRoot + sep) &&
-            (await isRegularFile(destination))
-          )
-            continue;
-        }
         throw new Error(`Archive contains unsupported symbolic link: ${entry}`);
       }
       if (info.isDirectory()) {
@@ -309,41 +211,41 @@ async function replaceDirectoryAtomically(sourceDir: string, finalDir: string) {
   }
 }
 
-export class ToolchainManager {
+export class NoscoInstaller {
   private readonly toolsDir: string;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
   private readonly fetchImpl: typeof fetch;
-  private readonly onProgress?: (event: ToolchainProgressEvent) => void;
-  private readonly manifest: ToolchainManifest;
-  private readonly inFlight = new Map<ToolchainId, Promise<void>>();
-  private noscoSelection?: Promise<{ binary: string; models: string }>;
+  private readonly onProgress?: (event: NoscoInstallProgressEvent) => void;
+  private readonly manifest: NoscoManifest;
+  private inFlight?: Promise<void>;
+  private selection?: Promise<{ binary: string; models: string }>;
 
-  constructor(userDataDir: string, options: ToolchainManagerOptions = {}) {
+  constructor(userDataDir: string, options: NoscoInstallerOptions = {}) {
     this.toolsDir = join(userDataDir, 'tools');
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.onProgress = options.onProgress;
-    this.manifest = options.manifest ?? DEFAULT_TOOLCHAIN_MANIFEST;
+    this.manifest = options.manifest ?? DEFAULT_NOSCO_MANIFEST;
   }
 
   getToolsDir(): string {
     return this.toolsDir;
   }
 
-  getNoscoDir(): string {
+  getDir(): string {
     return join(this.toolsDir, 'nosco', this.manifest.noscoVersion);
   }
 
-  getNoscoBinaryPath(): string {
+  getBinaryPath(): string {
     return join(
-      this.getNoscoDir(),
+      this.getDir(),
       this.platform === 'win32' ? 'nosco.exe' : 'nosco',
     );
   }
 
-  getNoscoModelsDir(): string {
+  getModelsDir(): string {
     return join(
       this.toolsDir,
       'nosco',
@@ -352,30 +254,30 @@ export class ToolchainManager {
     );
   }
 
-  async getInstalledNoscoBinary(): Promise<string | undefined> {
-    const path = this.getNoscoBinaryPath();
+  async getInstalledBinary(): Promise<string | undefined> {
+    const path = this.getBinaryPath();
     if (await isRegularFile(path)) return path;
   }
 
-  getNoscoSelection() {
-    if (this.noscoSelection) return this.noscoSelection;
-    const selection = this.resolveNoscoSelection().catch((error) => {
-      if (this.noscoSelection === selection) this.noscoSelection = undefined;
+  getSelection() {
+    if (this.selection) return this.selection;
+    const selection = this.resolveSelection().catch((error) => {
+      if (this.selection === selection) this.selection = undefined;
       throw error;
     });
-    this.noscoSelection = selection;
+    this.selection = selection;
     return selection;
   }
 
-  private async resolveNoscoSelection() {
-    const binary = this.getNoscoBinaryPath();
-    const models = this.getNoscoModelsDir();
+  private async resolveSelection() {
+    const binary = this.getBinaryPath();
+    const models = this.getModelsDir();
     const asset = this.manifest.nosco[`${this.platform}/${this.arch}`];
     const ready =
       asset &&
-      (await this.getInstalledNoscoBinary()) &&
+      (await this.getInstalledBinary()) &&
       (await this.hasVerifiedMarker(
-        this.getNoscoDir(),
+        this.getDir(),
         this.manifest.noscoVersion,
         asset,
       )) &&
@@ -385,12 +287,12 @@ export class ToolchainManager {
         this.manifest.noscoModels,
       ));
     return {
-      binary: ready ? binary : ((await this.getOlderNoscoBinary()) ?? binary),
+      binary: ready ? binary : ((await this.getOlderBinary()) ?? binary),
       models,
     };
   }
 
-  private async getOlderNoscoBinary() {
+  private async getOlderBinary() {
     const root = join(this.toolsDir, 'nosco');
     const entries = await readdir(root, { withFileTypes: true }).catch(
       (error) => {
@@ -409,21 +311,19 @@ export class ToolchainManager {
       .map(({ name }) => name)
       .sort((a, b) => compareVersions(b, a));
     for (const version of versions) {
-      const binary = join(root, version, basename(this.getNoscoBinaryPath()));
+      const binary = join(root, version, basename(this.getBinaryPath()));
       if (await isRegularFile(binary)) return binary;
     }
   }
 
-  async updateInstalledNosco(): Promise<boolean> {
-    const { binary } = await this.getNoscoSelection();
-    if (binary === this.getNoscoBinaryPath()) return false;
-    await this.install('nosco');
+  async updateInstalled(): Promise<boolean> {
+    const { binary } = await this.getSelection();
+    if (binary === this.getBinaryPath()) return false;
+    await this.install();
     return true;
   }
 
-  getNoscoDownloadBytes(options?: {
-    modelsOnly?: boolean;
-  }): number | undefined {
+  getDownloadBytes(options?: { modelsOnly?: boolean }): number | undefined {
     const modelsSize = this.manifest.noscoModels.sizeBytes;
     if (options?.modelsOnly) return modelsSize;
     const binarySize =
@@ -432,27 +332,24 @@ export class ToolchainManager {
     return binarySize + modelsSize;
   }
 
-  private getPlatformAsset(tool: ToolchainId): ToolchainAsset {
-    const key = `${this.platform}/${this.arch}`;
-    const entry = (
-      tool === 'nosco' ? this.manifest.nosco : this.manifest.embeddingsRuntime
-    )[key];
+  private getPlatformAsset(): NoscoAsset {
+    const entry = this.manifest.nosco[`${this.platform}/${this.arch}`];
     if (!entry) {
       throw new Error(
-        `Automatic installation for ${tool} is not supported on ${this.platform}/${this.arch}.`,
+        `Automatic installation for Nosco is not supported on ${this.platform}/${this.arch}.`,
       );
     }
     return entry;
   }
 
-  private emit(event: ToolchainProgressEvent) {
+  private emit(event: NoscoInstallProgressEvent) {
     this.onProgress?.(event);
   }
 
   private async hasVerifiedMarker(
     dir: string,
     version: string,
-    expectedAsset: ToolchainAsset,
+    expectedAsset: NoscoAsset,
   ): Promise<boolean> {
     try {
       const raw = await readFile(join(dir, MARKER_FILE), 'utf8');
@@ -468,155 +365,38 @@ export class ToolchainManager {
     }
   }
 
-  install(
-    tool: ToolchainId,
-    options: { emitTerminal?: boolean } = {},
-  ): Promise<void> {
-    const existing = this.inFlight.get(tool);
-    if (existing) return existing;
-
-    const pending = (async () => {
-      try {
-        if (tool === 'embeddings') await this.installEmbeddings();
-        else {
-          await this.installNosco();
-          this.noscoSelection = undefined;
-        }
-        if (options.emitTerminal !== false) {
-          this.emit({ tool, stage: 'done', message: 'Installed' });
-        }
-      } catch (error) {
-        if (options.emitTerminal !== false) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          this.emit({ tool, stage: 'error', message });
-        }
+  install(): Promise<void> {
+    this.inFlight ??= this.installNosco()
+      .then(() => {
+        this.selection = undefined;
+        this.emit({ stage: 'done', message: 'Installed' });
+      })
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.emit({ stage: 'error', message });
         throw error;
-      }
-    })().finally(() => {
-      this.inFlight.delete(tool);
-    });
-
-    this.inFlight.set(tool, pending);
-    return pending;
+      })
+      .finally(() => {
+        this.inFlight = undefined;
+      });
+    return this.inFlight;
   }
 
-  async uninstall(tool: ToolchainId): Promise<void> {
-    if (this.inFlight.has(tool)) {
-      throw new Error(
-        `Cannot remove ${tool} while installation is in progress.`,
-      );
+  async uninstall(): Promise<void> {
+    if (this.inFlight) {
+      throw new Error('Cannot remove Nosco while installation is in progress.');
     }
-    await rm(join(this.toolsDir, tool), { recursive: true, force: true });
-    if (tool === 'nosco') this.noscoSelection = undefined;
+    await rm(join(this.toolsDir, 'nosco'), { recursive: true, force: true });
+    this.selection = undefined;
   }
 
-  getEmbeddingsDir() {
-    return join(this.toolsDir, 'embeddings');
-  }
-  getEmbeddingsRuntimeVersion() {
-    return this.manifest.embeddingsRuntimeVersion;
-  }
-  getEmbeddingsModelId() {
-    return this.manifest.embeddingsModelId;
-  }
-  getEmbeddingsRuntimeDir() {
-    return join(
-      this.getEmbeddingsDir(),
-      'runtime',
-      this.manifest.embeddingsRuntimeVersion,
-    );
-  }
-  private getEmbeddingsServerBinaryName() {
-    return this.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
-  }
-  getEmbeddingsServerBinaryPath() {
-    return join(
-      this.getEmbeddingsRuntimeDir(),
-      this.getEmbeddingsServerBinaryName(),
-    );
-  }
-  getEmbeddingsModelDir() {
-    return join(
-      this.getEmbeddingsDir(),
-      'models',
-      this.manifest.embeddingsModelId,
-    );
-  }
-  getEmbeddingsModelPath() {
-    return join(
-      this.getEmbeddingsModelDir(),
-      this.manifest.embeddingsModel.filename,
-    );
-  }
-  hasEmbeddingsPlatformSupport() {
-    return Boolean(
-      this.manifest.embeddingsRuntime[`${this.platform}/${this.arch}`],
-    );
-  }
-  async getInstalledEmbeddingsServerBinary() {
-    const path = this.getEmbeddingsServerBinaryPath();
-    return this.hasEmbeddingsPlatformSupport() &&
-      (await isRegularFile(path)) &&
-      (await this.hasVerifiedMarker(
-        dirname(path),
-        this.manifest.embeddingsRuntimeVersion,
-        this.getPlatformAsset('embeddings'),
-      ))
-      ? path
-      : undefined;
-  }
-  async getInstalledEmbeddingsModel() {
-    const path = this.getEmbeddingsModelPath();
-    return (await isRegularFile(path)) &&
-      (await this.hasVerifiedMarker(
-        dirname(path),
-        this.manifest.embeddingsModelId,
-        this.manifest.embeddingsModel,
-      ))
-      ? path
-      : undefined;
-  }
-  private async installEmbeddings() {
-    const runtime = this.getPlatformAsset('embeddings');
-    const binaryName = this.getEmbeddingsServerBinaryName();
-    if (!(await this.getInstalledEmbeddingsServerBinary()))
-      await this.downloadAndInstallAsset({
-        tool: 'embeddings',
-        label: 'llama-server',
-        version: this.manifest.embeddingsRuntimeVersion,
-        targetAsset: runtime,
-        finalDir: this.getEmbeddingsRuntimeDir(),
-        verifyContent: async (dir) => {
-          const path = join(dir, binaryName);
-          if (!(await isRegularFile(path)))
-            throw new Error(`Missing ${binaryName} executable`);
-          if (this.platform !== 'win32') await chmod(path, 0o755);
-        },
-      });
-    if (!(await this.getInstalledEmbeddingsModel()))
-      await this.downloadAndInstallAsset({
-        tool: 'embeddings',
-        label: 'EmbeddingGemma model',
-        version: this.manifest.embeddingsModelId,
-        targetAsset: this.manifest.embeddingsModel,
-        finalDir: this.getEmbeddingsModelDir(),
-        verifyContent: async (dir) => {
-          if (
-            !(await isRegularFile(
-              join(dir, this.manifest.embeddingsModel.filename),
-            ))
-          )
-            throw new Error('Missing GGUF model');
-        },
-      });
-  }
   private async installNosco(): Promise<void> {
-    const binaryAsset = this.getPlatformAsset('nosco');
+    const binaryAsset = this.getPlatformAsset();
     const modelsAsset = this.manifest.noscoModels;
-    const binaryDir = this.getNoscoDir();
-    const modelsDir = this.getNoscoModelsDir();
-    const binaryName = this.platform === 'win32' ? 'nosco.exe' : 'nosco';
+    const binaryDir = this.getDir();
+    const modelsDir = this.getModelsDir();
+    const binaryPath = this.getBinaryPath();
+    const binaryName = basename(binaryPath);
 
     const capabilities = (binary: string, models: string) =>
       new NoscoService({
@@ -628,7 +408,6 @@ export class ToolchainManager {
         ({ operation, available }) => operation === 'fulltext' && available,
       );
 
-    const binaryPath = this.getNoscoBinaryPath();
     const binaryInstalled =
       (await isRegularFile(binaryPath)) &&
       (await this.hasVerifiedMarker(
@@ -639,7 +418,6 @@ export class ToolchainManager {
 
     if (!binaryInstalled) {
       await this.downloadAndInstallAsset({
-        tool: 'nosco',
         label: 'Nosco',
         version: this.manifest.noscoVersion,
         targetAsset: binaryAsset,
@@ -670,7 +448,6 @@ export class ToolchainManager {
 
     if (!modelsInstalled) {
       await this.downloadAndInstallAsset({
-        tool: 'nosco',
         label: 'PDF models',
         version: this.manifest.noscoModelsVersion,
         targetAsset: modelsAsset,
@@ -686,15 +463,13 @@ export class ToolchainManager {
   }
 
   private async downloadAndInstallAsset(params: {
-    tool: ToolchainId;
     label: string;
     version: string;
-    targetAsset: ToolchainAsset;
+    targetAsset: NoscoAsset;
     finalDir: string;
     verifyContent: (contentDir: string) => Promise<void>;
   }): Promise<void> {
-    const { tool, label, version, targetAsset, finalDir, verifyContent } =
-      params;
+    const { label, version, targetAsset, finalDir, verifyContent } = params;
     await mkdir(this.toolsDir, { recursive: true });
     const stagingDir = join(this.toolsDir, `.staging-${randomUUID()}`);
     const archivePath = join(stagingDir, basename(targetAsset.filename));
@@ -703,14 +478,12 @@ export class ToolchainManager {
     await mkdir(extractDir, { recursive: true });
     try {
       const actualSha256 = await this.downloadArchive(
-        tool,
         label,
         targetAsset,
         archivePath,
       );
 
       this.emit({
-        tool,
         stage: 'verifying',
         message: `Verifying ${label}…`,
       });
@@ -721,23 +494,13 @@ export class ToolchainManager {
       }
 
       this.emit({
-        tool,
         stage: 'extracting',
         message: `Extracting ${label}…`,
       });
-      if (targetAsset.format === 'file')
-        await rename(
-          archivePath,
-          join(extractDir, basename(targetAsset.filename)),
-        );
-      else
-        await this.extractArchive(archivePath, targetAsset.format, extractDir);
+      await this.extractArchive(archivePath, targetAsset.format, extractDir);
 
       const contentDir = await unwrapSingleRootDirectory(extractDir);
-      await validateExtractedTree(contentDir, {
-        allowInternalSymlinks:
-          tool === 'embeddings' && targetAsset.format !== 'file',
-      });
+      await validateExtractedTree(contentDir);
       await verifyContent(contentDir);
 
       const marker: VerificationMarker = {
@@ -758,13 +521,11 @@ export class ToolchainManager {
   }
 
   private async downloadArchive(
-    tool: ToolchainId,
     label: string,
-    targetAsset: ToolchainAsset,
+    targetAsset: NoscoAsset,
     archivePath: string,
   ): Promise<string> {
     this.emit({
-      tool,
       stage: 'downloading',
       receivedBytes: 0,
       message: `Downloading ${label}…`,
@@ -828,7 +589,6 @@ export class ToolchainManager {
           ) {
             lastEmit = now;
             this.emit({
-              tool,
               stage: 'downloading',
               receivedBytes,
               totalBytes,
@@ -846,7 +606,6 @@ export class ToolchainManager {
       }
 
       this.emit({
-        tool,
         stage: 'downloading',
         receivedBytes,
         totalBytes: totalBytes ?? receivedBytes,

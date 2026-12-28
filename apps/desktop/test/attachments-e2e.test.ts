@@ -6,8 +6,8 @@ import { assertValidHighlight } from '@ziegel/shared';
 import { MetaCrdtDoc, projectMetadata } from '@ziegel/sync-core';
 import { ConnectorServer } from '../src/main/connector-server';
 import { NoscoService } from '../src/main/nosco-service';
+import { ProjectIndexService } from '../src/main/project-index-service';
 import { ProjectManager } from '../src/main/project-manager';
-import { SemanticIndexService } from '../src/main/semantic-index-service';
 
 import { attachmentTooltip } from '../src/renderer/src/lib/sources';
 import { makeZip } from './helpers/zip';
@@ -92,7 +92,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
       throw new Error('Nosco must not be invoked on EPUB attachments');
     }
   }
-  const semantic = new SemanticIndexService(manager, new SpyNosco());
+  const projectIndex = new ProjectIndexService(manager, new SpyNosco());
 
   const imported = await manager.importAttachmentFromPath(epubPath);
   expect(imported.status).toBe('imported');
@@ -109,8 +109,8 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   });
 
   // Nosco indexing must skip non-PDF attachments cleanly.
-  await semantic.indexProjectInBackground();
-  expect(await semantic.getIndex(source.id)).toBeNull();
+  await projectIndex.indexProjectInBackground();
+  expect(await projectIndex.getIndex(source.id)).toBeNull();
   expect(noscoCalls).toBe(0);
 
   // Reader manifest, chapter section, and whole-book search work offline.

@@ -185,98 +185,29 @@ export class FixtureNosco extends NoscoService {
   }
 }
 
-export function fixtureTools(nosco: FixtureNosco, publish: Publish) {
-  let embeddings: IPC.EmbeddingsAvailability = {
-    available: false,
-    installed: false,
-    enabled: false,
-    binaryFound: false,
-    modelFound: false,
-    managed: true,
-    runtimeVersion: 'b12655',
-    modelId: 'embeddinggemma-2-Q8_0',
-    hardware: {
-      supported: true,
-      meetsFloor: true,
-      recommended: true,
-      platform: 'linux/x64',
-      totalMemoryBytes: 16 * 1024 ** 3,
-      cpuCores: 8,
-      hasSimd: true,
-      toolsDiskFreeBytes: 20 * 1024 ** 3,
-      downloadBytes: 333_152_354,
-      reasons: [],
-    },
-    indexing: {
-      state: 'idle',
-      indexedSources: 0,
-      totalSources: 0,
-      indexedPassages: 0,
-    },
-  };
-  const emit = () => {
-    publish(IPC.EMBEDDINGS_STATUS_UPDATED, embeddings);
-    return embeddings;
-  };
-  const progress = (event: IPC.ToolchainProgressEvent) =>
-    publish(IPC.TOOLCHAIN_PROGRESS, event);
-  const updateInstallation = (installed: boolean) => {
-    embeddings = {
-      ...embeddings,
-      installed,
-      available: installed,
-      binaryFound: installed,
-      modelFound: installed,
-      enabled: false,
-    };
-  };
-  const toolchains: AppHandlerDependencies['toolchains'] = {
-    getNoscoDownloadBytes(options) {
+export function fixtureNoscoInstaller(
+  nosco: FixtureNosco,
+  publish: Publish,
+): AppHandlerDependencies['noscoInstaller'] {
+  const progress = (event: IPC.NoscoInstallProgressEvent) =>
+    publish(IPC.NOSCO_INSTALL_PROGRESS, event);
+  return {
+    getDownloadBytes(options) {
       return options?.modelsOnly ? 9_818_661 : 12_759_425;
     },
-    async install(tool, options) {
+    async install() {
       progress({
-        tool,
         stage: 'downloading',
         receivedBytes: 8,
         totalBytes: 16,
-        message: 'Preparing fixture toolchain…',
+        message: 'Installing Nosco…',
       });
-      if (tool === 'embeddings') updateInstallation(true);
-      else nosco.setInstalled(true);
-      if (options?.emitTerminal !== false)
-        progress({ tool, stage: 'done', message: 'Installed' });
+      nosco.setInstalled(true);
+      progress({ stage: 'done', message: 'Installed' });
     },
-    async uninstall(tool) {
-      if (tool === 'embeddings') updateInstallation(false);
-      else nosco.setInstalled(false);
+    async uninstall() {
+      nosco.setInstalled(false);
     },
-  };
-  const embeddingIndex: AppHandlerDependencies['embeddingIndex'] = {
-    async checkAvailability() {
-      return embeddings;
-    },
-    async setEnabled(enabled) {
-      embeddings = { ...embeddings, enabled: embeddings.installed && enabled };
-      return emit();
-    },
-    async reindexProject() {
-      emit();
-    },
-    async searchVectors() {
-      return [];
-    },
-    cancelVectorSearch() {},
-    async onUninstalled() {
-      updateInstallation(false);
-      emit();
-    },
-  };
-  return {
-    toolchains,
-    embeddingIndex,
-    progress,
-    checkEmbeddingsHardware: async () => embeddings.hardware,
   };
 }
 

@@ -41,7 +41,6 @@ export { highlightColors, pdfPageLabel } from './reader.js';
 export * from './reader-semantics.js';
 export * from './ris.js';
 export * from './search-index.js';
-export * from './semantic-embeddings.js';
 export {
   isCorruptedOrPlaceholderTitle,
   normalizeTitle,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
+  import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceAttachment, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
@@ -660,15 +660,10 @@
       return;
     }
 
-    const resolvedBoxes = target.bboxes?.length
-      ? target.bboxes
-      : target.chunkIds?.length && index?.document
-        ? resolveSearchChunkBBoxes(index.document, target.attachmentSha256 ? source.id+':'+target.attachmentSha256 : source.id, target.chunkIds)
-        : [];
-    if (resolvedBoxes.length) {
+    if (target.bboxes?.length) {
       const rectsByPage = new Map<number, HighlightRect[]>();
       let pendingGeometry = false;
-      for (const box of resolvedBoxes) {
+      for (const box of target.bboxes) {
         if (box.page < 1 || box.page > loaded.numPages) continue;
         const page = pages.get(box.page);
         if (page === undefined) {
@@ -751,8 +746,6 @@
         }
       });
     }
-
-    if (target.chunkIds?.length && index === undefined) return;
 
     if (target.snippet) {
       if (untrack(() => pendingSnippet?.request) !== target) {
