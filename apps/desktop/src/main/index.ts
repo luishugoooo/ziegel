@@ -623,7 +623,7 @@ if (!app.requestSingleInstanceLock()) {
         libraryImport,
         publishNoscoAvailability,
         () => deepLinks.consumePendingEvents(),
-        (enabled) => updates?.setAutoCheckEnabled(enabled),
+        updates?.setAutoCheckEnabled,
       );
       void connector
         .start()
@@ -698,7 +698,7 @@ if (!app.requestSingleInstanceLock()) {
       spellcheckService?.dispose();
     },
     finalize: () => {
-      finishDesktopShutdown(noscoService, devSandbox, () => {});
+      finishDesktopShutdown(noscoService, devSandbox);
     },
     quit: () => app.quit(),
   });

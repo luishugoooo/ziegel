@@ -133,14 +133,13 @@ test('an unresponsive renderer retains its window and late replies cannot approv
   expect(actions).toEqual(['failed']);
 });
 
-test('shutdown stops Nosco before removing its sandbox and exiting Electron', () => {
+test('shutdown stops Nosco before removing its sandbox', () => {
   const actions: string[] = [];
   finishDesktopShutdown(
     { dispose: () => actions.push('nosco') },
     { cleanup: () => actions.push('cleanup') },
-    () => actions.push('exit'),
   );
-  expect(actions).toEqual(['nosco', 'cleanup', 'exit']);
+  expect(actions).toEqual(['nosco', 'cleanup']);
 });
 
 test('will-quit prevents first termination, runs cleanup once, and re-enters app.quit() cleanly', async () => {

@@ -1115,6 +1115,7 @@ export function createAppHandlers({
     },
     updates: {
       async getAutoCheckEnabled() {
+        if (!onAutoUpdateCheckChanged) return null;
         return (await settings.get()).autoUpdateCheckEnabled !== false;
       },
       async setAutoCheckEnabled(enabled) {
