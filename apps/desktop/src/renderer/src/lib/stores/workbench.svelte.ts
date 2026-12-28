@@ -60,6 +60,7 @@ class Workbench {
 
   syncAccount = $state.raw<SyncAccount | null>(null);
   syncStatus = $state.raw<SyncStatus>({ state: 'unlinked' });
+  syncProgress = $state.raw<SyncStatus['progress']>();
   syncRemoteProjectId = $derived(this.syncStatus.remoteProjectId);
   remoteProjects = $state.raw<HostedProject[]>([]);
   openingRemoteProjectId = $state<string | null>(null);
@@ -75,6 +76,7 @@ class Workbench {
     const api = window.ziegel;
     let connected = true;
     let receivedProject = false;
+    let receivedSyncStatus = false;
     let hydrationProject: string | undefined;
     let hydrationRequest = 0;
     let queuedDeltas: ProjectChangeEvent[] = [];
@@ -266,6 +268,7 @@ class Workbench {
       }
     });
     const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
+      receivedSyncStatus = true;
       const linkChanged =
         this.syncStatus.remoteProjectId !== status.remoteProjectId;
       this.applySyncStatus(status);
@@ -297,7 +300,7 @@ class Workbench {
     void api.sync
       ?.getStatus()
       .then((status) => {
-        if (connected) this.applySyncStatus(status);
+        if (connected && !receivedSyncStatus) this.applySyncStatus(status);
       })
       .catch(() => {});
     void api.projects
@@ -338,7 +341,9 @@ class Workbench {
     };
   }
 
-  private applySyncStatus(next: SyncStatus) {
+  private applySyncStatus({ progress, ...next }: SyncStatus) {
+    // Keep progress ticks from reconfiguring open collaborative editors.
+    this.syncProgress = progress;
     const prev = this.syncStatus;
     if (
       prev.state === next.state &&

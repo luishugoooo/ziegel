@@ -35,8 +35,10 @@ export class ProjectBlobs {
     blobIds: readonly string[],
     signal: AbortSignal,
     generation: string,
+    onRemaining?: (count: number) => void,
   ) {
-    for (const blobId of blobIds) {
+    for (const [index, blobId] of blobIds.entries()) {
+      onRemaining?.(blobIds.length - index);
       if (await this.storage.hasUploaded(this.remoteId, generation, blobId))
         continue;
       if (!(await this.transfer.head(this.remoteId, blobId, signal))) {
@@ -57,6 +59,11 @@ export class ProjectBlobs {
       signal.throwIfAborted();
       await this.storage.confirmUpload(this.remoteId, generation, blobId);
     }
+    onRemaining?.(0);
+  }
+
+  get downloading() {
+    return this.downloads.size > 0;
   }
 
   download(blobId: string) {

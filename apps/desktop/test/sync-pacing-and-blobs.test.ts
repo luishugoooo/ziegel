@@ -18,6 +18,7 @@ import {
   SyncHttpError,
 } from '../src/main/sync/http-client';
 import { DiskSyncStorage } from '../src/main/sync/storage';
+import type { SyncStatus } from '../src/shared/ipc';
 
 import { createSyncHarness } from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
@@ -128,10 +129,14 @@ describe('desktop sync priority-first catch-up pacing', () => {
     cleanups.push(() => server.stop(true));
 
     const endpoint = `http://127.0.0.1:${server.port}`;
+    const statuses: SyncStatus[] = [];
     const { manager, authStore, sync } = createSyncHarness(
       registryDir,
       projectsDir,
-      { endpointOverride: endpoint },
+      {
+        endpointOverride: endpoint,
+        onStatus: (status) => statuses.push(status),
+      },
     );
     await authStore.save({
       endpointUrl: endpoint,
@@ -142,7 +147,7 @@ describe('desktop sync priority-first catch-up pacing', () => {
     cleanups.push(() => sync.dispose());
 
     await sync.setOnline(false);
-    await manager.createProject(projectDir, 'Paced Project');
+    const project = await manager.createProject(projectDir, 'Paced Project');
     for (let i = 0; i < 8; i++) {
       await manager.createNote(`notes/doc-${i}.md`, `# Note ${i}`);
     }
@@ -159,6 +164,8 @@ describe('desktop sync priority-first catch-up pacing', () => {
     // Open the last note in the editor before going online.
     const opened = await sync.openMirror('notes/doc-6.md');
     if (!opened) throw new Error('Expected open mirror');
+    const queued = (await storage.listOutbox('remote-pace-1')).length;
+    expect(queued).toBeGreaterThan(0);
 
     await sync.setOnline(true);
 
@@ -167,6 +174,13 @@ describe('desktop sync priority-first catch-up pacing', () => {
     await Bun.sleep(40);
     expect(subscribeOrder).toEqual([META_DOC_ID, opened.docId]);
     expect(pendingSubscribes.size).toBe(1);
+    // Include all eight notes even though only one has a catch-up slot.
+    await until(() => statuses.at(-1)?.progress?.total === queued + 8);
+    expect(statuses.at(-1)).toMatchObject({
+      projectId: project.project.meta.id,
+      state: 'ready',
+      progress: { completed: 0, total: queued + 8 },
+    });
 
     // Once the open doc finishes catching up, background docs trickle under the concurrency cap (3).
     completeCatchup(opened.docId);
@@ -174,6 +188,10 @@ describe('desktop sync priority-first catch-up pacing', () => {
     await Bun.sleep(40);
     expect(subscribeOrder).toHaveLength(5);
     expect(pendingSubscribes.size).toBe(3);
+    expect(sync.getStatus().progress).toEqual({
+      completed: 1,
+      total: queued + 8,
+    });
 
     // Drain remaining background docs one by one and confirm concurrency never exceeds 3.
     while (subscribeOrder.length < 9 || pendingSubscribes.size > 0) {
@@ -183,8 +201,16 @@ describe('desktop sync priority-first catch-up pacing', () => {
     }
     expect(maxObservedCatchups).toBeLessThanOrEqual(3);
     expect(new Set(subscribeOrder).size).toBe(9);
+    // This server deliberately never acknowledges local edits.
+    await until(() => statuses.at(-1)?.progress?.completed === 8);
+    expect(
+      statuses.some((status) => status.state === 'ready' && !status.progress),
+    ).toBe(false);
 
     sync.closeMirror(opened.docId);
+    await sync.setOnline(false);
+    expect(sync.getStatus().progress).toBeUndefined();
+    await storage.close();
   });
 });
 

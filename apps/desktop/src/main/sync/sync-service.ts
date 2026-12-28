@@ -90,6 +90,11 @@ interface Transport {
   abort: AbortController;
   subscribed: Set<string>;
   downloaded: Set<string>;
+  pendingChanges?: number;
+  pendingUploads: number;
+  pendingDownloads: number;
+  progress?: SyncStatus['progress'];
+  progressTimer?: ReturnType<typeof setTimeout>;
   background?: Promise<void>;
   assetsChanged?: boolean;
   assetRetry?: ReturnType<typeof setTimeout>;
@@ -493,6 +498,8 @@ export class SyncService {
           remoteProjectId: link.config.remoteProjectId,
           role: link.config.role,
           blobPolicy: link.config.blobPolicy,
+          progress:
+            link.state === 'ready' ? link.transport?.progress : undefined,
         }
       : { state: 'unlinked' };
   }
@@ -1145,8 +1152,15 @@ export class SyncService {
       blobs,
       subscribed: new Set(),
       downloaded: new Set(),
+      pendingUploads: 0,
+      pendingDownloads: 0,
       client: this.makeClient(session.storage, config, http, {
         canSend: () => this.active === link && session.canPush,
+        onPendingWork: (count) => {
+          if (transport.pendingChanges === count) return;
+          transport.pendingChanges = count;
+          this.updateProgress(link, transport);
+        },
         prepareSend: async (entry, signal, generation) => {
           try {
             await blobs.upload(
@@ -1156,6 +1170,11 @@ export class SyncService {
                 ),
               signal,
               generation,
+              (remaining) => {
+                if (signal.aborted) return;
+                transport.pendingUploads = remaining;
+                this.updateProgress(link, transport);
+              },
             );
           } catch (error) {
             if (isBillingRequiredError(error) && link.transport === transport) {
@@ -1263,6 +1282,11 @@ export class SyncService {
     state: SyncState,
   ) {
     if (link.transport !== transport) return;
+    if (state.status === 'connecting') {
+      transport.pendingChanges = undefined;
+      transport.pendingUploads = 0;
+      transport.progress = { completed: 0, total: 0 };
+    }
     if (state.status === 'billing-paused') {
       this.pauseForBilling(link, state.reason);
       return;
@@ -1321,10 +1345,58 @@ export class SyncService {
       .catch((error) => this.problem(link, error));
   }
 
+  private updateProgress(link: ActiveLink, transport: Transport) {
+    if (
+      link.transport !== transport ||
+      link.state !== 'ready' ||
+      transport.pendingChanges === undefined
+    )
+      return;
+    const previous = transport.progress;
+    const pending =
+      transport.pendingChanges +
+      transport.pendingUploads +
+      transport.pendingDownloads;
+    if (pending) {
+      // Grow the batch as new work arrives without losing completed items.
+      const total = Math.max(
+        previous?.total ?? 0,
+        (previous?.completed ?? 0) + pending,
+      );
+      transport.progress = { completed: total - pending, total };
+    } else if (
+      transport.blobs.downloading ||
+      transport.projecting ||
+      transport.projectionRetry
+    ) {
+      transport.progress = { completed: 0, total: 0 };
+    } else {
+      transport.progress = undefined;
+    }
+    if (
+      transport.progressTimer ||
+      (previous?.completed === transport.progress?.completed &&
+        previous?.total === transport.progress?.total)
+    )
+      return;
+    // Coalesce bursts of acknowledgements and fast local cache hits.
+    transport.progressTimer = setTimeout(() => {
+      transport.progressTimer = undefined;
+      if (
+        this.active === link &&
+        link.transport === transport &&
+        link.state === 'ready'
+      )
+        this.emit();
+    }, 80);
+    transport.progressTimer.unref();
+  }
+
   private requestProjection(link: ActiveLink, transport: Transport) {
     transport.projectionRequested = true;
     if (transport.projecting || transport.projectionRetry) return;
     transport.projecting = true;
+    this.updateProgress(link, transport);
     const retry = () => {
       if (link.transport !== transport) return;
       transport.projectionRetry = setTimeout(() => {
@@ -1350,6 +1422,7 @@ export class SyncService {
         transport.projecting = false;
         if (link.transport === transport && transport.projectionRequested)
           this.requestProjection(link, transport);
+        this.updateProgress(link, transport);
       });
   }
 
@@ -1395,6 +1468,8 @@ export class SyncService {
       const remaining = blobs.filter(
         ({ blobId }) => !transport.downloaded.has(blobId),
       );
+      transport.pendingDownloads = remaining.length;
+      this.updateProgress(link, transport);
       // Keep smaller assets independent of a slow source attachment.
       const download = async (sources: boolean) => {
         for (const { path, blobId } of remaining) {
@@ -1406,7 +1481,9 @@ export class SyncService {
             return;
           await transport.blobs.download(blobId);
           transport.downloaded.add(blobId);
+          transport.pendingDownloads--;
           this.requestProjection(link, transport);
+          this.updateProgress(link, transport);
         }
       };
       const results = await Promise.allSettled([
@@ -1472,12 +1549,16 @@ export class SyncService {
     const transport = link.transport;
     if (!transport) throw new Error('Connect to sync to download this file.');
     try {
-      await transport.blobs.download(blobId);
+      const download = transport.blobs.download(blobId);
+      this.updateProgress(link, transport);
+      await download;
     } catch (error) {
       if (isBillingRequiredError(error) && link.transport === transport) {
         this.pauseForBilling(link, error.message);
       }
       throw error;
+    } finally {
+      this.updateProgress(link, transport);
     }
   }
 
@@ -1485,6 +1566,7 @@ export class SyncService {
     const transport = link.transport;
     if (transport) {
       link.transport = undefined;
+      clearTimeout(transport.progressTimer);
       clearTimeout(transport.assetRetry);
       clearTimeout(transport.projectionRetry);
       transport.abort.abort();

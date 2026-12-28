@@ -81,6 +81,7 @@ function harness(
   const sockets: Socket[] = [];
   const projected: string[] = [];
   const states: SyncState[] = [];
+  const pendingWork: number[] = [];
   const errors: unknown[] = [];
   const client = new SyncClient({
     projectId: project.meta.id,
@@ -94,10 +95,11 @@ function harness(
       return socket;
     },
     onState: (state) => states.push(state),
+    onPendingWork: (count) => pendingWork.push(count),
     onDocument: (id) => projected.push(id),
     onError: (error) => errors.push(error),
   });
-  return { client, storage, sockets, states, errors, projected };
+  return { client, storage, sockets, states, pendingWork, errors, projected };
 }
 
 async function until(predicate: () => boolean) {
@@ -369,6 +371,7 @@ test('offline edits and idempotent retries converge across history-preserving se
     // ACK can precede the echo. Simulate losing the connection and ACK's in-memory receipt.
     await b.client.subscribe(note);
     expect(await b.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+    expect(b.pendingWork.at(-1)).toBe(1);
     b.client.stop();
     const compacted = server.exportSnapshot();
 
@@ -411,6 +414,7 @@ test('offline edits and idempotent retries converge across history-preserving se
     for (const h of [a, b]) {
       await until(() => h.storage.outbox.get(welcome.projectId)?.length === 0);
       const local = (await h.client.loadLocalDocument(note)) as TextCrdtDoc;
+      expect(h.pendingWork.at(-1)).toBe(0);
       expect(local.text.toString()).toBe('A Shared B');
       expect((await h.storage.loadDocument(welcome.projectId, note))?.seq).toBe(
         3,

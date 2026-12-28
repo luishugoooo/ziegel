@@ -59,7 +59,7 @@ function startBillingMockServer() {
   let holdFirstMe: PromiseWithResolvers<void> | undefined;
   const projects = new Map<string, HostedProject>();
   const sockets = new Set<Bun.ServerWebSocket<{ projectId: string }>>();
-  const docSeqs = new Map<string, number>();
+  const docUpdates = new Map<string, Frame<'update'>[]>();
 
   const server = Bun.serve<{ projectId: string }>({
     hostname: '127.0.0.1',
@@ -231,25 +231,24 @@ function startBillingMockServer() {
             }),
           );
         } else if (frame.type === 'subscribe') {
+          // A billing pause can interrupt an update before its echo reaches the client.
+          const updates = docUpdates.get(frame.docId) ?? [];
+          for (const update of updates.slice(frame.afterSeq))
+            ws.sendBinary(encodeFrame(update));
           ws.sendBinary(
             encodeFrame({
               type: 'catchup_done',
               docId: frame.docId,
-              highWaterSeq: docSeqs.get(frame.docId) ?? 0,
+              highWaterSeq: updates.length,
             }),
           );
         } else if (frame.type === 'update') {
-          const nextSeq = (docSeqs.get(frame.docId) ?? 0) + 1;
-          docSeqs.set(frame.docId, nextSeq);
-          ws.sendBinary(
-            encodeFrame({
-              type: 'update',
-              docId: frame.docId,
-              seq: nextSeq,
-              clientOpId: frame.clientOpId,
-              payload: frame.payload,
-            }),
-          );
+          const updates = docUpdates.get(frame.docId) ?? [];
+          const nextSeq = updates.length + 1;
+          const update = { ...frame, seq: nextSeq };
+          updates.push(update);
+          docUpdates.set(frame.docId, updates);
+          ws.sendBinary(encodeFrame(update));
           ws.sendBinary(
             encodeFrame({
               type: 'ack',
@@ -492,7 +491,9 @@ describe('SyncService billing lifecycle', () => {
       'Billing Paper',
     );
     await service.shareActiveProject();
-    await waitFor(() => service.getStatus().state === 'ready');
+    await waitFor(() =>
+      statuses.some((status) => status.state === 'ready' && !status.progress),
+    );
 
     // Fatal WS subscription_required transitions to billing-paused WITHOUT detaching local storage
     server.setBilling({
@@ -504,6 +505,7 @@ describe('SyncService billing lifecycle', () => {
     server.setTicketStatus(402);
     server.broadcastSubscriptionRequired();
     await waitFor(() => service.getStatus().state === 'billing-paused');
+    expect(service.getStatus().progress).toBeUndefined();
     expect(await new DiskSyncStorage(created.path).peekConfig()).toBeDefined();
 
     // Retry while still unpaid stays billing-paused (402 on ws-ticket never revokes)
@@ -569,7 +571,10 @@ describe('SyncService billing lifecycle', () => {
     server.setEntitledAfterMeCalls(2);
     const portalRecovered = await service.handleBillingReturn('portal');
     expect(portalRecovered.billing?.entitled).toBe(true);
-    await waitFor(() => service.getStatus().state === 'ready');
+    await waitFor(() => {
+      const status = service.getStatus();
+      return status.state === 'ready' && !status.progress;
+    });
 
     // Older overlapping refreshAccount must not overwrite a newer nickname edit or newer billing state
     const slowMe = server.holdNextMe();
