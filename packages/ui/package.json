@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./brand-mark": "./src/brand-mark.ts",
+    "./formula": "./src/formula.ts",
     "./styles/tokens.css": "./src/styles/tokens.css",
     "./*.svelte": "./src/components/*.svelte",
     "./formatting": "./src/components/formatting.ts",

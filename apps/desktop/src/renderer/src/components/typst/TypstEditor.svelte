@@ -41,7 +41,10 @@
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave, mergeDocumentText } from '../../lib/document-save';
+  import 'katex/dist/katex.min.css';
   import CitationMenu from '@ziegel/ui/CitationMenu.svelte';
+  import type { FormulaApplyResult } from '@ziegel/ui/formula';
+  import FormulaEditor from '@ziegel/ui/FormulaEditor.svelte';
   import {
     beginCitation,
     type CitationForm,
@@ -55,11 +58,14 @@
   import CiteFromNote from '../citations/CiteFromNote.svelte';
   import TypstToolbar from './TypstToolbar.svelte';
   import TypstWordCount from './TypstWordCount.svelte';
+  import { convertPastedLatexToTypst, renderTypstFormula } from './typst-formula';
   import {
     applyTypstCitationChoice,
     citationContext,
     createTypstEditor,
     escapeTypstString,
+    findTypstMathAt,
+    formatTypstMath,
     inCurrentFile,
     linePosition,
     setTypstContext,
@@ -111,6 +117,13 @@
     sourceId?: string;
     codeMode?: boolean;
   }>();
+  let formula = $state<{
+    from: number;
+    to: number;
+    initialValue: string;
+    initialDisplay: boolean;
+    editing: boolean;
+  }>();
   let noteSource = $derived(
     citeFromNote?.sourceId
       ? (workbench.workspace.sourcesById.get(citeFromNote.sourceId) ??
@@ -128,6 +141,7 @@
     error = false;
     cite = null;
     citeFromNote = undefined;
+    formula = undefined;
     panel = false;
     line = 1;
     column = 1;
@@ -386,6 +400,12 @@
               if (!targets.length) return;
               void api.previewScroll(path, lspPosition(state, head), targets).catch(console.error);
             }, 60);
+          }
+          if (formula) {
+            if (update.docChanged) {
+              formula = mapCitationRange(formula, update.changes);
+            }
+            return;
           }
           if (citeFromNote) {
             if (update.docChanged) {
@@ -699,9 +719,9 @@
 
   $effect(() => {
     const view = editor;
-    const pos = citeFromNote?.from ?? cite?.from;
+    const pos = formula?.from ?? citeFromNote?.from ?? cite?.from;
     if (!view || pos == null) return;
-    const popover = citeFromNote ? menu : undefined;
+    const popover = formula || citeFromNote ? menu : undefined;
     let frame = 0;
     const reposition = () => {
       cancelAnimationFrame(frame);
@@ -729,10 +749,12 @@
     const view = editor;
     if (!view || !root) return;
     const next = computePopoverAnchor(root, view, pos, {
-      maxWidth: citeFromNote ? 420 : 360,
-      menu: citeFromNote ? menu : undefined,
+      maxWidth: formula || citeFromNote ? 420 : 360,
+      menu: formula || citeFromNote ? menu : undefined,
+      fallbackHeight: formula ? 320 : undefined,
     });
     if (!next) {
+      if (formula) closeFormula();
       if (citeFromNote) closeCiteFromNote();
       cite = null;
       return;
@@ -762,6 +784,7 @@
       closeCiteFromNote();
       return;
     }
+    formula = undefined;
     const current = citationContext(editor.state);
     const selection = editor.state.selection.main;
     citeFromNote = current
@@ -773,6 +796,57 @@
         }
       : { from: selection.from, to: selection.to, sourceId: source?.id };
     cite = null;
+  }
+
+  function openFormula() {
+    if (!editor || !ready) return;
+    if (formula) {
+      closeFormula();
+      return;
+    }
+    const { state } = editor;
+    const selection = state.selection.main;
+    const existing = findTypstMathAt(state.doc, selection.from, selection.to);
+    const anchorPos = existing ? existing.from : selection.from;
+    if (!editor.coordsAtPos(anchorPos)) {
+      editor.dispatch({
+        effects: EditorView.scrollIntoView(anchorPos, { y: 'nearest' }),
+      });
+    }
+    cite = null;
+    citeFromNote = undefined;
+    formula = existing
+      ? {
+          from: existing.from,
+          to: existing.to,
+          initialValue: existing.body,
+          initialDisplay: existing.display,
+          editing: true,
+        }
+      : {
+          from: selection.from,
+          to: selection.to,
+          initialValue: state.sliceDoc(selection.from, selection.to).trim(),
+          initialDisplay: false,
+          editing: false,
+        };
+  }
+
+  function closeFormula(focus = true) {
+    formula = undefined;
+    if (focus) editor?.focus();
+  }
+
+  function applyFormula({ source, display }: FormulaApplyResult) {
+    if (!formula || !editor) return;
+    const formatted = formatTypstMath(source, display);
+    const { from, to } = formula;
+    closeFormula(false);
+    if (!formatted) {
+      editor.focus();
+      return;
+    }
+    insert(from, to, formatted);
   }
 
   function selectCitation(direction: number) {
@@ -864,9 +938,11 @@
       !root ||
       menu?.contains(event.target) ||
       (event.target instanceof Element &&
-        event.target.closest('[data-select-content]'))
+        (event.target.closest('[data-select-content]') ||
+          event.target.closest('[data-toolbar-trigger="formula"]')))
     )
       return;
+    if (formula) closeFormula(false);
     if (citeFromNote) closeCiteFromNote(false);
     if (!host?.contains(event.target)) cite = null;
   }
@@ -893,6 +969,7 @@
     if (key === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
     else if (event.shiftKey && key === 'v') { event.preventDefault(); onOpenPreview(filePath); }
     else if (event.shiftKey && key === 'h') { event.preventDefault(); openCiteFromNote(); }
+    else if (event.shiftKey && key === 'm') { event.preventDefault(); openFormula(); }
   }
 </script>
 
@@ -902,6 +979,7 @@
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <TypstToolbar
     editor={ready ? editor : undefined}
+    onFormula={openFormula}
     onCiteFromNote={() => openCiteFromNote()}
     onCitation={startCitation}
     onHistory={workbench.syncRemoteWorkspaceId && onOpenHistory ? () => onOpenHistory?.(filePath) : undefined}
@@ -953,16 +1031,27 @@
     </div>
   </div>
 
-  {#if cite || citeFromNote}
+  {#if cite || citeFromNote || formula}
     <div
       class="absolute z-20"
-      style:width={citeFromNote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
+      style:width={formula || citeFromNote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
       style:left="{anchor.x}px"
       style:top={anchor.above ? undefined : `${anchor.y}px`}
       style:bottom={anchor.above ? `${anchor.y}px` : undefined}
       bind:this={menu}
     >
-      {#if citeFromNote}
+      {#if formula}
+        <FormulaEditor
+          syntax="typst"
+          initialValue={formula.initialValue}
+          initialDisplay={formula.initialDisplay}
+          editing={formula.editing}
+          renderPreview={renderTypstFormula}
+          convertLatex={convertPastedLatexToTypst}
+          onApply={applyFormula}
+          onClose={() => closeFormula()}
+        />
+      {:else if citeFromNote}
         <CiteFromNote mode="typst" typstCodeMode={citeFromNote.codeMode} sources={workbench.workspace.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
       {:else if cite}
         <CitationMenu

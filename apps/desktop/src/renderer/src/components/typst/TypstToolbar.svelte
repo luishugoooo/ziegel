@@ -19,23 +19,26 @@
 
   interface Props {
     editor?: EditorView;
+    onFormula: () => void;
     onCiteFromNote: () => void;
     onCitation: () => void;
     onHistory?: () => void;
     onPreview: () => void;
   }
 
-  let { editor, onCiteFromNote, onCitation, onHistory, onPreview }: Props = $props();
+  let { editor, onFormula, onCiteFromNote, onCitation, onHistory, onPreview }: Props = $props();
 
   interface Tool {
     label: string;
     icon: typeof inlineFormats.bold.icon;
-    run: Command;
+    run?: Command;
+    onClick?: () => void;
     shortcut?: string;
     minWidth?: number;
+    triggerAttr?: string;
   }
 
-  const groups: Tool[][] = [
+  const groups: Tool[][] = $derived([
     [
       { ...inlineFormats.bold, run: toggleTypstFormat('bold'), shortcut: formatShortcut('B') },
       { ...inlineFormats.italic, run: toggleTypstFormat('italic'), shortcut: formatShortcut('I') },
@@ -50,10 +53,10 @@
     ],
     [
       { ...inlineFormats.link, run: insertTypstLink, shortcut: formatShortcut('K'), minWidth: 280 },
-      { label: 'Inline math', icon: Sigma, run: toggleTypstFormat('math'), minWidth: 460 },
+      { label: 'Formula', icon: Sigma, onClick: onFormula, shortcut: formatShortcut('Shift', 'M'), minWidth: 460, triggerAttr: 'formula' },
       { label: 'Insert table', icon: Table2, run: insertTypstBlock('table') },
     ],
-  ];
+  ]);
   const more: Tool[] = [
     { label: 'Heading 2', icon: Heading2, run: toggleTypstLines('==') },
     { label: 'Heading 3', icon: Heading3, run: toggleTypstLines('===') },
@@ -63,30 +66,41 @@
   ];
 
   let width = $state(0);
-  let restoreFocus = false;
+  let closeFocus: 'default' | 'editor' | 'none' = 'default';
   const visible = (tool: Tool) => width >= (tool.minWidth ?? 0);
   const items = $derived([...groups.flat().filter((tool) => !visible(tool)), ...more].map(
-    ({ label, icon, shortcut, run }) => ({
+    ({ label, icon, shortcut, run, onClick }) => ({
       label, icon, shortcut, disabled: !editor,
       action: () => {
-        restoreFocus = true;
-        if (editor) run(editor);
+        if (onClick) {
+          closeFocus = 'none';
+          onClick();
+          return;
+        }
+        closeFocus = 'editor';
+        if (editor && run) run(editor);
       },
     }),
   ));
 
-  function apply(run: Command) {
+  function apply(tool: Tool) {
     if (!editor) return;
-    run(editor);
+    if (tool.onClick) {
+      tool.onClick();
+      return;
+    }
+    if (!tool.run) return;
+    tool.run(editor);
     editor.focus();
   }
 </script>
 
-{#snippet control(label: string, Icon: Tool["icon"], action: () => void, shortcut?: string, text?: string, disabled = !editor)}
+{#snippet control(label: string, Icon: Tool["icon"], action: () => void, shortcut?: string, text?: string, disabled = !editor, triggerAttr?: string)}
   <Tooltip {label} {shortcut}>
     {#snippet trigger(props)}
       <Button
         {...props}
+        data-toolbar-trigger={triggerAttr}
         size={text ? 'sm' : 'icon'}
         class={text ? 'px-1.5 text-xs' : 'text-muted-foreground'}
         aria-label={label}
@@ -107,7 +121,7 @@
     {#if tools.length}
       <div class="flex items-center gap-0.5">
         {#each tools as tool (tool.label)}
-          {@render control(tool.label, tool.icon, () => apply(tool.run), tool.shortcut)}
+          {@render control(tool.label, tool.icon, () => apply(tool), tool.shortcut, undefined, !editor, tool.triggerAttr)}
         {/each}
       </div>
     {/if}
@@ -118,10 +132,11 @@
     class="text-muted-foreground"
     {items}
     onCloseAutoFocus={(event) => {
-      if (!restoreFocus) return;
-      restoreFocus = false;
+      const mode = closeFocus;
+      closeFocus = 'default';
+      if (mode === 'default') return;
       event.preventDefault();
-      editor?.focus();
+      if (mode === 'editor') editor?.focus();
     }}
   >
     {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
