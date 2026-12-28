@@ -93,6 +93,7 @@ interface Transport {
   pendingChanges?: number;
   pendingUploads: number;
   pendingDownloads: number;
+  activeUpload?: symbol;
   progress?: SyncStatus['progress'];
   progressTimer?: ReturnType<typeof setTimeout>;
   background?: Promise<void>;
@@ -1162,6 +1163,8 @@ export class SyncService {
           this.updateProgress(link, transport);
         },
         prepareSend: async (entry, signal, generation) => {
+          const uploadToken = Symbol('upload');
+          transport.activeUpload = uploadToken;
           try {
             await blobs.upload(
               entry.blobIds ??
@@ -1171,7 +1174,8 @@ export class SyncService {
               signal,
               generation,
               (remaining) => {
-                if (signal.aborted) return;
+                if (signal.aborted || transport.activeUpload !== uploadToken)
+                  return;
                 transport.pendingUploads = remaining;
                 this.updateProgress(link, transport);
               },
@@ -1181,6 +1185,12 @@ export class SyncService {
               this.pauseForBilling(link, error.message);
             }
             throw error;
+          } finally {
+            if (transport.activeUpload === uploadToken) {
+              transport.activeUpload = undefined;
+              transport.pendingUploads = 0;
+              this.updateProgress(link, transport);
+            }
           }
         },
         replica: {
@@ -1284,7 +1294,9 @@ export class SyncService {
     if (link.transport !== transport) return;
     if (state.status === 'connecting') {
       transport.pendingChanges = undefined;
+      transport.activeUpload = undefined;
       transport.pendingUploads = 0;
+      transport.pendingDownloads = 0;
       transport.progress = { completed: 0, total: 0 };
     }
     if (state.status === 'billing-paused') {
@@ -1481,7 +1493,10 @@ export class SyncService {
             return;
           await transport.blobs.download(blobId);
           transport.downloaded.add(blobId);
-          transport.pendingDownloads--;
+          transport.pendingDownloads = Math.max(
+            0,
+            transport.pendingDownloads - 1,
+          );
           this.requestProjection(link, transport);
           this.updateProgress(link, transport);
         }
@@ -1508,6 +1523,8 @@ export class SyncService {
       })
       .finally(() => {
         transport.background = undefined;
+        transport.pendingDownloads = 0;
+        this.updateProgress(link, transport);
         if (link.transport === transport && transport.assetsChanged)
           this.downloadAttachments(link, transport);
       });

@@ -75,6 +75,8 @@ export function collaboratorInitials(name: string): string {
 export const collabRemoteAnnotation = Annotation.define<boolean>();
 export const refreshPresenceEffect = StateEffect.define<number>();
 
+export const COLLAB_LABEL_DURATION_MS = 2500;
+
 export interface RemoteCursorState {
   key: string;
   userId: string;
@@ -82,7 +84,8 @@ export interface RemoteCursorState {
   color: string;
   anchor: number;
   head: number;
-  updatedAt: number;
+  /** Local receiver timestamp (ms) when this cursor update arrived. */
+  receivedAt: number;
 }
 
 class CollabCaretWidget extends WidgetType {
@@ -163,9 +166,10 @@ const collabTheme = EditorView.baseTheme({
 
 export function remoteCursorDecorations(
   getRemoteCursors: () => readonly RemoteCursorState[],
+  now: () => number = Date.now,
 ) {
   function buildDecorations(docLength: number): DecorationSet {
-    const now = Date.now();
+    const currentTime = now();
     const cursors = getRemoteCursors();
     if (!cursors.length) return Decoration.none;
     const ranges: Range<Decoration>[] = [];
@@ -184,7 +188,8 @@ export function remoteCursorDecorations(
           }).range(from, to),
         );
       }
-      const showLabel = now - cursor.updatedAt < 2500;
+      const elapsed = currentTime - cursor.receivedAt;
+      const showLabel = elapsed >= 0 && elapsed < COLLAB_LABEL_DURATION_MS;
       ranges.push(
         Decoration.widget({
           widget: new CollabCaretWidget(cursor.name, cursor.color, showLabel),

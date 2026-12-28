@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
+import { refreshPresenceEffect } from '@ziegel/editor/loro';
 import { EphemeralStore, LoroDoc } from 'loro-crdt/base64';
 import { createCollabMirror } from '../src/renderer/src/lib/collab-codemirror';
 
@@ -21,7 +22,11 @@ function pair(content: string) {
 
 // Drive the real collaboration extensions without a DOM. Keep presence and text
 // in separate queues so either channel can overtake the other.
-function client(initialSnapshot: Uint8Array, name: string) {
+function client(
+  initialSnapshot: Uint8Array,
+  name: string,
+  options?: { now?: () => number; clientKey?: string },
+) {
   const presence: Uint8Array[] = [];
   const deltas: Uint8Array[] = [];
   const mirror = createCollabMirror({
@@ -29,6 +34,8 @@ function client(initialSnapshot: Uint8Array, name: string) {
     initialSnapshot,
     readOnly: false,
     user: { id: name, name },
+    clientKey: options?.clientKey,
+    now: options?.now,
     debounceMs: 10000,
     onLocalDelta: (delta) => {
       deltas.push(delta);
@@ -59,18 +66,32 @@ function client(initialSnapshot: Uint8Array, name: string) {
     },
   };
   mirror.attach(view as unknown as EditorView);
-  function caret() {
+  function caretWidgets() {
+    const widgets: Array<{ from: number; name: string; showLabel: boolean }> =
+      [];
     for (const set of view.state.facet(EditorView.decorations)) {
       if (typeof set === 'function') continue;
       const iter = set.iter();
       while (iter.value) {
-        if (iter.value.spec.widget) return iter.from;
+        const widget = iter.value.spec.widget as
+          | { name?: string; showLabel?: boolean }
+          | undefined;
+        if (widget) {
+          widgets.push({
+            from: iter.from,
+            name: widget.name ?? '',
+            showLabel: Boolean(widget.showLabel),
+          });
+        }
         iter.next();
       }
     }
-    return undefined;
+    return widgets;
   }
-  return { mirror, view, presence, deltas, caret };
+  function caret() {
+    return caretWidgets()[0]?.from;
+  }
+  return { mirror, view, presence, deltas, caret, caretWidgets };
 }
 
 for (const line of [
@@ -159,4 +180,92 @@ test('older clients can still exchange numeric cursor positions', () => {
   } finally {
     legacy.destroy();
   }
+});
+
+test.each([
+  { label: 'sender 60s behind receiver', skewMs: -60_000 },
+  { label: 'sender 60s ahead of receiver', skewMs: 60_000 },
+])(
+  'shows name pill for 2.5s based on local receipt time even when $label',
+  ({ skewMs }) => {
+    const doc = new LoroDoc();
+    const text = doc.getText('text');
+    text.insert(0, 'Hello collaborative world');
+    const snapshot = doc.export({ mode: 'snapshot' });
+    text.free();
+    doc.free();
+
+    let receiverClock = 1_700_000_000_000;
+    const sender = client(snapshot, 'Ada', {
+      now: () => receiverClock + skewMs,
+    });
+    const receiver = client(snapshot, 'Ben', {
+      now: () => receiverClock,
+    });
+
+    sender.view.dispatch({ selection: { anchor: 5 } });
+    receiver.mirror.applyRemoteEphemeral(sender.presence[0]);
+    expect(receiver.caretWidgets()).toEqual([
+      { from: 5, name: 'Ada', showLabel: true },
+    ]);
+
+    receiverClock += 2_499;
+    receiver.view.dispatch({ effects: refreshPresenceEffect.of(10) });
+    expect(receiver.caretWidgets()).toEqual([
+      { from: 5, name: 'Ada', showLabel: true },
+    ]);
+
+    receiverClock += 1;
+    receiver.view.dispatch({ effects: refreshPresenceEffect.of(11) });
+    expect(receiver.caretWidgets()).toEqual([
+      { from: 5, name: 'Ada', showLabel: false },
+    ]);
+  },
+);
+
+test('untouched peer cursors do not spuriously re-trigger name pills on duplicate or other-peer updates', async () => {
+  const doc = new LoroDoc();
+  const text = doc.getText('text');
+  text.insert(0, 'Shared document text');
+  const snapshot = doc.export({ mode: 'snapshot' });
+  text.free();
+  doc.free();
+
+  let receiverClock = 1_700_000_000_000;
+  const peerA = client(snapshot, 'Ada', { now: () => receiverClock - 60_000 });
+  const peerB = client(snapshot, 'Clara', {
+    now: () => receiverClock + 60_000,
+  });
+  const receiver = client(snapshot, 'Ben', { now: () => receiverClock });
+
+  peerA.view.dispatch({ selection: { anchor: 3 } });
+  receiver.mirror.applyRemoteEphemeral(peerA.presence[0]);
+  expect(receiver.caretWidgets()).toEqual([
+    { from: 3, name: 'Ada', showLabel: true },
+  ]);
+
+  // After 3s Ada's pill hides. Re-applying Ada's identical payload must NOT re-trigger it.
+  receiverClock += 3_000;
+  receiver.mirror.applyRemoteEphemeral(peerA.presence[0]);
+  expect(receiver.caretWidgets()).toEqual([
+    { from: 3, name: 'Ada', showLabel: false },
+  ]);
+
+  // Clara moving her cursor shows Clara's pill while leaving Ada's pill hidden.
+  peerB.view.dispatch({ selection: { anchor: 10 } });
+  receiver.mirror.applyRemoteEphemeral(peerB.presence[0]);
+  expect(receiver.caretWidgets()).toEqual([
+    { from: 3, name: 'Ada', showLabel: false },
+    { from: 10, name: 'Clara', showLabel: true },
+  ]);
+
+  // When Ada actually moves again, Ada's pill re-appears.
+  await Bun.sleep(2);
+  receiverClock += 500;
+  peerA.view.dispatch({ selection: { anchor: 6 } });
+  receiver.mirror.applyRemoteEphemeral(peerA.presence[1]);
+  expect(receiver.caretWidgets()).toEqual([
+    { from: 6, name: 'Ada', showLabel: true },
+    { from: 10, name: 'Clara', showLabel: true },
+  ]);
 });

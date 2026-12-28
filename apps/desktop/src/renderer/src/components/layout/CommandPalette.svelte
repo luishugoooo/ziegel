@@ -28,6 +28,10 @@
   import SourceIcon from "../sources/SourceIcon.svelte";
   import Dialog from "../ui/Dialog.svelte";
   import { cn } from "../ui/utils";
+  import {
+    resolvePaletteSelection,
+    type SelectablePaletteItem,
+  } from "./command-palette-model";
 
   let {
     open = $bindable(false),
@@ -175,16 +179,21 @@
       { label: "In notes", items: results.filter((hit) => hit.zone === "note"), icon: NotebookText },
     ];
   });
-  let visibleValues = $derived([
-    ...filteredCommands.map((item) => `cmd:${item.label}`),
-    ...projects.map((entry) => `project:${entry.id}`),
-    ...remoteProjects.map((entry) => `remote-project:${entry.id}`),
-    ...visibleSources.map((source) => `source:${source.id}`),
-    ...notes.map((note) => `note:${note.path}`),
-    ...typstFiles.map((file) => `typst:${file.path}`),
-    ...hitGroups.flatMap((group) => group.items.map((hit) => `hit:${hit.id}`)),
+  let visibleItems = $derived<SelectablePaletteItem[]>([
+    ...filteredCommands.map((item) => ({ value: `cmd:${item.label}` })),
+    ...projects.map((entry) => ({ value: `project:${entry.id}` })),
+    ...remoteProjects.map((entry) => ({
+      value: `remote-project:${entry.id}`,
+      disabled: entry.syncAvailability === "billing_paused",
+    })),
+    ...visibleSources.map((source) => ({ value: `source:${source.id}` })),
+    ...notes.map((note) => ({ value: `note:${note.path}` })),
+    ...typstFiles.map((file) => ({ value: `typst:${file.path}` })),
+    ...hitGroups.flatMap((group) =>
+      group.items.map((hit) => ({ value: `hit:${hit.id}` })),
+    ),
   ]);
-  let hasResults = $derived(visibleValues.length > 0);
+  let hasResults = $derived(visibleItems.length > 0);
 
   $effect.pre(() => {
     if (open) {
@@ -204,20 +213,19 @@
   $effect.pre(() => {
     if (!open) return;
     const currentSearch = search;
-    const items = visibleValues;
+    const items = visibleItems;
     const searchChanged = currentSearch !== lastSearch;
     lastSearch = currentSearch;
     if (searchChanged) {
       userNavigated = false;
       pointerSelectionDisabled = true;
       lastPointer = null;
-      selectedValue = items[0] ?? "";
-      return;
     }
     const current = untrack(() => selectedValue);
-    if (!userNavigated || !current || !items.includes(current)) {
-      selectedValue = items[0] ?? "";
-    }
+    selectedValue = resolvePaletteSelection(items, current, {
+      searchChanged,
+      userNavigated,
+    });
   });
 
   $effect.pre(() => {

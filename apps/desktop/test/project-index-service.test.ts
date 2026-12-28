@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -1110,4 +1111,155 @@ test('supplemental PDFs have independent search hits and leave the citation grap
   ).toHaveLength(1);
   await projects.detachAttachment(source.id, extra.sha256);
   expect(await projectIndex.search('Photosynthesis', ['body'])).toEqual([]);
+});
+
+test('buildSearch reconciles concurrent note create, edit, move, and delete mutations', async () => {
+  const { projects, projectIndex } = await setup();
+  await projects.createNote('notes/keep.md', '# Keep\nInitial alpha');
+  await projects.createNote('notes/edit-me.md', '# Edit\nOld beta');
+  await projects.createNote('notes/delete-me.md', '# Delete\nVanishing gamma');
+  await projects.createNote('notes/move-me.md', '# Move\nRelocating delta');
+
+  // Pause buildSearch() right after it snapshots the initial project state.
+  const originalGetActiveProject = projects.getActiveProject.bind(projects);
+  const snapshotTaken = Promise.withResolvers<void>();
+  const resumeBuild = Promise.withResolvers<void>();
+  let intercepted = false;
+  projects.getActiveProject = async () => {
+    const snapshot = await originalGetActiveProject();
+    if (!intercepted) {
+      intercepted = true;
+      snapshotTaken.resolve();
+      await resumeBuild.promise;
+    }
+    return snapshot;
+  };
+
+  const pendingSearch = projectIndex.search('alpha', ['note']);
+  await snapshotTaken.promise;
+
+  // Mutate notes while buildSearch() is in flight with active.search === null.
+  await projects.createNote('notes/created.md', '# Created\nFresh epsilon');
+  await projects.writeNote('notes/edit-me.md', '# Edit\nUpdated zeta');
+  await projects.deleteNote('notes/delete-me.md');
+  await projects.renameNote('notes/move-me.md', 'notes/moved.md');
+
+  resumeBuild.resolve();
+  expect(await pendingSearch).toMatchObject([
+    { zone: 'note', notePath: 'notes/keep.md' },
+  ]);
+
+  expect(await projectIndex.search('epsilon', ['note'])).toMatchObject([
+    { zone: 'note', notePath: 'notes/created.md' },
+  ]);
+  expect(await projectIndex.search('zeta', ['note'])).toMatchObject([
+    { zone: 'note', notePath: 'notes/edit-me.md' },
+  ]);
+  expect(await projectIndex.search('beta', ['note'])).toEqual([]);
+  expect(await projectIndex.search('gamma', ['note'])).toEqual([]);
+  expect(await projectIndex.search('delta', ['note'])).toMatchObject([
+    { zone: 'note', notePath: 'notes/moved.md' },
+  ]);
+});
+
+test('buildSearch reconciles newly added and updated PDFs from disk cache after LRU eviction', async () => {
+  const { projects, nosco } = await setup();
+  // Seed 26 distinct sources with disk-cached PDFs (> 24-item in-memory LRU).
+  const initialSources = [];
+  for (let i = 0; i < 26; i++) {
+    const file = join(dir, `paper-${i}.pdf`);
+    await writeFile(file, `%PDF-1.7\n% Paper number ${i}\n`);
+    nosco.fulltext = noscoDocument(1, {
+      body: [
+        {
+          title: 'Body',
+          elements: [{ Paragraph: { text: `BaselineToken${i}` } }],
+        },
+      ],
+    });
+    const source = await projects.addSource({
+      title: `Paper ${i}`,
+      localFilePath: file,
+    });
+    initialSources.push(source);
+  }
+  await Promise.all(attached);
+
+  // Prepare an extra PDF whose cache already exists on disk (never loaded into LRU).
+  const extraPdf = join(dir, 'reconciled-extra.pdf');
+  const extraContent = '%PDF-1.7\n% Reconciled extra PDF\n';
+  await writeFile(extraPdf, extraContent);
+  const { createHash } = await import('node:crypto');
+  const extraSha = createHash('sha256').update(extraContent).digest('hex');
+  await mkdir(join(root, '.ziegel', 'cache'), { recursive: true });
+  await writeFile(
+    join(root, '.ziegel', 'cache', `${extraSha}.json`),
+    JSON.stringify({
+      version: 2,
+      sha256: extraSha,
+      extractedAt: new Date().toISOString(),
+      engine: 'nosco',
+      noscoVersion: nosco.version,
+      extractionStatus: 'complete',
+      physicalPageCount: 1,
+      failedPages: [],
+      pageLabels: null,
+      document: noscoDocument(1, {
+        body: [
+          {
+            title: 'Appendix',
+            elements: [{ Paragraph: { text: 'DiskCachedExtraToken' } }],
+          },
+        ],
+      }),
+    }),
+  );
+
+  // Use a fresh ProjectIndexService so active.search is null and active.pdfs LRU is empty.
+  const freshIndex = new ProjectIndexService(projects, nosco);
+  const originalGetActiveProject = projects.getActiveProject.bind(projects);
+  const snapshotTaken = Promise.withResolvers<void>();
+  const resumeBuild = Promise.withResolvers<void>();
+  let intercepted = false;
+  projects.getActiveProject = async () => {
+    const snapshot = await originalGetActiveProject();
+    if (!intercepted) {
+      intercepted = true;
+      snapshotTaken.resolve();
+      await resumeBuild.promise;
+    }
+    return snapshot;
+  };
+
+  const pendingSearch = freshIndex.search('BaselineToken0', ['body']);
+  await snapshotTaken.promise;
+
+  // 1. Re-index source #0 with updated content while buildSearch is paused.
+  //    When buildSearch resumes and reads 26 PDFs, source #0's cache will be
+  //    evicted from the 24-item LRU before reconciliation runs.
+  nosco.fulltext = noscoDocument(1, {
+    body: [
+      {
+        title: 'Updated',
+        elements: [{ Paragraph: { text: 'ReindexedEvictedToken' } }],
+      },
+    ],
+  });
+  await freshIndex.reindex(initialSources[0].id);
+
+  // 2. Add a brand-new source whose PDF cache is only on disk (not in LRU).
+  const added = await projects.addSource({
+    title: 'Concurrent Disk Cached Paper',
+    localFilePath: extraPdf,
+  });
+
+  resumeBuild.resolve();
+  await pendingSearch;
+
+  expect(
+    await freshIndex.search('ReindexedEvictedToken', ['body']),
+  ).toMatchObject([{ sourceId: initialSources[0].id }]);
+  expect(
+    await freshIndex.search('DiskCachedExtraToken', ['body']),
+  ).toMatchObject([{ sourceId: added.id }]);
 });

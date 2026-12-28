@@ -10,6 +10,7 @@
     freehandPathLength,
     highlightLineRects,
     hitTestFreehandHighlight,
+    isPdfRenderCancelled,
     type PdfAnchoredHighlight,
     normalizedRects,
     observeNear,
@@ -331,10 +332,10 @@
         buffer.width = 0;
         buffer.height = 0;
         canvasReady = true;
-      } catch {
+      } catch (error) {
         buffer.width = 0;
         buffer.height = 0;
-        if (active) {
+        if (active && !isPdfRenderCancelled(error)) {
           renderError = true;
           canvasReady = true;
         }
@@ -368,8 +369,8 @@
     let active = true;
     void layer.render().then(() => {
       if (active) rendered = layer;
-    }).catch(() => {
-      if (active) renderError = true;
+    }).catch((error) => {
+      if (active && !isPdfRenderCancelled(error)) renderError = true;
     });
     return () => {
       active = false;
