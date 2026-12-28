@@ -142,6 +142,29 @@ interface CachedMetaProjection {
   manifestNodeIds?: Map<string, ManifestNodeId>;
 }
 
+class ActiveSourceIds {
+  readonly ids = new Set<string>();
+  private readonly folded = new Map<string, Set<string>>();
+
+  constructor(meta: MetaCrdtDoc) {
+    // Include quarantined records, which are absent from the projection.
+    for (const id of meta.sources.keys()) this.add(id);
+  }
+
+  collides(id: string) {
+    const matches = this.folded.get(foldedName(id));
+    return matches && (matches.size > 1 || !matches.has(id));
+  }
+
+  add(id: string) {
+    this.ids.add(id);
+    const key = foldedName(id);
+    const matches = this.folded.get(key);
+    if (matches) matches.add(id);
+    else this.folded.set(key, new Set([id]));
+  }
+}
+
 function sameFrontiers(a: Frontiers, b: Frontiers): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -1612,15 +1635,8 @@ export class LocalSyncSession {
     }
   }
 
-  private metaAt(file?: ProjectedFile) {
-    if (!file?.frontiers) return this.getProjection().project;
-    if (
-      this.metadata.loro.getPendingTxnLength() === 0 &&
-      sameFrontiers(file.frontiers, this.metadata.loro.frontiers())
-    ) {
-      return this.getProjection().project;
-    }
-    const snapshot = this.meta.loro.forkAt(file.frontiers);
+  private historicalProject(frontiers: Frontiers) {
+    const snapshot = this.meta.loro.forkAt(frontiers);
     const baseline = new MetaCrdtDoc();
     try {
       baseline.import(snapshot.export({ mode: 'snapshot' }));
@@ -1854,6 +1870,50 @@ export class LocalSyncSession {
     metadataItems.sort(
       (a, b) => Number(Boolean(a.file)) - Number(Boolean(b.file)),
     );
+    // Capture the current projection before the first write. Files may also
+    // have been materialized at an older frontier shared by the whole batch.
+    let current: CachedMetaProjection | undefined;
+    let active: ActiveSourceIds | undefined;
+    // Only keep the records needed at each historical frontier. A batch
+    // can span many versions when sources were last edited separately.
+    const requested = new Map<string, Set<string>>();
+    for (const { path, id } of metadataItems) {
+      const frontiers = hashes.files[path]?.frontiers;
+      if (!id || !frontiers) continue;
+      const key = JSON.stringify(frontiers);
+      const ids = requested.get(key) ?? new Set<string>();
+      ids.add(id);
+      requested.set(key, ids);
+    }
+    const historical = new Map<
+      string,
+      { project: ProjectData; sourcesById: Map<string, SourceItem> }
+    >();
+    const baselineAt = (frontiers?: Frontiers) => {
+      current ??= this.metaCacheEntry();
+      if (!frontiers || sameFrontiers(frontiers, current.frontiers))
+        return {
+          project: current.projection.project,
+          sourcesById: current.sourcesById,
+        };
+      const key = JSON.stringify(frontiers);
+      let baseline = historical.get(key);
+      if (!baseline) {
+        const project = this.historicalProject(frontiers);
+        const ids = requested.get(key);
+        project.sources = project.sources.filter((source) =>
+          ids?.has(source.id),
+        );
+        baseline = {
+          project,
+          sourcesById: new Map(
+            project.sources.map((source) => [source.id, source]),
+          ),
+        };
+        historical.set(key, baseline);
+      }
+      return baseline;
+    };
     for (const { path, id, absolute, file } of metadataItems) {
       const previous = hashes.files[path];
       try {
@@ -1861,21 +1921,20 @@ export class LocalSyncSession {
         const hash = bytes ? hashContent(bytes) : undefined;
         this.pendingSources.delete(path);
         if (hash && previous?.sha256 === hash) continue;
-        const baseline = this.metaAt(previous);
+        const { project: baseline, sourcesById } = baselineAt(
+          previous?.frontiers,
+        );
         const m = getManifest();
         if (id) {
-          const old = baseline.sources.find((source) => source.id === id);
+          const old = sourcesById.get(id);
           const next = file
             ? parseSource(bytes?.toString('utf8') ?? '', path)
             : undefined;
           if (next) {
-            const foldedId = foldedName(id);
-            const sourceIds = this.meta.sources.keys();
-            for (const existingId of sourceIds) {
-              if (existingId !== id && foldedName(existingId) === foldedId) {
-                throw new Error(`Duplicate source ID: ${id}`);
-              }
-            }
+            // Deletions have all run by the time the first upsert builds this index.
+            active ??= new ActiveSourceIds(this.meta);
+            if (active.collides(id))
+              throw new Error(`Duplicate source ID: ${id}`);
             for (const highlight of next.highlights) {
               const existing = this.meta.highlights.get(highlight.id) as
                 | { sourceId?: unknown }
@@ -1884,7 +1943,7 @@ export class LocalSyncSession {
                 existing &&
                 typeof existing.sourceId === 'string' &&
                 existing.sourceId !== id &&
-                sourceIds.includes(existing.sourceId)
+                active.ids.has(existing.sourceId)
               ) {
                 throw new Error(`Duplicate highlight ID: ${highlight.id}`);
               }
@@ -1916,7 +1975,14 @@ export class LocalSyncSession {
             continue;
           }
           if (previous || next) {
-            diffSource(this.meta, m, old, next);
+            try {
+              diffSource(this.meta, m, old, next);
+            } catch (error) {
+              // A failed diff may have already written some fields.
+              active = undefined;
+              throw error;
+            }
+            if (next) active?.add(id);
           }
         } else if (file) {
           const next = parseProject(
