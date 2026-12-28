@@ -717,7 +717,7 @@ export class NoscoInstaller {
       if (stepTimer !== undefined) clearTimeout(stepTimer);
       if (totalTimer !== undefined) clearTimeout(totalTimer);
       if (controller.signal.aborted && cancelReader) {
-        await cancelReader().catch(() => undefined);
+        void cancelReader().catch(() => undefined);
       }
       await file?.close();
     }

@@ -405,8 +405,12 @@ test('bundles legal notices, tightens macOS entitlements, and preserves Windows 
   const installerNsh = await Bun.file(
     join(projectDir, 'build/installer.nsh'),
   ).text();
-  expect(installerNsh).toContain('DoNotExpandEnvironmentNames');
-  expect(installerNsh).toContain('RegistryValueKind]::ExpandString');
+  const pathScript = await Bun.file(
+    join(projectDir, 'build/update-path.ps1'),
+  ).text();
+  expect(installerNsh).toContain('update-path.ps1');
+  expect(pathScript).toContain('DoNotExpandEnvironmentNames');
+  expect(pathScript).toContain('RegistryValueKind]::ExpandString');
   expect(installerNsh).toContain('SendMessageTimeoutW');
   expect(installerNsh).toContain('customPageAfterChangeDir');
   expect(installerNsh).not.toContain('[Environment]::GetEnvironmentVariable');

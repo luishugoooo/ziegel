@@ -865,7 +865,7 @@ export interface ZiegelApi {
     getAppInfo(): Promise<AppInfo>;
   };
   updates: {
-    getAutoCheckEnabled(): Promise<boolean>;
+    getAutoCheckEnabled(): Promise<boolean | null>;
     setAutoCheckEnabled(enabled: boolean): Promise<boolean>;
   };
   spellcheck: {

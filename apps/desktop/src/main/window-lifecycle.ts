@@ -107,16 +107,11 @@ export function installWindowLifecycle(
 export function finishDesktopShutdown(
   nosco: { dispose(): void } | undefined,
   sandbox: { cleanup(): void } | undefined,
-  exit: () => void,
 ) {
   try {
     nosco?.dispose();
   } finally {
-    try {
-      sandbox?.cleanup();
-    } finally {
-      exit();
-    }
+    sandbox?.cleanup();
   }
 }
 

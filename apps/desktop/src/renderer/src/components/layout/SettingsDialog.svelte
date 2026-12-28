@@ -49,7 +49,7 @@
   let startupBehavior = $state<StartupBehavior>('reopen');
   let startupBusy = $state(false);
   let startupError = $state('');
-  let autoUpdateCheckEnabled = $state(true);
+  let autoUpdateCheckEnabled = $state<boolean | null>(null);
   let autoUpdateBusy = $state(false);
   let autoUpdateError = $state('');
 
@@ -413,11 +413,12 @@
               {#if startupError}
                 <p role="alert" class="wrap-break-word text-xs text-destructive">{startupError}</p>
               {/if}
+              {#if autoUpdateCheckEnabled !== null}
               <Checkbox
                 label="Check for updates automatically"
                 disabled={autoUpdateBusy}
                 bind:checked={
-                  () => autoUpdateCheckEnabled,
+                  () => autoUpdateCheckEnabled === true,
                   (value) => {
                     if (value !== autoUpdateCheckEnabled) {
                       void updateAutoUpdateCheck(value);
@@ -425,6 +426,7 @@
                   }
                 }
               />
+              {/if}
               {#if autoUpdateError}
                 <p role="alert" class="wrap-break-word text-xs text-destructive">{autoUpdateError}</p>
               {/if}
