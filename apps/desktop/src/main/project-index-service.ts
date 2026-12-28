@@ -217,7 +217,6 @@ export class ProjectIndexService {
       onNoteUpdated: ({ projectId, path, content }) => {
         const active = this.active;
         if (!active || active.projectId !== projectId) return;
-        active.searchRevision++;
         if (active.search) {
           if (content === null) active.search.removeNote(path);
           else active.search.setNote(noteSearchDocument(path, content));
@@ -979,7 +978,7 @@ export class ProjectIndexService {
     active.pendingNotes = pendingNotes;
     active.pendingPdfHashes = pendingPdfHashes;
     try {
-      let appliedRevision = active.searchRevision;
+      const revision = active.searchRevision;
       const snapshot = await this.projects.getActiveProject();
       if (!snapshot || this.active !== active) return;
       const search = new ProjectSearchIndex();
@@ -1003,19 +1002,12 @@ export class ProjectIndexService {
         })),
       ]);
       if (this.active !== active) return;
-      const loaded = new Map<string, SemanticPdfIndex | null>();
-      for (const [i, source] of sources.entries()) {
-        const sha = pdfAttachment(source)?.sha256;
-        if (sha) loaded.set(sha, indices[i]);
-      }
-      const indexedSources = new Map<string, SourceItem>();
       for (const [i, source] of sources.entries()) {
         const sha = pdfAttachment(source)?.sha256;
         search.setSource(
           source,
           sha ? (active.pdfs.get(sha) ?? indices[i]) : null,
         );
-        indexedSources.set(source.id, source);
         if ((i + 1) % 2 === 0) {
           await new Promise<void>((resolve) => setImmediate(resolve));
           if (this.active !== active) return;
@@ -1028,79 +1020,30 @@ export class ProjectIndexService {
           if (this.active !== active) return;
         }
       }
-      // Reconcile source edits, PDF cache updates/evictions, and note mutations
-      // observed while the asynchronous build (or a reconciliation read) ran.
-      while (
-        this.active === active &&
-        active.searchRevision !== appliedRevision
-      ) {
-        const targetRevision = active.searchRevision;
-        const dirtyHashes = new Set(pendingPdfHashes);
-        pendingPdfHashes.clear();
-        const noteChanges = new Map(pendingNotes);
-        pendingNotes.clear();
-
-        const latest = new Map(
-          [...active.sources.values()]
-            .flatMap(searchDocuments)
-            .map((doc) => [doc.id, doc]),
-        );
-        for (const id of [...indexedSources.keys()]) {
-          if (!latest.has(id)) {
-            search.removeSource(id);
-            indexedSources.delete(id);
-          }
-        }
-        const toUpsert: SourceItem[] = [];
-        for (const [id, current] of latest) {
-          const previous = indexedSources.get(id);
-          const sha = pdfAttachment(current)?.sha256;
-          const pdfDirty = Boolean(sha && dirtyHashes.has(sha));
-          if (!previous || !isDeepStrictEqual(previous, current) || pdfDirty) {
-            toUpsert.push(current);
-          }
-        }
-        if (toUpsert.length) {
-          const missingBySha = new Map<string, SourceItem>();
-          for (const doc of toUpsert) {
-            const sha = pdfAttachment(doc)?.sha256;
-            if (!sha) continue;
-            if (dirtyHashes.has(sha)) loaded.delete(sha);
-            if (
-              !active.pdfs.has(sha) &&
-              !loaded.has(sha) &&
-              !missingBySha.has(sha)
-            ) {
-              missingBySha.set(sha, doc);
-            }
-          }
-          if (missingBySha.size) {
-            const entries = await mapWithConcurrency(
-              [...missingBySha.entries()],
-              8,
-              async ([sha, doc]) =>
-                [sha, await this.sourceIndex(active, doc)] as const,
-            );
-            if (this.active !== active) return;
-            for (const [sha, idx] of entries) loaded.set(sha, idx);
-          }
-          for (const doc of toUpsert) {
-            const sha = pdfAttachment(doc)?.sha256;
-            search.setSource(
-              doc,
-              sha ? (active.pdfs.get(sha) ?? loaded.get(sha) ?? null) : null,
-            );
-            indexedSources.set(doc.id, doc);
-          }
-        }
-        for (const [path, content] of noteChanges) {
-          if (content === null) search.removeNote(path);
-          else search.setNote(noteSearchDocument(path, content));
-        }
-        appliedRevision = targetRevision;
+      for (const [path, content] of pendingNotes) {
+        if (content === null) search.removeNote(path);
+        else search.setNote(noteSearchDocument(path, content));
       }
-      if (this.active !== active) return;
+
+      // Publish before scheduling disk reads so edits during those reads go
+      // through the normal live index. search() waits for active.updating.
       active.search = search;
+      if (revision === active.searchRevision) return;
+      const previous = new Map(sources.map((doc) => [doc.id, doc]));
+      for (const owner of active.sources.values()) {
+        for (const doc of searchDocuments(owner)) {
+          const old = previous.get(doc.id);
+          previous.delete(doc.id);
+          const sha = pdfAttachment(doc)?.sha256;
+          if (
+            (sha && pendingPdfHashes.has(sha)) ||
+            !isDeepStrictEqual(old, doc)
+          ) {
+            this.updateSearchSource(active, doc, owner.id);
+          }
+        }
+      }
+      for (const id of previous.keys()) search.removeSource(id);
     } finally {
       if (active.pendingNotes === pendingNotes) active.pendingNotes = undefined;
       if (active.pendingPdfHashes === pendingPdfHashes)

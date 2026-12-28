@@ -335,208 +335,7 @@ describe('desktop signed-URL 302 blob downloads', () => {
 });
 
 describe('sync progress ring reset on policy switch, reconnect, and upload failure', () => {
-  test('clears pendingDownloads and progress when switching blobPolicy to lazy mid-download', async () => {
-    const root = await makeTempDir('ziegel-policy-switch-');
-    const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'paper');
-    const pdf1 = join(root, 'first.pdf');
-    const pdf2 = join(root, 'second.pdf');
-    const bytes1 = new TextEncoder().encode('%PDF-1.7\n% First PDF\n');
-    const bytes2 = new TextEncoder().encode('%PDF-1.7\n% Second PDF\n');
-    await writeFile(pdf1, bytes1);
-    await writeFile(pdf2, bytes2);
-
-    const blobContents = new Map<string, Uint8Array>();
-    const requestedGets: string[] = [];
-    let firstGetStarted = Promise.withResolvers<void>();
-    let releaseFirstGet = Promise.withResolvers<void>();
-    let holdNextGet = false;
-    const docSeq = new Map<string, number>();
-
-    const sendFrame = (
-      ws: Bun.ServerWebSocket<{ projectId: string }>,
-      frame: Frame,
-    ) => {
-      ws.sendBinary(encodeFrame(frame));
-    };
-
-    const server = Bun.serve<{ projectId: string }>({
-      hostname: '127.0.0.1',
-      port: 0,
-      async fetch(request, srv) {
-        const url = new URL(request.url);
-        if (url.pathname === routes.websocket) {
-          if (srv.upgrade(request, { data: { projectId: 'remote-policy-1' } }))
-            return;
-          return new Response('Upgrade failed', { status: 400 });
-        }
-        if (url.pathname === routes.wsTicket && request.method === 'POST') {
-          return Response.json({
-            ticket: 'policy-ticket',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-          });
-        }
-        const blobMatch = /^\/v1\/projects\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(
-          url.pathname,
-        );
-        if (blobMatch) {
-          const blobId = blobMatch[1];
-          const data = blobContents.get(blobId);
-          if (request.method === 'HEAD') {
-            return data
-              ? new Response(null, {
-                  status: 200,
-                  headers: { 'content-length': String(data.byteLength) },
-                })
-              : new Response(null, { status: 404 });
-          }
-          if (request.method === 'PUT') {
-            const body = new Uint8Array(await request.arrayBuffer());
-            blobContents.set(blobId, body);
-            return Response.json({ blobId, sizeBytes: body.byteLength });
-          }
-          if (request.method === 'GET') {
-            requestedGets.push(blobId);
-            if (holdNextGet) {
-              holdNextGet = false;
-              firstGetStarted.resolve();
-              await releaseFirstGet.promise;
-            }
-            return data
-              ? new Response(data, {
-                  headers: { 'content-type': 'application/octet-stream' },
-                })
-              : new Response(null, { status: 404 });
-          }
-        }
-        return new Response('Not found', { status: 404 });
-      },
-      websocket: {
-        message(ws, message) {
-          const bytes =
-            typeof message === 'string'
-              ? new TextEncoder().encode(message)
-              : new Uint8Array(message);
-          const frame = decodeFrame(bytes);
-          if (frame.type === 'hello') {
-            sendFrame(ws, {
-              type: 'welcome',
-              wireVersion: WIRE_PROTOCOL_VERSION,
-              loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
-              historyGeneration: 'gen-policy',
-              role: 'owner',
-              projectId: ws.data.projectId,
-              serverTime: Date.now(),
-              limits: { maxFrameBytes: 256 * 1024, maxBlobBytes: 1024 * 1024 },
-            });
-          } else if (frame.type === 'subscribe') {
-            sendFrame(ws, {
-              type: 'catchup_done',
-              docId: frame.docId,
-              highWaterSeq: docSeq.get(frame.docId) ?? 0,
-            });
-          } else if (frame.type === 'update') {
-            const seq = (docSeq.get(frame.docId) ?? 0) + 1;
-            docSeq.set(frame.docId, seq);
-            sendFrame(ws, {
-              type: 'update',
-              docId: frame.docId,
-              seq,
-              clientOpId: frame.clientOpId,
-              payload: frame.payload,
-            });
-            sendFrame(ws, {
-              type: 'ack',
-              docId: frame.docId,
-              clientOpId: frame.clientOpId,
-              seq,
-              duplicate: false,
-            });
-          }
-        },
-      },
-    });
-    cleanups.push(() => server.stop(true));
-
-    const endpoint = `http://127.0.0.1:${server.port}`;
-    const statuses: SyncStatus[] = [];
-    const { manager, authStore, sync } = createSyncHarness(
-      registryDir,
-      projectsDir,
-      {
-        endpointOverride: endpoint,
-        onStatus: (status) => statuses.push(status),
-      },
-    );
-    await authStore.save({
-      endpointUrl: endpoint,
-      token: 'policy-token',
-      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-      user: { id: 'u1', email: 'ada@example.com', name: 'Ada' },
-    });
-    cleanups.push(() => sync.dispose());
-
-    await sync.setOnline(false);
-    await manager.createProject(projectDir, 'Policy Switch Project');
-    const source1 = await manager.addSource({
-      title: 'Paper One',
-      localFilePath: pdf1,
-    });
-    const source2 = await manager.addSource({
-      title: 'Paper Two',
-      localFilePath: pdf2,
-    });
-    const sha1 = source1.attachments[0]?.sha256 ?? '';
-    const sha2 = source2.attachments[0]?.sha256 ?? '';
-    blobContents.set(sha1, bytes1);
-    blobContents.set(sha2, bytes2);
-
-    const storage = new DiskSyncStorage(projectDir);
-    await storage.saveConfig({
-      remoteProjectId: 'remote-policy-1',
-      role: 'owner',
-      endpointUrl: endpoint,
-      blobPolicy: 'offline-all',
-    });
-    await manager.closeProject();
-    await manager.openProject(projectDir);
-
-    // Wait for initial outbox sync while blobs are cached locally, then clear
-    // local blob cache and reopen so offline-all triggers HTTP downloads.
-    await sync.setOnline(true);
-    await until(
-      () => sync.getStatus().state === 'ready' && !sync.getStatus().progress,
-    );
-    await sync.setOnline(false);
-    await rm(await storage.blobPath(sha1), { force: true });
-    await rm(await storage.blobPath(sha2), { force: true });
-    requestedGets.length = 0;
-    firstGetStarted = Promise.withResolvers<void>();
-    releaseFirstGet = Promise.withResolvers<void>();
-    holdNextGet = true;
-
-    await sync.setOnline(true);
-    await firstGetStarted.promise;
-    await until(() => (sync.getStatus().progress?.total ?? 0) >= 2);
-
-    // Switch to lazy mid-download and release the in-flight first download.
-    await sync.setBlobPolicy('lazy');
-    releaseFirstGet.resolve();
-
-    // Only the in-flight download should have been requested, and progress must clear.
-    await until(() => sync.getStatus().progress === undefined);
-    await until(() => statuses.at(-1)?.progress === undefined);
-    expect(requestedGets).toHaveLength(1);
-    expect(sync.getStatus()).toMatchObject({
-      state: 'ready',
-      blobPolicy: 'lazy',
-      progress: undefined,
-    });
-    await storage.close();
-  });
-
-  test('resets pendingDownloads on connecting transition and pendingUploads when blobs.upload throws', async () => {
+  async function beginDownload(failUploadOnce = false) {
     const root = await makeTempDir('ziegel-progress-reset-');
     const registryDir = join(root, 'registry');
     const projectsDir = join(root, 'projects');
@@ -549,11 +348,11 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     await writeFile(pdf2, bytes2);
 
     const blobContents = new Map<string, Uint8Array>();
-    let failUploadOnce = true;
+    const requestedGets: string[] = [];
     const uploadErrorSeen = Promise.withResolvers<void>();
     let holdFirstGet = false;
-    let firstGetStarted = Promise.withResolvers<void>();
-    let releaseFirstGet = Promise.withResolvers<void>();
+    const firstGetStarted = Promise.withResolvers<void>();
+    const releaseFirstGet = Promise.withResolvers<void>();
     const activeSockets = new Set<Bun.ServerWebSocket<{ projectId: string }>>();
     let helloCount = 0;
     const docSeq = new Map<string, number>();
@@ -609,6 +408,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
             return Response.json({ blobId, sizeBytes: body.byteLength });
           }
           if (request.method === 'GET') {
+            requestedGets.push(blobId);
             if (holdFirstGet) {
               holdFirstGet = false;
               firstGetStarted.resolve();
@@ -678,13 +478,13 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     cleanups.push(() => server.stop(true));
 
     const endpoint = `http://127.0.0.1:${server.port}`;
-    const observedStates: SyncStatus['state'][] = [];
+    const statuses: SyncStatus[] = [];
     const { manager, authStore, sync } = createSyncHarness(
       registryDir,
       projectsDir,
       {
         endpointOverride: endpoint,
-        onStatus: (status) => observedStates.push(status.state),
+        onStatus: (status) => statuses.push(status),
       },
     );
     await authStore.save({
@@ -709,6 +509,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     const sha2 = source2.attachments[0]?.sha256 ?? '';
 
     const storage = new DiskSyncStorage(projectDir);
+    cleanups.push(() => storage.close());
     await storage.saveConfig({
       remoteProjectId: 'remote-reset-1',
       role: 'owner',
@@ -720,44 +521,78 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
 
     // 1. First upload throws HTTP 500 inside prepareSend -> pendingUploads must reset
     // and never stay stuck after retry succeeds.
+    const expectUploadFailure = failUploadOnce;
     await sync.setOnline(true);
-    await uploadErrorSeen.promise;
-    const activeTransport = (
-      sync as unknown as {
-        active?: {
-          transport?: { pendingUploads: number; pendingDownloads: number };
-        };
-      }
-    ).active?.transport;
-    await until(() => activeTransport?.pendingUploads === 0);
+    if (expectUploadFailure) await uploadErrorSeen.promise;
+    const transport = () =>
+      (
+        sync as unknown as {
+          active?: {
+            transport?: { pendingUploads: number; pendingDownloads: number };
+          };
+        }
+      ).active?.transport;
+    await until(() => transport()?.pendingUploads === 0);
     await until(
       () => sync.getStatus().state === 'ready' && !sync.getStatus().progress,
     );
 
-    // 2. Force a reconnect ('connecting') mid-download -> pendingDownloads resets on
-    // 'connecting' and does not go negative or stay stuck when the download finishes.
     await sync.setOnline(false);
     await rm(await storage.blobPath(sha1), { force: true });
     await rm(await storage.blobPath(sha2), { force: true });
     holdFirstGet = true;
-    firstGetStarted = Promise.withResolvers<void>();
-    releaseFirstGet = Promise.withResolvers<void>();
+    requestedGets.length = 0;
     const hellosBefore = helloCount;
 
     await sync.setOnline(true);
     await firstGetStarted.promise;
-    const transportBeforeDrop = (
-      sync as unknown as {
-        active?: {
-          transport?: { pendingUploads: number; pendingDownloads: number };
-        };
-      }
-    ).active?.transport;
-    expect(transportBeforeDrop?.pendingDownloads).toBeGreaterThanOrEqual(2);
+    await until(() => (sync.getStatus().progress?.total ?? 0) >= 2);
+    return {
+      sync,
+      statuses,
+      requestedGets,
+      releaseFirstGet,
+      activeSockets,
+      transport,
+      hellosBefore,
+      helloCount: () => helloCount,
+    };
+  }
 
+  test('clears pendingDownloads and progress when switching blobPolicy to lazy mid-download', async () => {
+    const { sync, statuses, requestedGets, releaseFirstGet } =
+      await beginDownload();
+    // Switch to lazy mid-download and release the in-flight first download.
+    await sync.setBlobPolicy('lazy');
+    releaseFirstGet.resolve();
+
+    // Only the in-flight download should have been requested, and progress must clear.
+    await until(() => sync.getStatus().progress === undefined);
+    await until(() => statuses.at(-1)?.progress === undefined);
+    expect(requestedGets).toHaveLength(1);
+    expect(sync.getStatus()).toMatchObject({
+      state: 'ready',
+      blobPolicy: 'lazy',
+      progress: undefined,
+    });
+  });
+
+  test('resets pendingDownloads on connecting transition and pendingUploads when blobs.upload throws', async () => {
+    const {
+      sync,
+      statuses,
+      releaseFirstGet,
+      activeSockets,
+      transport,
+      hellosBefore,
+      helloCount,
+    } = await beginDownload(true);
+    const transportBeforeDrop = transport();
+    expect(transportBeforeDrop?.pendingDownloads).toBeGreaterThanOrEqual(2);
+    statuses.length = 0;
     // Drop the server websocket to force backoff -> connecting -> ready on the same transport.
     for (const ws of activeSockets) ws.close(1011, 'simulated drop');
-    await until(() => observedStates.includes('connecting'));
+    await until(() => statuses.some((s) => s.state === 'connecting'));
     await until(() => transportBeforeDrop?.pendingDownloads === 0);
 
     // Release the in-flight download and switch policy to lazy; progress must clear cleanly.
@@ -765,11 +600,10 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     releaseFirstGet.resolve();
     await until(
       () =>
-        helloCount > hellosBefore + 1 &&
+        helloCount() > hellosBefore + 1 &&
         sync.getStatus().state === 'ready' &&
         sync.getStatus().progress === undefined,
     );
     expect(transportBeforeDrop?.pendingDownloads).toBe(0);
-    await storage.close();
   });
 });
