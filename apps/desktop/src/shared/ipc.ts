@@ -344,6 +344,7 @@ export interface ProofreadDiagnostic {
 export interface ProofreadResult {
   language?: string;
   diagnostics: ProofreadDiagnostic[];
+  cancelled?: boolean;
 }
 
 export interface ProofreadRequest {

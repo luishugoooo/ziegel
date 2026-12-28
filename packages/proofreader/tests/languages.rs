@@ -1091,3 +1091,147 @@ fn english_ally_adverbs() {
         );
     }
 }
+
+#[test]
+fn alphanumeric_prose_tokens_preserve_sentence_context_without_spelling_noise() {
+    let en = load("en-US");
+    let options = Options::default();
+
+    // Valid academic sentences with alphanumeric tokens must remain quiet.
+    for clean in [
+        "The H2O molecule is polar.",
+        "Elevated CO2 levels warm the atmosphere.",
+        "This 3D model predicts the 20th percentile accurately.",
+        "Our classifier achieved an F1 score of 0.92 with 50ms latency.",
+    ] {
+        let issues = en.check(clean, &options);
+        assert!(
+            issues.is_empty(),
+            "expected no alerts for {clean:?}, got {issues:?}"
+        );
+    }
+
+    // Grammar checks must still see across alphanumeric tokens instead of slicing the sentence.
+    let grammar_cases = [
+        ("The CO2 levels is rising.", "is"),
+        ("The 3D models is accurate.", "is"),
+        ("In the 20th century, she go to Paris.", "go"),
+        ("The F1 scores is high.", "is"),
+    ];
+    for (sentence, bad_word) in grammar_cases {
+        let issues = en.check(sentence, &options);
+        assert!(
+            issues
+                .iter()
+                .any(|d| d.kind == Kind::Grammar && d.original == bad_word),
+            "expected grammar alert on {bad_word:?} in {sentence:?}, got {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn hyphenated_dictionary_and_vocabulary_entries_suppress_subpart_alerts() {
+    let en = load("en-US");
+    let fr = load("fr-FR");
+
+    // Without vocabulary, a hyphenated coined compound flags its unknown sub-parts.
+    let baseline = en.check(
+        "The florb-xyzzy module and florb-xyzzy's API work.",
+        &Options::default(),
+    );
+    assert!(
+        baseline
+            .iter()
+            .any(|d| d.kind == Kind::Spelling && d.original == "florb")
+            && baseline
+                .iter()
+                .any(|d| d.kind == Kind::Spelling && d.original == "xyzzy"),
+        "expected sub-part spelling alerts before adding hyphenated term: {baseline:?}"
+    );
+
+    // Adding the whole hyphenated word to vocabulary suppresses sub-part alerts (including English 's).
+    let mut en_opts = Options::default();
+    en_opts.vocabulary.insert("florb-xyzzy");
+    let after = en.check(
+        "The florb-xyzzy module and florb-xyzzy's API work.",
+        &en_opts,
+    );
+    assert!(
+        after.is_empty(),
+        "expected whole hyphenated vocabulary entry to suppress sub-parts, got {after:?}"
+    );
+
+    // French elision + hyphenated vocabulary entry suppresses sub-parts.
+    let mut fr_opts = Options::default();
+    fr_opts.vocabulary.insert("auto-xyzzy");
+    let fr_after = fr.check("Nous utilisons l'auto-xyzzy aujourd'hui.", &fr_opts);
+    assert!(
+        fr_after.is_empty(),
+        "expected French elided hyphenated vocabulary entry to suppress sub-parts, got {fr_after:?}"
+    );
+
+    // Dictionary-attested hyphenated words (including title-cased at sentence start and 's) remain quiet.
+    for clean in [
+        "Co-op members met yesterday.",
+        "The co-op's budget was approved.",
+    ] {
+        let issues = en.check(clean, &Options::default());
+        assert!(
+            issues.is_empty(),
+            "expected no alerts for hyphenated dictionary word in {clean:?}, got {issues:?}"
+        );
+    }
+
+    for clean in [
+        "Vis-à-vis de cette analyse, le résultat reste solide.",
+        "Nous travaillons à Aix-en-Provence.",
+    ] {
+        let issues = fr.check(clean, &Options::default());
+        assert!(
+            issues.is_empty(),
+            "expected no alerts for French hyphenated dictionary word in {clean:?}, got {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn psychology_affect_noun_is_not_flagged_as_effect() {
+    let en = load("en-US");
+    let options = Options::default();
+
+    for clean in [
+        "Participants reported higher positive affect and lower negative affect.",
+        "Positive affect increased after the intervention.",
+        "Patients exhibited flat affect and blunted affect during the interview.",
+        "Depressed affect and low affect predicted withdrawal.",
+        "High affect was recorded throughout the session.",
+        "The affect heuristic shapes risk perception.",
+        "The affect regulation strategy reduced stress.",
+        "In affect theory, bodily states precede narration.",
+        "The affect was flat during the clinical assessment.",
+    ] {
+        let issues = en.check(clean, &options);
+        assert!(
+            issues.iter().all(|d| d.rule != "en.affect-effect"),
+            "did not expect en.affect-effect in {clean:?}, got {issues:?}"
+        );
+    }
+
+    corrections(
+        &en,
+        &[
+            (
+                "A new policy came into affect in April.",
+                "affect",
+                "effect",
+            ),
+            (
+                "This treatment had a strong affect on recovery time.",
+                "affect",
+                "effect",
+            ),
+            ("It had no affect on the outcome.", "affect", "effect"),
+            ("There is a clear side affect here.", "affect", "effect"),
+        ],
+    );
+}

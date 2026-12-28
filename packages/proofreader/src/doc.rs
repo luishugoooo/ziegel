@@ -237,10 +237,12 @@ fn tokenize(text: &str, mode: TokenizerMode) -> Vec<Token> {
             prev_end = end;
         } else if ch.is_ascii_digit() {
             let mut end = start + ch.len_utf8();
+            let mut has_alpha = false;
             iter.next();
             while let Some(&(idx, next_ch)) = iter.peek() {
                 if next_ch.is_ascii_digit()
-                    || (matches!(next_ch, '.' | ',')
+                    || (!has_alpha
+                        && matches!(next_ch, '.' | ',')
                         && text[idx + 1..]
                             .chars()
                             .next()
@@ -248,24 +250,45 @@ fn tokenize(text: &str, mode: TokenizerMode) -> Vec<Token> {
                 {
                     end = idx + next_ch.len_utf8();
                     iter.next();
+                } else if next_ch.is_alphabetic() {
+                    has_alpha = true;
+                    end = idx + next_ch.len_utf8();
+                    iter.next();
                 } else {
                     break;
                 }
             }
             let raw = &text[start..end];
-            tokens.push(Token {
-                range: start..end,
-                kind: TokenKind::Number,
-                text: raw.to_owned(),
-                lower: raw.to_owned(),
-                is_capitalized: false,
-                is_all_caps: false,
-                is_elision: false,
-                attached_left,
-                analyses: Vec::new(),
-                morph: MorphTag::NUM,
-                raw_morph: MorphTag::NUM,
-            });
+            if has_alpha {
+                let lower = raw.to_lowercase();
+                tokens.push(Token {
+                    range: start..end,
+                    kind: TokenKind::Word,
+                    text: raw.to_owned(),
+                    lower,
+                    is_capitalized: false,
+                    is_all_caps: false,
+                    is_elision: false,
+                    attached_left,
+                    analyses: Vec::new(),
+                    morph: MorphTag::EMPTY,
+                    raw_morph: MorphTag::EMPTY,
+                });
+            } else {
+                tokens.push(Token {
+                    range: start..end,
+                    kind: TokenKind::Number,
+                    text: raw.to_owned(),
+                    lower: raw.to_owned(),
+                    is_capitalized: false,
+                    is_all_caps: false,
+                    is_elision: false,
+                    attached_left,
+                    analyses: Vec::new(),
+                    morph: MorphTag::NUM,
+                    raw_morph: MorphTag::NUM,
+                });
+            }
             prev_end = end;
         } else {
             let end = start + ch.len_utf8();

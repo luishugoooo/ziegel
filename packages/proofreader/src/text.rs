@@ -18,7 +18,7 @@ pub(crate) static WORD: LazyLock<Regex> =
 static BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix) \r?\n[\t\ ]*\r?\n | (?:https?://|www\.|doi:|10\.\d{4,9}/)\S+ |
-        [\w.+-]+\\@[\w-]+(?:\.[\w-]+)+ | [\w.+-]*@[\w.:-]+ | \b\w*(?:_|\p{L}\d|\d\p{L})\w*\b | [^\s]{128,}",
+        [\w.+-]+\\@[\w-]+(?:\.[\w-]+)+ | [\w.+-]*@[\w.:-]+ | \b\w*_\w*\b | [^\s]{128,}",
     )
     .unwrap()
 });
@@ -40,16 +40,27 @@ pub(crate) fn segments(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
+pub(crate) fn is_alphanumeric_fragment(text: &str, start: usize, end: usize) -> bool {
+    let char_before = text[..start].chars().next_back();
+    let char_after = text[end..].chars().next();
+    char_before.is_some_and(|c| c.is_numeric() || c == '_')
+        || char_after.is_some_and(|c| c.is_numeric() || c == '_')
+}
+
 pub(crate) fn shared_rules(text: &str, pack: &dyn LanguagePack, out: &mut Vec<Finding>) {
     let mut words = WORD.find_iter(text).peekable();
     while let Some(first) = words.next() {
+        if is_alphanumeric_fragment(text, first.start(), first.end()) {
+            continue;
+        }
         let lower = lookup(first.as_str());
         if lower.chars().count() < 2 || pack.allows_repetition(&lower) {
             continue;
         }
         let mut end = first.end();
         while let Some(next) = words.peek() {
-            if !text[end..next.start()].chars().all(char::is_whitespace)
+            if is_alphanumeric_fragment(text, next.start(), next.end())
+                || !text[end..next.start()].chars().all(char::is_whitespace)
                 || lookup(next.as_str()) != lower
             {
                 break;

@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { ProofreadDiagnostic, ProofreadResult } from '../shared/ipc';
 import {
   type ProofreaderBundle,
@@ -15,6 +16,7 @@ export interface ProofreaderCheckInput {
   language?: string | null;
   style: boolean;
   vocabulary: string[];
+  globalVocabulary?: string[];
 }
 
 export interface ProofreaderRunner {
@@ -39,6 +41,19 @@ interface WireResponse {
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_STDERR_CHARS = 4096;
+const MAX_CACHED_DOC_VOCABS = 16;
+
+function vocabularyFingerprint(words: readonly string[]): string {
+  if (!words.length) return '';
+  const hash = createHash('sha256');
+  hash.update(String(words.length));
+  hash.update('\0');
+  for (const word of words) {
+    hash.update(word);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
 
 export interface ProofreaderClientOptions extends ProofreaderBundleOptions {
   resolveBundle?: () => Promise<ProofreaderBundle>;
@@ -61,11 +76,28 @@ export class ProofreaderClient implements ProofreaderRunner {
       reject: (error: Error) => void;
     }
   >();
+  private sentGlobalVocabKey: string | null = null;
+  private readonly sentDocVocabKeys = new Map<string, string>();
   private disposed = false;
 
   constructor(options: ProofreaderClientOptions = {}) {
     this.resolveBundle =
       options.resolveBundle ?? (() => resolveProofreaderBundle(options));
+  }
+
+  private resetVocabularyCache() {
+    this.sentGlobalVocabKey = null;
+    this.sentDocVocabKeys.clear();
+  }
+
+  private rememberDocVocabKey(docId: string, key: string) {
+    this.sentDocVocabKeys.delete(docId);
+    this.sentDocVocabKeys.set(docId, key);
+    while (this.sentDocVocabKeys.size > MAX_CACHED_DOC_VOCABS) {
+      const oldest = this.sentDocVocabKeys.keys().next();
+      if (oldest.done) break;
+      this.sentDocVocabKeys.delete(oldest.value);
+    }
   }
 
   private async ensureProcess(): Promise<ChildProcessWithoutNullStreams> {
@@ -89,12 +121,14 @@ export class ProofreaderClient implements ProofreaderRunner {
       });
       this.child = proc;
       this.buffer = '';
+      this.resetVocabularyCache();
       let stderrTail = '';
 
       const handleTermination = (reason: string) => {
         if (this.child !== proc) return;
         this.child = null;
         this.buffer = '';
+        this.resetVocabularyCache();
         const detail = stderrTail.trim();
         const message = detail ? `${reason}: ${detail}` : reason;
         this.rejectAll(new Error(message));
@@ -233,7 +267,42 @@ export class ProofreaderClient implements ProofreaderRunner {
   private async runCheck(
     input: ProofreaderCheckInput,
   ): Promise<ProofreadResult> {
-    const response = await this.send({
+    const proc = await this.ensureProcess();
+
+    if (input.globalVocabulary !== undefined) {
+      const globalKey = vocabularyFingerprint(input.globalVocabulary);
+      if (globalKey !== this.sentGlobalVocabKey) {
+        await this.send({
+          op: 'setVocabulary',
+          words: input.globalVocabulary,
+        });
+        if (this.child === proc) {
+          this.sentGlobalVocabKey = globalKey;
+        }
+      }
+    }
+
+    let inlineVocabulary: string[] | undefined;
+    if (input.docId) {
+      const docKey = vocabularyFingerprint(input.vocabulary);
+      const cachedKey = this.sentDocVocabKeys.get(input.docId);
+      if (cachedKey === undefined ? docKey !== '' : cachedKey !== docKey) {
+        await this.send({
+          op: 'setVocabulary',
+          docId: input.docId,
+          words: input.vocabulary,
+        });
+        if (this.child === proc) {
+          this.rememberDocVocabKey(input.docId, docKey);
+        }
+      } else if (cachedKey !== undefined && this.child === proc) {
+        this.rememberDocVocabKey(input.docId, cachedKey);
+      }
+    } else if (input.vocabulary.length) {
+      inlineVocabulary = input.vocabulary;
+    }
+
+    const payload: Record<string, unknown> = {
       op: 'check',
       docId: input.docId,
       text: input.text,
@@ -242,8 +311,12 @@ export class ProofreaderClient implements ProofreaderRunner {
       language: input.language ?? null,
       languages: input.languages,
       style: input.style,
-      vocabulary: input.vocabulary,
-    });
+    };
+    if (inlineVocabulary !== undefined) {
+      payload.vocabulary = inlineVocabulary;
+    }
+
+    const response = await this.send(payload);
     return {
       language: response.language,
       diagnostics: Array.isArray(response.diagnostics)
@@ -269,7 +342,7 @@ export class ProofreaderClient implements ProofreaderRunner {
     if (!input.docId) return this.runCheck(input);
     if (this.inFlightDocs.has(input.docId)) {
       const previous = this.queuedDocs.get(input.docId);
-      if (previous) previous.resolve({ diagnostics: [] });
+      if (previous) previous.resolve({ diagnostics: [], cancelled: true });
       return new Promise<ProofreadResult>((resolve, reject) => {
         this.queuedDocs.set(input.docId, { input, resolve, reject });
       });
@@ -284,10 +357,11 @@ export class ProofreaderClient implements ProofreaderRunner {
 
   async closeDocument(docId: string): Promise<void> {
     if (!docId) return;
+    this.sentDocVocabKeys.delete(docId);
     const queued = this.queuedDocs.get(docId);
     if (queued) {
       this.queuedDocs.delete(docId);
-      queued.resolve({ diagnostics: [] });
+      queued.resolve({ diagnostics: [], cancelled: true });
     }
     if (!this.child || this.disposed) return;
     try {
@@ -302,6 +376,7 @@ export class ProofreaderClient implements ProofreaderRunner {
     const proc = this.child;
     this.child = null;
     this.buffer = '';
+    this.resetVocabularyCache();
     this.rejectAll(new Error('Proofreader stopped.'));
     if (!proc) return;
     try {

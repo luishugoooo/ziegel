@@ -53,7 +53,7 @@ export function declaredLanguage(
   english: English,
 ): Language | undefined {
   const [base, region] =
-    tag?.trim().toLowerCase().replace('_', '-').split('-') ?? [];
+    tag?.trim().toLowerCase().replace(/_/g, '-').split('-') ?? [];
   if (base === 'de') return 'de-DE';
   if (base === 'fr') return 'fr-FR';
   if (base === 'en')
@@ -71,14 +71,25 @@ export function documentProofreading(
   const project = state.projects[scope.projectId];
   const document = project?.documents?.[scope.path];
   const selection = document?.language ?? 'auto';
-  const declared = declaredLanguage(declaration, state.english);
-  const automatic =
-    declared ??
-    (state.activeLanguages.length === 1 ? state.activeLanguages[0] : undefined);
+  const normalizedDeclaration = declaration?.trim() || undefined;
+  const declared = declaredLanguage(normalizedDeclaration, state.english);
+  const unsupportedDeclaration =
+    normalizedDeclaration && !declared ? normalizedDeclaration : undefined;
+  const automatic = unsupportedDeclaration
+    ? undefined
+    : (declared ??
+      (state.activeLanguages.length === 1
+        ? state.activeLanguages[0]
+        : undefined));
+  const disabled =
+    selection === 'off' ||
+    (selection === 'auto' && Boolean(unsupportedDeclaration));
   return {
     selection,
     declared,
+    unsupportedDeclaration,
     automatic,
+    disabled,
     language:
       selection === 'auto'
         ? automatic

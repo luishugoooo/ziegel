@@ -150,6 +150,7 @@ export interface ProjectMutationObserver {
     event: ProjectMutationEvent,
     data: ProjectData,
   ) => void | Promise<void>;
+  onProjectDeleted?: (projectId: string) => void | Promise<void>;
 }
 
 export interface SyncProjectionUpdate {

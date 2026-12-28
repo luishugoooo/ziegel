@@ -1392,6 +1392,13 @@ export class ProjectManager {
         this.publishClosed(activeBeforeDelete);
       }
       await atomicWrite(this.store.registryPath, json(entries));
+      for (const observer of this.mutationObservers) {
+        try {
+          await observer.onProjectDeleted?.(projectId);
+        } catch (error) {
+          console.warn('Project deletion observer failed:', error);
+        }
+      }
     });
   }
 

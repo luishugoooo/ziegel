@@ -114,11 +114,23 @@ impl LanguagePack for BuiltInPack {
     }
 
     fn in_vocabulary(&self, word: &str, vocabulary: &crate::Vocabulary) -> bool {
-        vocabulary.contains(word)
-            || (self.tok_mode == TokenizerMode::English
-                && crate::text::lookup(word)
-                    .strip_suffix("'s")
-                    .is_some_and(|stem| vocabulary.contains(stem)))
+        if vocabulary.contains(word) {
+            return true;
+        }
+        if self.tok_mode == TokenizerMode::English
+            && crate::text::lookup(word)
+                .strip_suffix("'s")
+                .is_some_and(|stem| vocabulary.contains(stem))
+        {
+            return true;
+        }
+        if self.tok_mode == TokenizerMode::French
+            && let Some(stem) = spelling::strip_french_elision_stem(word)
+            && vocabulary.contains(stem)
+        {
+            return true;
+        }
+        false
     }
 
     fn allows_repetition(&self, word: &str) -> bool {

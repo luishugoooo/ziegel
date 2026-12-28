@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EditorState } from '@codemirror/state';
+import { ViewPlugin } from '@codemirror/view';
 import {
   analyzeTypstFile,
   buildAcademicAllowlist,
   checkProse,
+  checkProseWithStatus,
   computeTypstWordStats,
   countTypstSelectedWords,
   countTypstSelectionWords,
@@ -21,14 +23,22 @@ import {
   summarizeTypstFileWords,
   writingExtensions,
 } from '@ziegel/editor/writing';
-import type { ProofreaderRunner } from '../src/main/proofreader-client';
+import { ProjectManager } from '../src/main/project-manager';
+import {
+  ProofreaderClient,
+  type ProofreaderRunner,
+} from '../src/main/proofreader-client';
 import { SettingsStore } from '../src/main/settings-store';
 import {
   PROOFREADER_LANGUAGES,
   resolveSpellcheckLanguage,
   SpellcheckService,
 } from '../src/main/spellcheck-service';
-import { documentProofreading } from '../src/shared/proofreading';
+import { SpellcheckDocumentPool } from '../src/renderer/src/lib/stores/spellcheck-lifecycle';
+import {
+  declaredLanguage,
+  documentProofreading,
+} from '../src/shared/proofreading';
 import { makeSource } from './helpers/fixtures';
 
 const tempDirs: string[] = [];
@@ -762,6 +772,7 @@ describe('SpellcheckService', () => {
       languages: string[];
       style: boolean;
       vocabulary: string[];
+      globalVocabulary?: string[];
     }> = [];
     const closedDocs: string[] = [];
     const mockRunner: ProofreaderRunner = {
@@ -771,6 +782,7 @@ describe('SpellcheckService', () => {
           languages: input.languages,
           style: input.style,
           vocabulary: input.vocabulary,
+          globalVocabulary: input.globalVocabulary,
         });
         return { diagnostics: [], language: input.languages[0] };
       },
@@ -842,7 +854,8 @@ describe('SpellcheckService', () => {
       docId: 'note:1',
       languages: ['en-GB', 'fr-FR'],
       style: false,
-      vocabulary: ['Ziegel', 'Habermas'],
+      vocabulary: ['Habermas'],
+      globalVocabulary: ['Ziegel'],
     });
 
     await service.setStyleEnabled(true);
@@ -889,5 +902,523 @@ describe('SpellcheckService', () => {
     expect(emitted.length).toBeGreaterThan(0);
 
     service.dispose();
+  });
+
+  test('keeps project/document/academic allowlists when personal dictionary is at the 20k cap', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-vocab-cap-'));
+    tempDirs.push(dir);
+    const settings = new SettingsStore(dir);
+    const personalWords = Array.from(
+      { length: 20_000 },
+      (_, idx) => `personalword${idx}`,
+    );
+    await settings.update({ spellcheckWords: personalWords });
+
+    let captured:
+      | { vocabulary: string[]; globalVocabulary?: string[] }
+      | undefined;
+    const mockRunner: ProofreaderRunner = {
+      check: async (input) => {
+        captured = {
+          vocabulary: input.vocabulary,
+          globalVocabulary: input.globalVocabulary,
+        };
+        return { diagnostics: [], language: 'en-US' };
+      },
+      closeDocument: async () => {},
+      dispose() {},
+    };
+
+    const service = new SpellcheckService({ runner: mockRunner, settings });
+    try {
+      await service.check({
+        docId: 'proj\0notes/a.md',
+        text: 'Hello world.',
+        spans: [[0, 12]],
+        vocabulary: ['docignoredterm', 'projectterm', 'habermas'],
+      });
+      expect(captured?.vocabulary).toEqual([
+        'docignoredterm',
+        'projectterm',
+        'habermas',
+      ]);
+      expect(captured?.globalVocabulary).toHaveLength(20_000);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  test('prunes project dictionary entries from settings.json when a project is deleted', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-prune-delete-'));
+    tempDirs.push(dir);
+    const projectsDir = join(dir, 'projects');
+    const settings = new SettingsStore(dir);
+    const manager = new ProjectManager({ registryDir: join(dir, 'registry') });
+    const service = new SpellcheckService({ settings });
+    manager.addMutationObserver(service);
+
+    try {
+      const alpha = await manager.createProject(
+        join(projectsDir, 'alpha'),
+        'Alpha',
+      );
+      const beta = await manager.createProject(
+        join(projectsDir, 'beta'),
+        'Beta',
+      );
+      const alphaId = alpha.project.meta.id;
+      const betaId = beta.project.meta.id;
+
+      await service.update({
+        kind: 'words',
+        scope: { projectId: alphaId },
+        add: ['AlphaTerm'],
+      });
+      await service.update({
+        kind: 'language',
+        document: { projectId: alphaId, path: 'notes/a.md' },
+        value: 'de-DE',
+      });
+      await service.update({
+        kind: 'words',
+        scope: { projectId: betaId },
+        add: ['BetaTerm'],
+      });
+
+      await manager.deleteProject(alphaId, async (projectPath) => {
+        await rm(projectPath, { recursive: true, force: true });
+        return true;
+      });
+
+      const after = await service.getState();
+      expect(after.projects[alphaId]).toBeUndefined();
+      expect(after.projects[betaId]?.words).toEqual(['BetaTerm']);
+
+      const persisted = await new SettingsStore(dir).get();
+      expect(persisted.spellcheckProjects?.[alphaId]).toBeUndefined();
+      expect(persisted.spellcheckProjects?.[betaId]?.words).toEqual([
+        'BetaTerm',
+      ]);
+    } finally {
+      service.dispose();
+    }
+  });
+});
+
+describe('unsupported explicit Typst language suppression', () => {
+  const baseState = {
+    english: 'en-US' as const,
+    activeLanguages: ['en-US', 'de-DE', 'fr-FR'],
+    projects: {},
+  };
+  const scope = { projectId: 'p1', path: 'typst/main.typ' };
+
+  test('resolves supported explicit language tags and respects English preference', () => {
+    expect(declaredLanguage('en', 'en-US')).toBe('en-US');
+    expect(declaredLanguage('en', 'en-GB')).toBe('en-GB');
+    expect(declaredLanguage('en-GB', 'en-US')).toBe('en-GB');
+    expect(declaredLanguage('en_US', 'en-GB')).toBe('en-US');
+    expect(declaredLanguage('de', 'en-US')).toBe('de-DE');
+    expect(declaredLanguage('de-CH', 'en-US')).toBe('de-DE');
+    expect(declaredLanguage('fr', 'en-US')).toBe('fr-FR');
+    expect(declaredLanguage('fr-CA', 'en-US')).toBe('fr-FR');
+
+    for (const [tag, expected] of [
+      ['en', 'en-US'],
+      ['en-GB', 'en-GB'],
+      ['de', 'de-DE'],
+      ['de-CH', 'de-DE'],
+      ['fr', 'fr-FR'],
+    ] as const) {
+      const prefs = documentProofreading(baseState, scope, tag);
+      expect(prefs.disabled).toBe(false);
+      expect(prefs.unsupportedDeclaration).toBeUndefined();
+      expect(prefs.language).toBe(expected);
+    }
+  });
+
+  test('disables proofreading for unsupported explicit Typst tags unless manually overridden', () => {
+    for (const tag of ['es', 'es-MX', 'it', 'pt', 'nl', 'ja']) {
+      expect(declaredLanguage(tag, 'en-US')).toBeUndefined();
+      const autoMulti = documentProofreading(baseState, scope, tag);
+      expect(autoMulti.disabled).toBe(true);
+      expect(autoMulti.unsupportedDeclaration).toBe(tag);
+      expect(autoMulti.automatic).toBeUndefined();
+      expect(autoMulti.language).toBeUndefined();
+
+      // Even with a single configured activeLanguage, do not fall back to EN/DE/FR.
+      const autoSingle = documentProofreading(
+        { ...baseState, activeLanguages: ['en-US'] },
+        scope,
+        tag,
+      );
+      expect(autoSingle.disabled).toBe(true);
+      expect(autoSingle.language).toBeUndefined();
+
+      // Manual per-document override re-enables proofreading with the chosen language.
+      const overridden = documentProofreading(
+        {
+          ...baseState,
+          projects: {
+            p1: {
+              documents: {
+                'typst/main.typ': { language: 'de-DE' },
+              },
+            },
+          },
+        },
+        scope,
+        tag,
+      );
+      expect(overridden.disabled).toBe(false);
+      expect(overridden.language).toBe('de-DE');
+    }
+
+    // Blank or missing declarations remain in normal automatic mode.
+    for (const empty of [undefined, null, '', '   ']) {
+      const prefs = documentProofreading(baseState, scope, empty);
+      expect(prefs.disabled).toBe(false);
+      expect(prefs.unsupportedDeclaration).toBeUndefined();
+    }
+  });
+});
+
+describe('split-pane proofreader lifecycle and sidecar cancellation/caching', () => {
+  test('isolates per-pane lifecycle so closing one split pane preserves surviving pane and language badge', async () => {
+    const pool = new SpellcheckDocumentPool();
+    const docId = 'proj\0notes/shared.md';
+    const detected = new Map<string, string>();
+    const closedOnBackend: string[] = [];
+    let version = 1;
+    let nextLanguage = 'de-DE';
+    let releaseStaleCheck: (() => void) | undefined;
+
+    const api = {
+      check: async (req: { text: string }) => {
+        if (req.text === 'stale') {
+          await new Promise<void>((resolve) => {
+            releaseStaleCheck = resolve;
+          });
+          return { language: 'en-US', diagnostics: [] };
+        }
+        if (req.text === 'cancelled') {
+          return { diagnostics: [], cancelled: true };
+        }
+        return { language: nextLanguage, diagnostics: [] };
+      },
+      closeDocument: async (id: string) => {
+        closedOnBackend.push(id);
+      },
+    };
+
+    const makeHandle = () =>
+      pool.createBackend({
+        docId,
+        revision: version,
+        api,
+        getVersion: () => version,
+        onDetected: (id, lang) => detected.set(id, lang),
+        onAllClosed: (id) => detected.delete(id),
+      });
+
+    const paneA = makeHandle();
+    const paneB = makeHandle();
+    paneA.openDocument?.(docId);
+    paneB.openDocument?.(docId);
+    expect(pool.activeCount(docId)).toBe(2);
+
+    await paneA.check({ docId, text: 'hello', spans: [[0, 5]] });
+    expect(detected.get(docId)).toBe('de-DE');
+
+    // Start a check in paneA, then close paneA while paneB survives.
+    const stalePromise = paneA.check({ docId, text: 'stale', spans: [[0, 5]] });
+    paneA.closeDocument?.(docId);
+    expect(pool.activeCount(docId)).toBe(1);
+    expect(detected.get(docId)).toBe('de-DE');
+    expect(closedOnBackend).toEqual([]);
+
+    // Stale in-flight check from closed paneA must not clobber detected language.
+    releaseStaleCheck?.();
+    await stalePromise;
+    expect(detected.get(docId)).toBe('de-DE');
+
+    // Surviving paneB stays open and can still update detected language.
+    nextLanguage = 'fr-FR';
+    await paneB.check({ docId, text: 'bonjour', spans: [[0, 7]] });
+    expect(detected.get(docId)).toBe('fr-FR');
+
+    // Cancelled check returns sentinel and does not wipe detected language.
+    const cancelled = await checkProseWithStatus('cancelled', {
+      docId,
+      mode: 'markdown',
+      backend: paneB,
+    });
+    expect(cancelled).toEqual({ issues: [], cancelled: true });
+    expect(detected.get(docId)).toBe('fr-FR');
+
+    // Context revision update (open new handle before closing old) never closes backend doc.
+    version = 2;
+    const paneBNext = makeHandle();
+    paneBNext.openDocument?.(docId);
+    paneB.closeDocument?.(docId);
+    expect(pool.activeCount(docId)).toBe(1);
+    expect(closedOnBackend).toEqual([]);
+
+    // Closing the last surviving pane clears detected language and closes backend doc once.
+    paneBNext.closeDocument?.(docId);
+    paneBNext.closeDocument?.(docId); // idempotent
+    expect(pool.activeCount(docId)).toBe(0);
+    expect(detected.has(docId)).toBe(false);
+    expect(closedOnBackend).toEqual([docId]);
+  });
+
+  test('ProofreaderClient returns cancellation sentinel for superseded checks and caches vocabulary across edits and restarts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-mock-sidecar-'));
+    tempDirs.push(dir);
+    const logPath = join(dir, 'ops.jsonl');
+    const scriptPath = join(dir, 'mock-sidecar.sh');
+    const workerPath = join(dir, 'mock-sidecar.mjs');
+
+    await writeFile(
+      workerPath,
+      `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const logPath = ${JSON.stringify(logPath)};
+const rl = createInterface({ input: process.stdin });
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  appendFileSync(logPath, JSON.stringify({
+    op: req.op,
+    docId: req.docId ?? null,
+    hasInlineVocab: Object.hasOwn(req, 'vocabulary'),
+    wordsCount: Array.isArray(req.words) ? req.words.length : null,
+    text: req.text ?? null,
+  }) + '\\n');
+  if (req.op === 'check' && req.text === 'slow') {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  if (req.op === 'check') {
+    process.stdout.write(JSON.stringify({
+      id: req.id,
+      ok: true,
+      language: 'en-US',
+      diagnostics: [{
+        language: 'en-US',
+        rule: 'spelling.unknown',
+        kind: 'spelling',
+        message: 'Check',
+        from: 0,
+        to: req.text.length,
+        word: req.text,
+        suggestions: [],
+      }],
+    }) + '\\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ id: req.id, ok: true }) + '\\n');
+});
+`,
+    );
+    await writeFile(
+      scriptPath,
+      `#!/bin/sh\nexec "${process.execPath}" "${workerPath}" "$@"\n`,
+    );
+    await chmod(scriptPath, 0o755);
+
+    const client = new ProofreaderClient({
+      resolveBundle: async () => ({ binary: scriptPath, dataDir: dir }),
+    });
+
+    try {
+      const baseInput = {
+        docId: 'doc:1',
+        spans: [[0, 4]] as Array<[number, number]>,
+        languages: ['en-US'],
+        style: false,
+        vocabulary: ['docterm'],
+        globalVocabulary: ['personalterm'],
+      };
+
+      // 1. Superseded queued check returns { cancelled: true, diagnostics: [] }.
+      const p1 = client.check({ ...baseInput, text: 'slow' });
+      const p2 = client.check({ ...baseInput, text: 'drop' });
+      const p3 = client.check({ ...baseInput, text: 'last' });
+      const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+      expect(r1.cancelled).toBeUndefined();
+      expect(r1.diagnostics).toHaveLength(1);
+      expect(r2).toEqual({ diagnostics: [], cancelled: true });
+      expect(r3.cancelled).toBeUndefined();
+      expect(r3.diagnostics[0]?.word).toBe('last');
+
+      // 2. Unchanged vocabularies are NOT resent on subsequent checks.
+      await client.check({ ...baseInput, text: 'next' });
+
+      // 3. Changing only doc vocabulary resends ONLY doc setVocabulary.
+      await client.check({
+        ...baseInput,
+        text: 'edit',
+        vocabulary: ['docterm', 'docterm2'],
+      });
+
+      // 4. After sidecar restart, both global and doc vocabularies are cleanly resent.
+      client.stopProcess(true);
+      await client.check({
+        ...baseInput,
+        text: 'back',
+        vocabulary: ['docterm', 'docterm2'],
+      });
+
+      const ops = (await Bun.file(logPath).text())
+        .trim()
+        .split('\n')
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              op: string;
+              docId: string | null;
+              hasInlineVocab: boolean;
+              wordsCount: number | null;
+              text: string | null;
+            },
+        );
+
+      const globalSets = ops.filter(
+        (o) => o.op === 'setVocabulary' && o.docId === null,
+      );
+      const docSets = ops.filter(
+        (o) => o.op === 'setVocabulary' && o.docId === 'doc:1',
+      );
+      const checks = ops.filter((o) => o.op === 'check');
+
+      // Global vocab sent once initially + once after restart.
+      expect(globalSets).toHaveLength(2);
+      // Doc vocab sent once initially + once on doc vocab change + once after restart.
+      expect(docSets).toHaveLength(3);
+      // No check request serialized inline vocabulary.
+      expect(checks.every((c) => !c.hasInlineVocab)).toBe(true);
+      expect(checks.map((c) => c.text)).toEqual([
+        'slow',
+        'last',
+        'next',
+        'edit',
+        'back',
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  test('writingExtensions preserves existing diagnostics when a check returns cancelled', async () => {
+    const reports: Array<{
+      status: string;
+      words: string[];
+    }> = [];
+    const ext = writingExtensions('markdown', (report) => {
+      reports.push({
+        status: report.status,
+        words: report.issues.map((i) => i.word),
+      });
+    });
+    const viewPlugin = (ext as unknown[]).find(
+      (
+        entry,
+      ): entry is ViewPlugin<{ update(u: unknown): void; destroy(): void }> =>
+        entry instanceof ViewPlugin,
+    );
+    expect(viewPlugin).toBeDefined();
+
+    let mode: 'issue' | 'cancelled' = 'issue';
+    let checkCalls = 0;
+    const backend = {
+      openDocument: () => {},
+      closeDocument: () => {},
+      check: async () => {
+        checkCalls += 1;
+        if (mode === 'cancelled') {
+          return { diagnostics: [], cancelled: true };
+        }
+        return {
+          diagnostics: [
+            {
+              kind: 'spelling' as const,
+              rule: 'spelling.unknown',
+              from: 0,
+              to: 8,
+              word: 'writting',
+              message: 'Possible spelling mistake.',
+              suggestions: ['writing'],
+            },
+          ],
+        };
+      },
+    };
+
+    let state = EditorState.create({
+      doc: 'writting test',
+      extensions: [ext],
+    });
+    const fakeView = {
+      get state() {
+        return state;
+      },
+      hasFocus: false,
+      dispatch(spec: Parameters<EditorState['update']>[0]) {
+        const prev = state;
+        const tr = state.update(spec);
+        state = tr.state;
+        instance?.update({
+          startState: prev,
+          state,
+          docChanged: tr.docChanged,
+          selectionSet: tr.selection !== undefined,
+          focusChanged: false,
+        });
+      },
+    };
+
+    const instance = viewPlugin?.create(fakeView as never);
+    try {
+      fakeView.dispatch({
+        effects: setWritingContext.of({
+          mode: 'markdown',
+          docId: 'proj\0notes/cancel.md',
+          enabled: true,
+          revision: 1,
+          dictionaryWords: new Set(),
+          academicWords: new Set(),
+          ignoredWords: new Set(),
+          backend,
+        }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(checkCalls).toBe(1);
+      expect(reports.at(-1)).toEqual({ status: 'ready', words: ['writting'] });
+
+      // Trigger a second check (new academic word) that gets cancelled by another split pane.
+      mode = 'cancelled';
+      fakeView.dispatch({
+        effects: setWritingContext.of({
+          mode: 'markdown',
+          docId: 'proj\0notes/cancel.md',
+          enabled: true,
+          revision: 1,
+          dictionaryWords: new Set(),
+          academicWords: new Set(['habermas']),
+          ignoredWords: new Set(),
+          backend,
+        }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 420));
+      // Even after cancelled responses, the existing diagnostic is NEVER wiped.
+      expect(
+        reports.every((r) => r.words.length === 0 || r.words[0] === 'writting'),
+      ).toBe(true);
+      expect(reports.at(-1)).toEqual({ status: 'ready', words: ['writting'] });
+    } finally {
+      instance?.destroy();
+    }
   });
 });
