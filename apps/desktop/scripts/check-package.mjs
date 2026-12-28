@@ -14,6 +14,16 @@ assert(existsSync(main), `Missing ${main}`);
 const cli = join(archive, 'out/main/cli.js');
 assert(existsSync(cli), `Missing ${cli}`);
 const resourcesDir = dirname(archive);
+for (const requiredNotice of [
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
+  'OFL-1.1.txt',
+  join('proofreader', 'SOURCES.txt'),
+  join('proofreader', 'notices', 'README.md'),
+]) {
+  const noticePath = join(resourcesDir, requiredNotice);
+  assert(existsSync(noticePath), `Missing packaged notice: ${noticePath}`);
+}
 const cliShim = join(
   resourcesDir,
   'bin',

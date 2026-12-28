@@ -56,6 +56,7 @@ import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { TypstService } from './typst-service';
 import {
+  createWillQuitHandler,
   finishDesktopShutdown,
   installWindowLifecycle,
 } from './window-lifecycle';
@@ -155,11 +156,16 @@ function installApplicationMenu() {
               { role: 'about' as const },
               ...(updates
                 ? [
-                    {
-                      label: 'Check for Updates…',
-                      click: () =>
-                        void updates?.checkManually().catch(console.warn),
-                    },
+                    updates.isReady()
+                      ? {
+                          label: 'Restart & Install Update',
+                          click: () => updates?.quitAndInstall(),
+                        }
+                      : {
+                          label: 'Check for Updates…',
+                          click: () =>
+                            void updates?.checkManually().catch(console.warn),
+                        },
                   ]
                 : []),
               { type: 'separator' as const },
@@ -389,28 +395,35 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(async () => {
       if (quitting) return;
-      if (
-        app.isPackaged &&
-        process.platform === 'darwin' &&
-        process.arch === 'arm64' &&
-        existsSync(join(process.resourcesPath, 'app-update.yml'))
-      ) {
-        updates = await startDesktopUpdates().catch((error) => {
-          console.warn('Could not start desktop updates:', error);
-          return undefined;
-        });
-      }
-      installApplicationMenu();
       const registryDir = app.getPath('userData');
       const defaultProjectsDir = devSandbox
         ? devSandbox.projectsDir
         : join(app.getPath('documents'), 'Ziegel');
       windowSession = new WindowSession(registryDir);
       const settings = new SettingsStore(registryDir);
+      const initialSettings = await settings.get();
+      if (quitting) return;
+      if (
+        app.isPackaged &&
+        process.platform === 'darwin' &&
+        process.arch === 'arm64' &&
+        existsSync(join(process.resourcesPath, 'app-update.yml'))
+      ) {
+        updates = await startDesktopUpdates({
+          autoCheckEnabled: initialSettings.autoUpdateCheckEnabled !== false,
+          onStatusChange: () => {
+            if (!quitting) installApplicationMenu();
+          },
+        }).catch((error) => {
+          console.warn('Could not start desktop updates:', error);
+          return undefined;
+        });
+      }
+      installApplicationMenu();
       if (
         devSandbox &&
         !devSandbox.runSetup &&
-        !(await settings.get()).setupCompleted
+        !initialSettings.setupCompleted
       ) {
         await settings.update({ setupCompleted: true });
       }
@@ -610,6 +623,7 @@ if (!app.requestSingleInstanceLock()) {
         libraryImport,
         publishNoscoAvailability,
         () => deepLinks.consumePendingEvents(),
+        (enabled) => updates?.setAutoCheckEnabled(enabled),
       );
       void connector
         .start()
@@ -638,6 +652,7 @@ if (!app.requestSingleInstanceLock()) {
           void ensureBundledCliOnPath({
             isPackaged: app.isPackaged,
             resourcesPath: process.resourcesPath,
+            execPath: process.execPath,
             appImagePath: process.env.APPIMAGE,
           }).catch((error) => console.warn('Ziegel CLI PATH setup:', error));
         }
@@ -669,11 +684,10 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  const shutdownAndExit = async () => {
-    if (quitting) return;
-    quitting = true;
-    updates?.stop();
-    try {
+  const handleWillQuit = createWillQuitHandler({
+    disposeAsync: async () => {
+      quitting = true;
+      updates?.stop();
       await libraryImportService?.dispose(2500);
       connector?.closeNow();
       await syncService?.dispose();
@@ -682,20 +696,16 @@ if (!app.requestSingleInstanceLock()) {
       typst?.dispose();
       citationEnrichmentService?.dispose();
       spellcheckService?.dispose();
-    } catch (error) {
-      console.warn('Ziegel shutdown:', error);
-    } finally {
-      finishDesktopShutdown(noscoService, devSandbox, () => app.exit(0));
-    }
-  };
+    },
+    finalize: () => {
+      finishDesktopShutdown(noscoService, devSandbox, () => {});
+    },
+    quit: () => app.quit(),
+  });
   app.on('before-quit', (event) => {
     windowLifecycle?.beforeQuit(event, () => app.quit());
   });
-  app.on('will-quit', (event) => {
-    // Electron has closed the windows. Finish cleanup without restarting quit.
-    event.preventDefault();
-    void shutdownAndExit();
-  });
+  app.on('will-quit', handleWillQuit);
 
   process.on('SIGTERM', () => app.quit());
   process.on('SIGINT', () => app.quit());

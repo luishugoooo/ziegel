@@ -94,6 +94,9 @@ export function resolvePackageInvocation(
     if (readConfigOption(forwardedArgs, 'mac.timestamp') === undefined) {
       builderArgs.push('-c.mac.timestamp=none');
     }
+    if (readConfigOption(forwardedArgs, 'mac.hardenedRuntime') === undefined) {
+      builderArgs.push('-c.mac.hardenedRuntime=false');
+    }
 
     for (const key of MAC_SIGNING_ENV_KEYS) {
       delete env[key];

@@ -313,6 +313,7 @@ export interface AppSettings extends NoscoSettings {
   projectsDir?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
+  autoUpdateCheckEnabled?: boolean;
   spellcheckEnabled?: boolean;
   spellcheckStyleEnabled?: boolean;
   spellcheckLanguages?: string[];
@@ -862,6 +863,10 @@ export interface ZiegelApi {
     revealProject(): Promise<void>;
     setWindowTheme(dark: boolean): Promise<void>;
     getAppInfo(): Promise<AppInfo>;
+  };
+  updates: {
+    getAutoCheckEnabled(): Promise<boolean>;
+    setAutoCheckEnabled(enabled: boolean): Promise<boolean>;
   };
   spellcheck: {
     getState(): Promise<SpellcheckState>;

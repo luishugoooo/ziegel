@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow } from 'electron';
 import {
+  createWillQuitHandler,
   finishDesktopShutdown,
   installWindowLifecycle,
 } from '../src/main/window-lifecycle';
@@ -140,4 +141,87 @@ test('shutdown stops Nosco before removing its sandbox and exiting Electron', ()
     () => actions.push('exit'),
   );
   expect(actions).toEqual(['nosco', 'cleanup', 'exit']);
+});
+
+test('will-quit prevents first termination, runs cleanup once, and re-enters app.quit() cleanly', async () => {
+  const events: string[] = [];
+  let releaseDispose: (() => void) | undefined;
+  let quitCalls = 0;
+
+  const onWillQuit = createWillQuitHandler({
+    disposeAsync: async () => {
+      events.push('dispose:start');
+      await new Promise<void>((resolve) => {
+        releaseDispose = resolve;
+      });
+      events.push('dispose:end');
+    },
+    finalize: () => events.push('finalize'),
+    quit: () => {
+      quitCalls++;
+      events.push('quit');
+    },
+    timeoutMs: 1_000,
+  });
+
+  // First will-quit prevents default and starts async cleanup.
+  let prevented1 = false;
+  onWillQuit({ preventDefault: () => (prevented1 = true) });
+  expect(prevented1).toBe(true);
+  expect(events).toEqual(['dispose:start']);
+
+  // Re-entrant will-quit during shutdown still prevents default without duplicating cleanup.
+  let preventedReentrant = false;
+  onWillQuit({ preventDefault: () => (preventedReentrant = true) });
+  expect(preventedReentrant).toBe(true);
+  expect(events).toEqual(['dispose:start']);
+
+  releaseDispose?.();
+  await Bun.sleep(0);
+  expect(events).toEqual(['dispose:start', 'dispose:end', 'finalize', 'quit']);
+  expect(quitCalls).toBe(1);
+
+  // Subsequent will-quit after shutdownComplete allows normal Electron termination.
+  let prevented2 = false;
+  onWillQuit({ preventDefault: () => (prevented2 = true) });
+  expect(prevented2).toBe(false);
+  expect(quitCalls).toBe(1);
+});
+
+test('will-quit still completes quit when async cleanup fails or times out', async () => {
+  let quitCalls = 0;
+  const onWillQuitReject = createWillQuitHandler({
+    disposeAsync: async () => {
+      throw new Error('cleanup failed');
+    },
+    finalize: () => {},
+    quit: () => {
+      quitCalls++;
+    },
+    timeoutMs: 1_000,
+  });
+
+  let prevented = false;
+  onWillQuitReject({ preventDefault: () => (prevented = true) });
+  expect(prevented).toBe(true);
+  await Bun.sleep(10);
+  expect(quitCalls).toBe(1);
+
+  let preventedAfter = false;
+  onWillQuitReject({ preventDefault: () => (preventedAfter = true) });
+  expect(preventedAfter).toBe(false);
+
+  // Hanging cleanup falls back to timeout so quit never hangs forever.
+  let timeoutQuits = 0;
+  const onWillQuitHang = createWillQuitHandler({
+    disposeAsync: () => new Promise<void>(() => {}),
+    finalize: () => {},
+    quit: () => {
+      timeoutQuits++;
+    },
+    timeoutMs: 20,
+  });
+  onWillQuitHang({ preventDefault: () => {} });
+  await Bun.sleep(40);
+  expect(timeoutQuits).toBe(1);
 });

@@ -49,6 +49,9 @@
   let startupBehavior = $state<StartupBehavior>('reopen');
   let startupBusy = $state(false);
   let startupError = $state('');
+  let autoUpdateCheckEnabled = $state(true);
+  let autoUpdateBusy = $state(false);
+  let autoUpdateError = $state('');
 
   async function updateStartupBehavior(value?: StartupBehavior) {
     if (startupBusy) return;
@@ -63,6 +66,23 @@
       startupError = errorMessage(error);
     } finally {
       startupBusy = false;
+    }
+  }
+
+  async function updateAutoUpdateCheck(value?: boolean) {
+    if (autoUpdateBusy) return;
+    autoUpdateBusy = true;
+    autoUpdateError = '';
+    try {
+      const api = window.ziegel.updates;
+      autoUpdateCheckEnabled =
+        value !== undefined
+          ? await api.setAutoCheckEnabled(value)
+          : await api.getAutoCheckEnabled();
+    } catch (error) {
+      autoUpdateError = errorMessage(error);
+    } finally {
+      autoUpdateBusy = false;
     }
   }
 
@@ -263,6 +283,7 @@
       void updatePdfEngine('check');
       void updateProjectsDir('load');
       void updateStartupBehavior();
+      void updateAutoUpdateCheck();
       checkConnector();
       loadAppInfo();
     });
@@ -391,6 +412,21 @@
               </div>
               {#if startupError}
                 <p role="alert" class="wrap-break-word text-xs text-destructive">{startupError}</p>
+              {/if}
+              <Checkbox
+                label="Check for updates automatically"
+                disabled={autoUpdateBusy}
+                bind:checked={
+                  () => autoUpdateCheckEnabled,
+                  (value) => {
+                    if (value !== autoUpdateCheckEnabled) {
+                      void updateAutoUpdateCheck(value);
+                    }
+                  }
+                }
+              />
+              {#if autoUpdateError}
+                <p role="alert" class="wrap-break-word text-xs text-destructive">{autoUpdateError}</p>
               {/if}
             </section>
 
@@ -677,9 +713,13 @@
                 citeproc-js implements the Citation Style Language · © Frank Bennett ·
                 <a
                   href="https://citationstyles.org/"
-                  target="_blank"
-                  rel="noreferrer"
                   class="underline underline-offset-2 hover:text-foreground"
+                  onclick={(event) => {
+                    event.preventDefault();
+                    void window.ziegel.shell
+                      .openExternal('https://citationstyles.org/')
+                      .catch(console.error);
+                  }}
                 >
                   citationstyles.org
                 </a>

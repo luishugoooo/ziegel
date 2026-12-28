@@ -18,6 +18,7 @@ export const ZIEGEL_CLI_SHIM_MARKER = '# ziegel-managed-cli-shim';
 export interface EnsureCliOnPathOptions {
   isPackaged: boolean;
   resourcesPath: string;
+  execPath?: string;
   platform?: NodeJS.Platform;
   homeDir?: string;
   appImagePath?: string;
@@ -29,6 +30,7 @@ export interface EnsureCliOnPathOptions {
 
 export interface EnsureCliOnPathResult {
   installed: string[];
+  removed: string[];
   skipped: Array<{ path: string; reason: string }>;
 }
 
@@ -73,6 +75,42 @@ exec env ELECTRON_RUN_AS_NODE=1 "$APPIMAGE_BIN" -e "${evalLoader}" -- "$@"
 function isManagedSymlinkTarget(target: string): boolean {
   const normalized = target.replace(/\\/g, '/').toLowerCase();
   return normalized.endsWith('/resources/bin/ziegel');
+}
+
+function getEphemeralMacPathReason(
+  paths: readonly (string | undefined)[],
+): 'ephemeral-volume' | 'app-translocation' | undefined {
+  for (const candidate of paths) {
+    if (!candidate) continue;
+    const normalized = candidate.replace(/\\/g, '/').toLowerCase();
+    if (normalized.includes('/apptranslocation/')) {
+      return 'app-translocation';
+    }
+    if (
+      normalized.startsWith('/volumes/') ||
+      normalized.startsWith('/private/volumes/')
+    ) {
+      return 'ephemeral-volume';
+    }
+  }
+  return undefined;
+}
+
+async function removeManagedAppImageShim(targetPath: string): Promise<boolean> {
+  const existing = await isManagedExistingEntry(targetPath);
+  if (
+    !existing.exists ||
+    !existing.managed ||
+    existing.currentContent === undefined
+  )
+    return false;
+  try {
+    await unlink(targetPath);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
 }
 
 async function isManagedExistingEntry(targetPath: string): Promise<{
@@ -178,11 +216,29 @@ async function installManagedFileIfSafe(
 export async function ensureBundledCliOnPath(
   options: EnsureCliOnPathOptions,
 ): Promise<EnsureCliOnPathResult> {
-  const result: EnsureCliOnPathResult = { installed: [], skipped: [] };
+  const result: EnsureCliOnPathResult = {
+    installed: [],
+    removed: [],
+    skipped: [],
+  };
   if (!options.isPackaged) return result;
 
   const platform = options.platform ?? process.platform;
   if (platform === 'win32') return result;
+
+  if (platform === 'darwin') {
+    const ephemeralReason = getEphemeralMacPathReason([
+      options.resourcesPath,
+      options.execPath,
+    ]);
+    if (ephemeralReason) {
+      result.skipped.push({
+        path: options.resourcesPath,
+        reason: ephemeralReason,
+      });
+      return result;
+    }
+  }
 
   const home = options.homeDir ?? homedir();
   const userBin = join(home, '.local', 'bin', 'ziegel');
@@ -226,6 +282,10 @@ export async function ensureBundledCliOnPath(
     const systemBin = options.linuxSystemBin ?? '/usr/bin/ziegel';
     try {
       await access(systemBin, constants.F_OK);
+      // Clean up a stale Ziegel-managed AppImage shim so it cannot shadow /usr/bin/ziegel.
+      if (await removeManagedAppImageShim(userBin)) {
+        result.removed.push(userBin);
+      }
       result.installed.push(systemBin);
       return result;
     } catch {

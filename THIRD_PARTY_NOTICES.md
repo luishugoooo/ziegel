@@ -40,7 +40,7 @@ Corresponding source archives (`proofreader-sources.tar.gz` and `SHA256SUMS`, ge
 
 ## Typography
 
-- **Inter**, **Source Serif 4**, **JetBrains Mono**, and **Ziegel Serif Symbols** (derived from STIX Two Math): SIL Open Font License 1.1 (OFL-1.1). See `apps/desktop/src/renderer/src/assets/fonts/OFL-1.1.txt`.
+- **Inter**, **Source Serif 4**, **JetBrains Mono**, **Ziegel Serif Symbols** (derived from STIX Two Math v2.12 b168a), and **Ziegel Sans Symbols** (derived from Noto Sans Math v3.000, Copyright 2022 Google LLC): SIL Open Font License 1.1 (OFL-1.1). See `apps/desktop/src/renderer/src/assets/fonts/OFL-1.1.txt` (shipped as `OFL-1.1.txt` in packaged desktop releases).
 
 ## Major Runtime Dependencies
 
