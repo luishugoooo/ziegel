@@ -28,8 +28,16 @@ export interface ProofreaderCheckRequest {
   language?: string | null;
 }
 
+export type ProofreaderCheckResponse =
+  | WritingIssue[]
+  | {
+      diagnostics: WritingIssue[];
+      cancelled?: boolean;
+    };
+
 export interface ProofreaderBackend {
-  check(request: ProofreaderCheckRequest): Promise<WritingIssue[]>;
+  check(request: ProofreaderCheckRequest): Promise<ProofreaderCheckResponse>;
+  openDocument?(docId: string): Promise<void> | void;
   closeDocument?(docId: string): Promise<void> | void;
 }
 
@@ -78,25 +86,30 @@ function collectVocabulary(options: CheckProseOptions): string[] {
       if (cleaned) combined.add(cleaned);
     }
   };
+  addSet(options.ignoredWords);
   addSet(options.dictionaryWords);
   addSet(options.academicWords);
-  addSet(options.ignoredWords);
   return Array.from(combined);
 }
 
-export async function checkProse(
+export interface CheckProseResult {
+  issues: WritingIssue[];
+  cancelled: boolean;
+}
+
+export async function checkProseWithStatus(
   doc: string,
   options: CheckProseOptions,
-): Promise<WritingIssue[]> {
+): Promise<CheckProseResult> {
   const backend = options.backend;
-  if (!backend || !doc) return [];
+  if (!backend || !doc) return { issues: [], cancelled: false };
 
   const spans: Array<[number, number]> = [];
   for (const span of extractProseSpans(doc, options.mode)) {
     if (!span.text.trim()) continue;
     spans.push([span.from, span.to]);
   }
-  if (!spans.length) return [];
+  if (!spans.length) return { issues: [], cancelled: false };
 
   const raw = await backend.check({
     docId: options.docId,
@@ -107,8 +120,13 @@ export async function checkProse(
     language: options.language ?? null,
   });
 
+  if (!Array.isArray(raw) && raw.cancelled) {
+    return { issues: [], cancelled: true };
+  }
+  const items = Array.isArray(raw) ? raw : raw.diagnostics;
+
   const issues: WritingIssue[] = [];
-  for (const item of raw) {
+  for (const item of items) {
     if (
       !Number.isInteger(item.from) ||
       !Number.isInteger(item.to) ||
@@ -132,7 +150,14 @@ export async function checkProse(
   }
 
   issues.sort((a, b) => a.from - b.from || a.to - b.to);
-  return issues;
+  return { issues, cancelled: false };
+}
+
+export async function checkProse(
+  doc: string,
+  options: CheckProseOptions,
+): Promise<WritingIssue[]> {
+  return (await checkProseWithStatus(doc, options)).issues;
 }
 
 const displayNames =

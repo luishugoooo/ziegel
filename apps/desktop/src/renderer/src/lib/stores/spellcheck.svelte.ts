@@ -7,6 +7,7 @@ import {
   documentProofreading,
   type ProofreadingChange,
 } from '../../../../shared/proofreading';
+import { SpellcheckDocumentPool } from './spellcheck-lifecycle';
 
 const DEFAULT_STATE: SpellcheckState = {
   version: -1,
@@ -36,14 +37,10 @@ class SpellcheckStore {
     return this.state.languages;
   }
 
-  private readonly backends = new Map<
-    string,
-    NonNullable<WritingContext['backend']>
-  >();
+  private readonly pool = new SpellcheckDocumentPool();
 
   private apply(next: SpellcheckState) {
     if (next.version <= this.state.version) return;
-    this.backends.clear();
     this.state = next;
     this.detected.clear();
   }
@@ -93,7 +90,7 @@ class SpellcheckStore {
     onError?: (message: string) => void,
     declaration?: string | null,
   ): WritingContext {
-    const { language, selection, words, ignored } = documentProofreading(
+    const { language, disabled, words, ignored } = documentProofreading(
       this.state,
       scope,
       declaration,
@@ -109,40 +106,26 @@ class SpellcheckStore {
       );
     };
     const api = window.ziegel?.spellcheck;
-    let backend: WritingContext['backend'] = null;
-    if (api) {
-      const backendKey = `${docId}\0${language ?? ''}\0${revision}`;
-      backend = this.backends.get(backendKey) ?? null;
-      if (!backend) {
-        let closed = false;
-        backend = {
-          check: async (request) => {
-            const result = await api.check(request);
-            if (
-              !closed &&
-              !language &&
-              result.language &&
-              this.state.version === revision
-            ) {
-              this.detected.set(docId, result.language);
-            }
-            return result.diagnostics;
+    const backend: WritingContext['backend'] = api
+      ? this.pool.createBackend({
+          docId,
+          language,
+          revision,
+          api,
+          getVersion: () => this.state.version,
+          onDetected: (id, detectedLanguage) => {
+            this.detected.set(id, detectedLanguage);
           },
-          closeDocument: () => {
-            closed = true;
-            this.backends.delete(backendKey);
-            this.detected.delete(docId);
-            void api.closeDocument(docId).catch(() => {});
+          onAllClosed: (id) => {
+            this.detected.delete(id);
           },
-        };
-        this.backends.set(backendKey, backend);
-      }
-    }
+        })
+      : null;
     return {
       mode,
       docId,
       language: language ?? null,
-      enabled: this.enabled && selection !== 'off',
+      enabled: this.enabled && !disabled,
       revision,
       // Personal words are supplied by the main process.
       dictionaryWords: new Set(words),

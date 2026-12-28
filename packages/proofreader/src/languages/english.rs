@@ -44,6 +44,25 @@ fn vowel_sound(word: &str) -> Option<bool> {
         return Some(is_vowel_letter_name(first));
     }
 
+    // Alphanumeric technical tokens / chemical formulas ("an F1 score", "an H2O
+    // molecule", "a CO2 sensor", "an x86 CPU", "an MP3 file") are spoken by
+    // their initial letter name when single-letter+digit or all-uppercase letters.
+    if head.chars().any(|c| c.is_ascii_digit()) {
+        let mut chars = head.chars();
+        let first_char = chars.next()?;
+        let second_is_digit = chars.next().is_some_and(|c| c.is_ascii_digit());
+        if first_char.is_ascii_alphabetic()
+            && (second_is_digit
+                || head
+                    .chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .all(|c| c.is_ascii_uppercase()))
+        {
+            return Some(is_vowel_letter_name(first_char));
+        }
+        return None;
+    }
+
     let stem = head
         .strip_suffix("'s")
         .or_else(|| head.strip_suffix("’s"))
@@ -2215,8 +2234,80 @@ impl Linter for ConfusableLinter {
                 }
 
                 // 2. "affect" used as a noun -> "effect"
+                //    Avoid flagging valid noun uses of "affect" in psychology, psychiatry,
+                //    neuroscience, and affective science (e.g. "positive affect", "negative affect",
+                //    "flat/blunted/depressed affect", "the affect heuristic", "affect regulation").
                 if w == "affect" && i > 0 {
                     let prev = tokens[i - 1].lower.as_str();
+                    let next = tokens.get(i + 1).map(|n| n.lower.as_str());
+                    let next2 = tokens.get(i + 2).map(|n| n.lower.as_str());
+                    let affect_science_compound = matches!(
+                        next,
+                        Some(
+                            "regulation"
+                                | "heuristic"
+                                | "labeling"
+                                | "labelling"
+                                | "theory"
+                                | "state"
+                                | "states"
+                                | "score"
+                                | "scores"
+                                | "scale"
+                                | "scales"
+                                | "processing"
+                                | "recognition"
+                                | "reactivity"
+                                | "variability"
+                                | "dynamics"
+                                | "intensity"
+                                | "valence"
+                                | "arousal"
+                                | "rating"
+                                | "ratings"
+                                | "measure"
+                                | "measures"
+                                | "measurement"
+                                | "induction"
+                                | "priming"
+                                | "contagion"
+                                | "display"
+                                | "displays"
+                                | "dysregulation"
+                                | "modulation"
+                                | "lability"
+                                | "blunting"
+                                | "flatness"
+                                | "tolerance"
+                                | "disorder"
+                                | "disorders"
+                                | "circuitry"
+                                | "network"
+                                | "networks"
+                        )
+                    );
+                    let clinical_predicate = matches!(
+                        next,
+                        Some("was" | "is" | "remained" | "appeared" | "seemed")
+                    ) && matches!(
+                        next2,
+                        Some(
+                            "flat"
+                                | "blunted"
+                                | "constricted"
+                                | "restricted"
+                                | "labile"
+                                | "depressed"
+                                | "euthymic"
+                                | "dysphoric"
+                                | "incongruent"
+                                | "congruent"
+                                | "inappropriate"
+                                | "appropriate"
+                                | "elevated"
+                                | "expansive"
+                        )
+                    );
                     let noun_context = matches!(
                         prev,
                         "into"
@@ -2234,8 +2325,6 @@ impl Linter for ConfusableLinter {
                             | "subtle"
                             | "large"
                             | "small"
-                            | "positive"
-                            | "negative"
                             | "side"
                             | "net"
                             | "overall"
@@ -2243,7 +2332,7 @@ impl Linter for ConfusableLinter {
                             | "lasting"
                             | "immediate"
                     );
-                    if noun_context {
+                    if noun_context && !affect_science_compound && !clinical_predicate {
                         out.push(Finding::new(
                             tok.range.clone(),
                             "en.affect-effect",

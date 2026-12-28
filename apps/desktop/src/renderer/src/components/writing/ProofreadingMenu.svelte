@@ -19,14 +19,17 @@
   let selected: WritingIssue | undefined;
   let dictionaryOpen = $state(false);
   let prefs = $derived(documentProofreading(spellcheck.state, scope, declaration));
-  let automatic = $derived(prefs.automatic ?? spellcheck.detected.get(documentId(scope)));
-  let current = $derived(prefs.selection === 'auto' ? automatic : prefs.selection);
+  let automatic = $derived(prefs.unsupportedDeclaration ? undefined : (prefs.automatic ?? spellcheck.detected.get(documentId(scope))));
+  let current = $derived(prefs.disabled ? 'off' : prefs.selection === 'auto' ? automatic : prefs.selection);
   let issues = $derived(current === 'off' ? [] : report?.issues ?? []);
   let count = $derived(issues.length === 1 ? '1 issue' : `${issues.length} issues`);
   let label = $derived(current === 'off' ? 'Off' : current?.toUpperCase() ?? 'Auto');
   let source = $derived(prefs.selection !== 'auto' ? 'This document'
     : prefs.declared ? 'Typst language' : prefs.automatic ? 'Default language' : 'Automatic detection');
-  let title = $derived(current === 'off' ? 'Proofreading disabled for this document'
+  let title = $derived(current === 'off'
+    ? (prefs.selection === 'auto' && prefs.unsupportedDeclaration
+        ? `Proofreading unavailable for Typst language (${prefs.unsupportedDeclaration})`
+        : 'Proofreading disabled for this document')
     : ['Proofreading', issues.length ? count : '', isLanguage(current) ? languageNames[current] : '', source]
         .filter(Boolean).join(' · '));
 
@@ -91,7 +94,9 @@
         {/if}
         {#if current === 'off' || report?.status !== 'ready' || !issues.length}
           <div class="px-2 py-1 text-xs text-muted-foreground" role="status">
-            {current === 'off' ? 'Disabled for this document'
+            {prefs.selection === 'auto' && prefs.unsupportedDeclaration
+              ? `Unsupported Typst language (${prefs.unsupportedDeclaration})`
+              : current === 'off' ? 'Disabled for this document'
               : report?.status === 'unavailable' ? 'Proofreading unavailable'
               : report?.status !== 'ready' ? 'Checking…' : 'No issues found'}
           </div>

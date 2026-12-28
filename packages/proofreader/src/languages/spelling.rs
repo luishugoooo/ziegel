@@ -74,6 +74,10 @@ pub(super) fn abbreviation(text: &str, start: usize, end: usize) -> bool {
                     || before.trim_end().ends_with('.'))))
 }
 
+pub(super) fn strip_french_elision_stem(word: &str) -> Option<&str> {
+    strip_french_elision(word).map(|(_, rest)| rest)
+}
+
 fn strip_french_elision(word: &str) -> Option<(usize, &str)> {
     let apo = word.find(['\'', '’'])?;
     let prefix = word[..apo].to_lowercase();
@@ -290,6 +294,34 @@ fn attested(lexicon: &Lexicon, part: &str, mode: SpellingMode) -> bool {
     }
 }
 
+fn whole_word_known(
+    dictionary: &Dictionary,
+    lexicon: &Lexicon,
+    word: &str,
+    mode: SpellingMode,
+) -> bool {
+    if dictionary.check(word) || attested(lexicon, word, mode) {
+        return true;
+    }
+    if mode == SpellingMode::English {
+        if !word.is_ascii() && dictionary.check(&fold_diacritics(word)) {
+            return true;
+        }
+        if let Some(stem) = word.strip_suffix("'s")
+            && (dictionary.check(stem) || attested(lexicon, stem, mode))
+        {
+            return true;
+        }
+    }
+    if mode != SpellingMode::German && word.contains('-') && word.starts_with(char::is_uppercase) {
+        let lower = word.to_lowercase();
+        if dictionary.check(&lower) || attested(lexicon, &lower, mode) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn check(
     dictionary: &Dictionary,
     lexicon: &Lexicon,
@@ -303,7 +335,9 @@ pub(super) fn check(
 
     for word in WORD.find_iter(text) {
         let raw = word.as_str();
-        if abbreviation(text, word.start(), word.end()) {
+        if abbreviation(text, word.start(), word.end())
+            || crate::text::is_alphanumeric_fragment(text, word.start(), word.end())
+        {
             continue;
         }
         // Skip tokens adjacent to soft hyphens (`\u{00AD}`) or inclusive middle dots (`·`)
@@ -319,7 +353,7 @@ pub(super) fn check(
 
         // Check whole hyphenated or apostrophized word first.
         let raw_norm = raw.replace('’', "'");
-        if raw.len() < 64 && dictionary.check(&raw_norm) {
+        if raw.len() < 64 && whole_word_known(dictionary, lexicon, &raw_norm, mode) {
             continue;
         }
 
@@ -336,7 +370,8 @@ pub(super) fn check(
         };
 
         let body_norm = body.replace('’', "'");
-        if body != raw && body.len() < 64 && dictionary.check(&body_norm) {
+        if body != raw && body.len() < 64 && whole_word_known(dictionary, lexicon, &body_norm, mode)
+        {
             continue;
         }
 

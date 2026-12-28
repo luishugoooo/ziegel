@@ -87,7 +87,7 @@ fn sidecar_handles_ping_check_style_default_off_multilang_and_close() {
             .any(|d| d["kind"] == "grammar")
     );
 
-    // Vocabulary suppresses custom terms.
+    // Vocabulary suppresses custom terms (backwards-compatible inline vocabulary).
     let vocab = call(json!({
         "id": 5,
         "op": "check",
@@ -98,6 +98,62 @@ fn sidecar_handles_ping_check_style_default_off_multilang_and_close() {
     }));
     assert_eq!(vocab["ok"], true);
     assert!(vocab["diagnostics"].as_array().unwrap().is_empty());
+
+    // Cached global and per-document vocabularies via setVocabulary persist across
+    // checks without resending inline vocabulary.
+    let set_global = call(json!({
+        "id": 50,
+        "op": "setVocabulary",
+        "words": ["globalterm"]
+    }));
+    assert_eq!(set_global["ok"], true);
+
+    let set_doc = call(json!({
+        "id": 51,
+        "op": "setVocabulary",
+        "docId": "note:1",
+        "words": ["docterm"]
+    }));
+    assert_eq!(set_doc["ok"], true);
+
+    let cached_check = call(json!({
+        "id": 52,
+        "op": "check",
+        "docId": "note:1",
+        "language": "en-US",
+        "text": "The globalterm and docterm work together."
+    }));
+    assert_eq!(cached_check["ok"], true);
+    assert!(cached_check["diagnostics"].as_array().unwrap().is_empty());
+
+    // Other documents inherit global vocabulary but not note:1's document vocabulary.
+    let other_doc = call(json!({
+        "id": 53,
+        "op": "check",
+        "docId": "note:other",
+        "language": "en-US",
+        "text": "The globalterm and docterm work together."
+    }));
+    assert_eq!(other_doc["ok"], true);
+    let other_diags = other_doc["diagnostics"].as_array().unwrap();
+    assert!(other_diags.iter().all(|d| d["word"] != "globalterm"));
+    assert!(other_diags.iter().any(|d| d["word"] == "docterm"));
+
+    // Closing note:1 clears its cached doc vocabulary while preserving global vocabulary.
+    let close_doc = call(json!({"id": 54, "op": "close", "docId": "note:1"}));
+    assert_eq!(close_doc["ok"], true);
+
+    let after_close = call(json!({
+        "id": 55,
+        "op": "check",
+        "docId": "note:1",
+        "language": "en-US",
+        "text": "The globalterm and docterm work together."
+    }));
+    assert_eq!(after_close["ok"], true);
+    let after_diags = after_close["diagnostics"].as_array().unwrap();
+    assert!(after_diags.iter().all(|d| d["word"] != "globalterm"));
+    assert!(after_diags.iter().any(|d| d["word"] == "docterm"));
 
     // Malformed request with an id returns an immediate error bound to that id.
     let bad = call(json!({"id": 99, "op": "unknownOp"}));

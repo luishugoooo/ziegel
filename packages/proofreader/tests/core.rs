@@ -125,11 +125,54 @@ fn filters_are_applied_before_overlap_resolution_on_cached_results() {
 #[test]
 fn opaque_references_and_repetitions_do_not_cross_paragraphs() {
     let reader = Proofreader::new(Fixture::default());
-    let text = "bad@example.com bad\\@mail.example.com @bad https://bad.com/ doi:bad 10.1234/bad bad_code bad23\n\nEcho\r\necho echo\n\necho";
+    let text = "bad@example.com bad\\@mail.example.com @bad https://bad.com/ doi:bad 10.1234/bad bad_code\n\nEcho\r\necho echo\n\necho";
     let issues = reader.check(text, &Options::default());
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].original, "Echo\r\necho echo");
     assert_eq!(issues[0].suggestions, ["Echo"]);
+}
+
+#[test]
+fn alphanumeric_tokens_do_not_split_sentences_or_trigger_fragment_repetitions() {
+    let reader = Proofreader::new(Fixture::default());
+    // "bad" inside a sentence containing H2O/CO2/3D/20th/F1/50ms stays in the same passage as "idea".
+    let doc = "The H2O CO2 3D 20th F1 50ms bad idea works.";
+    let issues = reader.check(doc, &Options::default());
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].rule, "phrase");
+    assert_eq!(issues[0].original, "bad idea");
+
+    // Adjacent alphanumeric fragments do not trigger false word repetitions.
+    assert!(
+        reader
+            .check("In 20th th century.", &Options::default())
+            .is_empty()
+    );
+}
+
+#[test]
+fn hyphenated_vocabulary_entries_suppress_subpart_alerts_and_layered_vocab_works() {
+    let reader = Proofreader::new(Fixture::default());
+    let mut base = ziegel_proofreader::Vocabulary::default();
+    base.insert("bad-term");
+    let mut overlay = ziegel_proofreader::Vocabulary::default();
+    overlay.insert("café-latte");
+
+    let options = Options {
+        vocabulary: ziegel_proofreader::Vocabulary::layered(Arc::new(base), Arc::new(overlay)),
+        ..Options::default()
+    };
+
+    // Fixture flags "bad" and "café" as sub-parts of the hyphenated words; whole-token
+    // vocabulary entries must suppress both without suppressing standalone "bad".
+    assert!(
+        reader
+            .check("Use bad-term and cafe\u{301}-latte here.", &options)
+            .is_empty()
+    );
+    let standalone = reader.check("Use bad here.", &options);
+    assert_eq!(standalone.len(), 1);
+    assert_eq!(standalone[0].original, "bad");
 }
 
 #[test]

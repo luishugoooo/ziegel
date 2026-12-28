@@ -333,6 +333,20 @@ export class SpellcheckService {
     if (changed) await this.emitState();
   }
 
+  async onProjectDeleted(projectId: string) {
+    if (!projectId) return;
+    let changed = false;
+    await this.settings.update((current) => {
+      const projects = current.spellcheckProjects;
+      if (!projects || !Object.hasOwn(projects, projectId)) return;
+      const next = { ...projects };
+      delete next[projectId];
+      changed = true;
+      return { spellcheckProjects: next };
+    });
+    if (changed) await this.emitState();
+  }
+
   async check(request: ProofreadRequest): Promise<ProofreadDiagnostic[]> {
     return (await this.checkWithLanguage(request)).diagnostics;
   }
@@ -368,20 +382,23 @@ export class SpellcheckService {
       ? [explicitLanguage]
       : this.preferences(current).activeLanguages;
 
-    const vocabSet = new Set<string>();
-    const addVocab = (entry: unknown) => {
-      if (vocabSet.size >= MAX_CHECK_VOCABULARY || typeof entry !== 'string') {
-        return;
+    const collectBucket = (entries: unknown): string[] => {
+      if (!Array.isArray(entries)) return [];
+      const bucket = new Set<string>();
+      for (const entry of entries) {
+        if (bucket.size >= MAX_CHECK_VOCABULARY) break;
+        if (typeof entry !== 'string') continue;
+        const cleaned = entry.trim();
+        if (cleaned && cleaned.length <= MAX_VOCABULARY_WORD_LEN) {
+          bucket.add(cleaned);
+        }
       }
-      const cleaned = entry.trim();
-      if (cleaned && cleaned.length <= MAX_VOCABULARY_WORD_LEN) {
-        vocabSet.add(cleaned);
-      }
+      return Array.from(bucket);
     };
-    for (const word of current.spellcheckWords ?? []) addVocab(word);
-    if (Array.isArray(request.vocabulary)) {
-      for (const word of request.vocabulary) addVocab(word);
-    }
+    // Keep document/project/academic allowlists in their own capped bucket so a
+    // large personal dictionary can never crowd them out.
+    const documentVocabulary = collectBucket(request.vocabulary);
+    const globalVocabulary = collectBucket(current.spellcheckWords);
 
     return this.runner.check({
       docId,
@@ -391,7 +408,8 @@ export class SpellcheckService {
       language: explicitLanguage,
       languages,
       style: current.spellcheckStyleEnabled === true,
-      vocabulary: Array.from(vocabSet),
+      vocabulary: documentVocabulary,
+      globalVocabulary,
     });
   }
 

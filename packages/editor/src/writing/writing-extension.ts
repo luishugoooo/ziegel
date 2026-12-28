@@ -17,7 +17,7 @@ import {
 } from '@codemirror/view';
 import type { ProseMode } from './prose';
 import {
-  checkProse,
+  checkProseWithStatus,
   type ProofreaderBackend,
   type WritingIssue,
   type WritingIssueKind,
@@ -529,6 +529,7 @@ export function writingExtensions(
       private requestSeq = 0;
       private inFlight = false;
       private needsRerun = false;
+      private cancelledRetries = 0;
       private activeDocId = '';
       private lastBackend: ProofreaderBackend | null = null;
       private destroyed = false;
@@ -582,10 +583,23 @@ export function writingExtensions(
         view.focus();
       };
 
+      private openDoc(docId: string, backend: ProofreaderBackend | null) {
+        if (docId === this.activeDocId && backend === this.lastBackend) return;
+        const prevDocId = this.activeDocId;
+        const prevBackend = this.lastBackend;
+        this.activeDocId = docId;
+        this.lastBackend = backend;
+        if (docId) {
+          void backend?.openDocument?.(docId);
+        }
+        if (prevDocId) {
+          void prevBackend?.closeDocument?.(prevDocId);
+        }
+      }
+
       constructor(private readonly view: EditorView) {
         const { context } = view.state.field(stateField);
-        this.activeDocId = context.docId;
-        this.lastBackend = context.backend ?? null;
+        this.openDoc(context.docId, context.backend ?? null);
         this.schedule(40);
       }
 
@@ -594,12 +608,9 @@ export function writingExtensions(
         const curr = update.state.field(stateField);
 
         if (!sameWritingContext(prev.context, curr.context)) {
-          if (prev.context.docId && prev.context.docId !== curr.context.docId) {
-            void prev.context.backend?.closeDocument?.(prev.context.docId);
-          }
-          this.activeDocId = curr.context.docId;
-          this.lastBackend = curr.context.backend ?? null;
+          this.openDoc(curr.context.docId, curr.context.backend ?? null);
           this.requestSeq += 1;
+          this.cancelledRetries = 0;
           if (!curr.context.enabled) {
             clearTimeout(this.timer);
             this.needsRerun = false;
@@ -614,6 +625,7 @@ export function writingExtensions(
 
         if (update.docChanged) {
           this.requestSeq += 1;
+          this.cancelledRetries = 0;
           const head = update.state.selection.main.head;
           const line = update.state.doc.lineAt(head);
           const rel = head - line.from;
@@ -695,7 +707,7 @@ export function writingExtensions(
         const snapshotLanguage = context.language ?? null;
 
         try {
-          const issues = await checkProse(doc.toString(), {
+          const result = await checkProseWithStatus(doc.toString(), {
             docId: context.docId,
             mode: context.mode,
             backend: context.backend,
@@ -706,6 +718,16 @@ export function writingExtensions(
             language: snapshotLanguage,
           });
           if (this.destroyed || seq !== this.requestSeq) return;
+          if (result.cancelled) {
+            if (this.cancelledRetries < 2) {
+              this.cancelledRetries += 1;
+              this.schedule(150);
+            } else {
+              this.report('ready');
+            }
+            return;
+          }
+          this.cancelledRetries = 0;
           const latest = this.view.state;
           const latestContext = latest.field(stateField).context;
           if (
@@ -717,7 +739,7 @@ export function writingExtensions(
           ) {
             return;
           }
-          this.view.dispatch({ effects: setWritingIssues.of(issues) });
+          this.view.dispatch({ effects: setWritingIssues.of(result.issues) });
         } catch (error) {
           if (!this.destroyed && seq === this.requestSeq) {
             this.report('unavailable');
@@ -738,7 +760,11 @@ export function writingExtensions(
         this.needsRerun = false;
         clearTimeout(this.timer);
         if (this.activeDocId) {
-          void this.lastBackend?.closeDocument?.(this.activeDocId);
+          const docId = this.activeDocId;
+          const backend = this.lastBackend;
+          this.activeDocId = '';
+          this.lastBackend = null;
+          void backend?.closeDocument?.(docId);
         }
       }
     },

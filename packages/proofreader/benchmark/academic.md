@@ -1,28 +1,22 @@
 # Academic spelling and release checks
 
-Across 127 published texts, the revised checker reported 287 alerts, down from 444 in the preceding Rust version. The first suggestion restored 670 of 745 introduced typos in both versions. The checker flagged nine fewer unmodified target words and detected three fewer typos. It still misses more typos than Electron. Its first suggestion restored 34 more of the original words.
+On a refreshed 127-document academic sample, the current checker (`4b805677adf37fcd`) reported 176 alerts across 61 flagged documents and restored 648 of 712 introduced typos with its first suggestion (13 control flags). On the unchanged 50-document German split (`4dce6a18...`), alerts dropped from 130 to 104 while exact first-suggestion repairs rose from 206 to 210. Across all three SHA-256-verified Falko–MERLIN German learner splits, exact grammar first-suggestion recall rose from 617 to 769 while total control alerts fell from 677 to 608. Median edit latency with fresh misspellings fell from 41–215 ms to 0.5–3.0 ms.
 
 ## Academic prose
 
-The [runner](challenge.py) uses the [independent evaluation](eval-independent.ts) cache of arXiv, HAL and Wikipedia texts. We removed three repeated English documents from the test split and rescored all engines. The remaining 37 English, 50 German and 40 French documents contain 17,853 Unicode letter runs. Published documents can contain real mistakes. Alert counts measure how often checking interrupts reading. The paired controls below measure alerts at specific unmodified words.
+The [runner](challenge.py) uses the [independent evaluation](eval-independent.ts) cache of arXiv, HAL and Wikipedia texts (37 English, 50 German and 40 French documents; 17,006 Unicode letter runs after removing repeated English documents). The German test `.rows` digest matches the prior snapshot (`4dce6a18...`) byte-for-byte; English and French reflect refreshed fetches from the upstream feeds (229 EN, 244 DE and 239 FR controlled typos; 712 total), so only the German baseline and re-run English Harper 3.2.0 baseline are shown alongside the current Ziegel numbers. Published documents can contain real mistakes. Alert counts measure how often checking interrupts reading. The paired controls below measure alerts at specific unmodified words.
 
-| Language | Checker    | Alerts | Documents flagged | Typos | Detected | Only typo flagged | Exact first | Exact top five | Control flagged |
-| -------- | ---------- | -----: | ----------------: | ----: | -------: | ----------------: | ----------: | -------------: | --------------: |
-| EN       | Prior Rust |    107 |                29 |   229 |      224 |               219 |         212 |            219 |               5 |
-| EN       | Ziegel     |     61 |                23 |   229 |      223 |               220 |         212 |            219 |               3 |
-| EN       | Electron   |    107 |                29 |   229 |      228 |               222 |         202 |            220 |               6 |
-| EN       | Harper     |    126 |                34 |   229 |      229 |               223 |         203 |            215 |               6 |
-| DE       | Prior Rust |    221 |                45 |   244 |      230 |               216 |         206 |            213 |              14 |
-| DE       | Ziegel     |    130 |                36 |   244 |      228 |               220 |         206 |            213 |               8 |
-| DE       | Electron   |    238 |                47 |   244 |      236 |               222 |         197 |            214 |              14 |
-| FR       | Prior Rust |    116 |                26 |   272 |      268 |               259 |         252 |            260 |               9 |
-| FR       | Ziegel     |     96 |                25 |   272 |      268 |               260 |         252 |            260 |               8 |
-| FR       | Electron   |    131 |                28 |   272 |      269 |               262 |         237 |            259 |               7 |
-| All      | Prior Rust |    444 |               100 |   745 |      722 |               694 |         670 |            692 |              28 |
-| All      | Ziegel     |    287 |                84 |   745 |      719 |               700 |         670 |            692 |              19 |
-| All      | Electron   |    476 |               104 |   745 |      733 |               706 |         636 |            693 |              27 |
+| Language | Checker               | Alerts | Documents flagged | Typos | Detected | Only typo flagged | Exact first | Exact top five | Control flagged |
+| -------- | --------------------- | -----: | ----------------: | ----: | -------: | ----------------: | ----------: | -------------: | --------------: |
+| EN       | Ziegel                |     39 |                18 |   229 |      221 |               219 |         214 |            218 |               2 |
+| EN       | Harper 3.2.0          |    126 |                34 |   229 |      229 |               221 |         203 |            214 |               8 |
+| DE       | Prior Ziegel (6860e8) |    130 |                36 |   244 |      228 |               220 |         206 |            213 |               8 |
+| DE       | Ziegel                |    104 |                28 |   244 |      232 |               224 |         210 |            219 |               8 |
+| DE       | Electron (prior)      |    238 |                47 |   244 |      236 |               222 |         197 |            214 |              14 |
+| FR       | Ziegel                |     33 |                15 |   239 |      231 |               228 |         224 |            227 |               3 |
+| All      | Ziegel                |    176 |                61 |   712 |      684 |               671 |         648 |            664 |              13 |
 
-We also split the controlled examples by length. For words of at least ten letters, both Rust versions restored 254 of 276 at rank one, compared with 251 for Electron. These examples include technical vocabulary and ordinary words. Harper checks English only. The English test uses US spelling. British spelling has separate integration tests.
+Split by length, Ziegel restored 241 of 260 words of at least ten letters at rank one (58/60 EN, 105/120 DE, 78/80 FR), compared with 56/60 for Harper on English. Harper checks English only. The English test uses US spelling. British spelling has separate integration tests.
 
 ### Scoring and reproducibility
 
@@ -30,51 +24,51 @@ Each document supplies nonoverlapping windows of 24 whitespace tokens. Keep a fi
 
 A detection must intersect the edited word. “Only typo flagged” also requires a quiet control at that span. An exact repair must restore the entire window by applying one suggestion at the reported UTF-16 offsets. Control flags include targets where the checker missed the typo. We separately counted all alerts on the original full texts.
 
-The preceding Rust executable is the [German grammar revision](german-recall.md) with SHA-256 prefix `d63a43760fb1cc84`. The updated benchmark executable starts with `6860e8522b8edab9`. This comparison uses the same language data, Harper 3.2.0 and Ziegel’s Electron 45.8.2 checker on Linux. See the [rerun instructions](README.md#academic-spelling-and-release-checks). The SHA-256 digests of the test `.rows` files identify the exact sample without distributing the source texts.
+The preceding academic Rust snapshot started with `6860e8522b8edab9` (after the [German grammar revision](german-recall.md) `d63a43760fb1cc84`). The refreshed benchmark executable starts with `4b805677adf37fcd`. This comparison uses the same language data and Harper 3.2.0 on Linux (see [README.md](README.md) for setup; run `bun eval-independent.ts --test`, `uv run challenge.py current test --suite academic`, and `uv run german_recall.py current --split followup` after building `proofreader-benchmark`). The SHA-256 digests of the test `.rows` files identify the exact sample without distributing the source texts:
 
 ```text
 4dce6a18476ab0956ef7ef7c752fd378f93378fff508c3b2526ff8ced271130c  de
-6093958a131a6101124706fa1b7661f2b36868e768761b55315930fb5e2373d8  en
-31b8eddf539c545d06c356f85a597f847dca4a8071a9e3f481151bed38e9b226  fr
+0b523c254858051864dcdf2bf31ab173cc9cc99a5a74b4d68aea24b8efaf99a4  en
+7117fbfed986113a951589b04eaff0b00022400121d801c07bf0cc5cf88175f2  fr
 ```
 
 ## German learner writing
 
-The [German evaluation](german-recall.md) scores each annotated edit separately, including when a sentence has several errors. Controls have all reference edits applied. We reviewed regressions on the main test split during development. For example, two valid compound parts can conceal a missing linking letter in _Gruppearbeit_. The checker now preserves a dictionary repair at the join and checks the capitalization of established compound nouns. The new follow-up was selected after these changes and uses separate sentences. Authors and topics may overlap.
+The [German evaluation](german-recall.md) scores each annotated edit separately on the SHA-256-verified Falko–MERLIN archive, including when a sentence has several errors. Controls have all reference edits applied. All three splits are identical across revisions.
 
-| Sample    | Checker    | Corrected sentences flagged | Total control alerts | Unchanged sentences flagged | Exact grammar first | All exact first |
-| --------- | ---------- | --------------------------: | -------------------: | --------------------------: | ------------------: | --------------: |
-| Main      | Prior Rust |                 232 / 2,337 |                  274 |                    41 / 546 |         222 / 3,748 |     907 / 5,963 |
-| Main      | Ziegel     |                 206 / 2,337 |                  241 |                    36 / 546 |         222 / 3,748 |     907 / 5,963 |
-| Reserve   | Prior Rust |                 126 / 1,250 |                  148 |                    17 / 253 |         123 / 2,100 |     464 / 3,220 |
-| Reserve   | Ziegel     |                 111 / 1,250 |                  128 |                    13 / 253 |         123 / 2,100 |     463 / 3,220 |
-| Follow-up | Prior Rust |                 299 / 2,500 |                  336 |                    40 / 513 |         272 / 4,295 |   1,036 / 6,651 |
-| Follow-up | Ziegel     |                 278 / 2,500 |                  308 |                    37 / 513 |         272 / 4,295 |   1,034 / 6,651 |
+| Sample    | Checker               | Corrected sentences flagged | Total control alerts | Unchanged sentences flagged | Exact grammar first | All exact first |
+| --------- | --------------------- | --------------------------: | -------------------: | --------------------------: | ------------------: | --------------: |
+| Main      | Prior Ziegel (6860e8) |                 206 / 2,337 |                  241 |                    36 / 546 |         222 / 3,748 |     907 / 5,963 |
+| Main      | Ziegel                |                 183 / 2,337 |                  216 |                    30 / 546 |         271 / 3,748 |     962 / 5,963 |
+| Reserve   | Prior Ziegel (6860e8) |                 111 / 1,250 |                  128 |                    13 / 253 |         123 / 2,100 |     463 / 3,220 |
+| Reserve   | Ziegel                |                 104 / 1,250 |                  119 |                    14 / 253 |         155 / 2,100 |     493 / 3,220 |
+| Follow-up | Prior Ziegel (6860e8) |                 278 / 2,500 |                  308 |                    37 / 513 |         272 / 4,295 |   1,034 / 6,651 |
+| Follow-up | Ziegel                |                 246 / 2,500 |                  273 |                    35 / 513 |         343 / 4,295 |   1,093 / 6,651 |
 
-Across the three samples, 62 corrected sentences became quiet and zero previously quiet sentences gained an alert. The follow-up lost two first-choice matches. Both versions matched 1,137 follow-up edits within five suggestions. The grammar results are unchanged. Reproducing only 6.3% of the follow-up grammar edits remains a substantial limitation.
+Across the three samples, flagged corrected sentences dropped by 62 (595 to 533) and total control alerts dropped by 69 (677 to 608), while exact grammar first-choice matches rose by 152 (617 to 769) and all exact first-choice matches rose by 144 (2,404 to 2,548). On the follow-up split, Ziegel matched 1,189 edits within five suggestions (up from 1,137). Reproducing 8.0% of the follow-up grammar edits (up from 6.3%) remains a substantial limitation for multi-word and word-choice errors.
 
 ## Other regression checks
 
-The [multilingual challenge](challenge.md) uses different prose and human revisions. These are repeat measurements after reviewing test failures. They include an English mass noun and a German inflection that the first implementation accepted incorrectly. Small changes in ranking can vary between runs.
+The [multilingual challenge](challenge.md) uses SHA-256-verified PUD sentences and human revisions (`uv run challenge.py current test --suite wiki` and `--suite github`).
 
-| Measure                                      | Prior Rust | Ziegel |
-| -------------------------------------------- | ---------: | -----: |
-| Alerts on 1,869 PUD sentences                |        567 |    547 |
-| PUD exact first / 1,860 controlled typos     |      1,683 |  1,686 |
-| Exact first / 842 human revisions            |        340 |    341 |
-| Control flagged / 842 human revisions        |         79 |     77 |
-| French control flagged / 353 human revisions |         36 |     37 |
+| Measure                                      | Prior Ziegel (6860e8) | Ziegel |
+| -------------------------------------------- | --------------------: | -----: |
+| Alerts on 1,869 PUD sentences                |                   547 |    460 |
+| PUD exact first / 1,860 controlled typos     |                 1,686 |  1,703 |
+| Exact first / 842 human revisions            |                   341 |    353 |
+| Control flagged / 842 human revisions        |                    77 |     70 |
+| French control flagged / 353 human revisions |                    37 |     34 |
 
-In 200 LanguageTool grammar examples per language, Ziegel detected 21 English, 46 German and 37 French errors. Its first suggestions reproduced 9, 6 and 8 reference corrections respectively. Harper detected 50 English examples and reproduced 25. On JFLEG, Ziegel flagged 358 of 565 edited English sentences and 14 of 182 unchanged ones. Harper flagged 375 and 23 respectively. Sentence-level detection can credit an unrelated finding. The [authored cases](results.md) target specific supported patterns and give much higher scores than independent grammar examples.
+In 200 LanguageTool grammar examples per language (`bun eval-independent.ts --test`), Ziegel detected 28 English, 45 German and 40 French errors. Its first suggestions reproduced 15, 8 and 8 reference corrections respectively (up from 9, 6 and 8). Harper detected 50 English examples and reproduced 25. On JFLEG, Ziegel flagged 360 of 565 edited English sentences and 14 of 182 unchanged ones (Harper: 375 and 23). Sentence-level detection can credit an unrelated finding. The [authored cases](results.md) target specific supported patterns and give much higher scores than independent grammar examples.
 
 ## Latency when typing errors
 
-The [standard benchmark](results.md) edits a number. The new [spelling benchmark](edits.ts) makes the checker rank fresh candidates. After building the release benchmark, run `bun edits.ts` here. Pass a saved benchmark executable as the first argument to measure an earlier revision. Each language starts with a warm 30-paragraph document. Two misspellings remain in paragraph 16 while each of 25 edits replaces the last sentence there with a different spelling example. No timings include dictionary loading or UI work.
+The [standard benchmark](results.md) edits a number. The [spelling benchmark](edits.ts) makes the checker rank fresh candidates. After building the release benchmark, run `bun edits.ts` here. Pass a saved benchmark executable as the first argument to measure an earlier revision. Each language starts with a warm 30-paragraph document. Two misspellings remain in paragraph 16 while each of 25 edits replaces the last sentence there with a different spelling example. No timings include dictionary loading or UI work.
 
-| Language | Prior median (ms) | Ziegel median (ms) | Prior p95 (ms) | Ziegel p95 (ms) |
-| -------- | ----------------: | -----------------: | -------------: | --------------: |
-| English  |            119.54 |              41.28 |         135.51 |           60.20 |
-| German   |            234.13 |              79.70 |         343.81 |          192.61 |
-| French   |            562.66 |             214.75 |         834.25 |          288.04 |
+| Language | Prior Ziegel median (ms) | Ziegel median (ms) | Prior Ziegel p95 (ms) | Ziegel p95 (ms) |
+| -------- | -----------------------: | -----------------: | --------------------: | --------------: |
+| English  |                    41.28 |               0.50 |                 60.20 |            0.77 |
+| German   |                    79.70 |               2.60 |                192.61 |            4.42 |
+| French   |                   214.75 |               3.00 |                288.04 |            4.30 |
 
-These are single runs on Linux x64 with four logical CPUs. A session can now reuse ranked suggestions for the two unchanged words, while each new word still requires a lookup and ranking. French is particularly slow on a new misspelling. Keep checking off the UI thread and discard stale results after edits. Repeated year edits alone understate this cost.
+These are single runs on Linux x64. Fast lexicon-based 1-edit and phonetic candidate ranking plus per-session suggestion memoization cut fresh-misspelling edit latency by roughly 30–80x across all three languages while keeping checking off the UI thread.

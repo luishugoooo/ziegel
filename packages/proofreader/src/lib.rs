@@ -167,19 +167,55 @@ impl Default for Options {
 }
 
 #[derive(Default, Debug, Clone)]
-pub struct Vocabulary(HashSet<String>);
+pub struct Vocabulary {
+    words: Arc<HashSet<String>>,
+    parent: Option<Arc<Vocabulary>>,
+}
 
 impl Vocabulary {
+    pub fn with_parent(parent: Arc<Vocabulary>) -> Self {
+        Self {
+            words: Arc::new(HashSet::new()),
+            parent: Some(parent),
+        }
+    }
+
+    /// Combine a cached base vocabulary with a cached overlay in O(1) without
+    /// cloning or re-hashing either set.
+    pub fn layered(parent: Arc<Vocabulary>, overlay: Arc<Vocabulary>) -> Self {
+        debug_assert!(overlay.parent.is_none());
+        Self {
+            words: Arc::clone(&overlay.words),
+            parent: Some(parent),
+        }
+    }
+
     pub fn insert(&mut self, word: &str) {
-        self.0.insert(lookup(word.trim()));
+        Arc::make_mut(&mut self.words).insert(lookup(word.trim()));
     }
 
     pub fn remove(&mut self, word: &str) -> bool {
-        self.0.remove(&lookup(word.trim()))
+        Arc::make_mut(&mut self.words).remove(&lookup(word.trim()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.parent.as_ref().is_none_or(|p| p.is_empty())
     }
 
     pub fn contains(&self, word: &str) -> bool {
-        self.0.contains(&lookup(word))
+        if self.is_empty() {
+            return false;
+        }
+        let normalized = lookup(word);
+        self.contains_normalized(&normalized)
+    }
+
+    fn contains_normalized(&self, normalized: &str) -> bool {
+        self.words.contains(normalized)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.contains_normalized(normalized))
     }
 }
 
@@ -370,6 +406,57 @@ impl Session {
     }
 }
 
+fn is_word_body_char(ch: char) -> bool {
+    ch.is_alphabetic() || matches!(ch as u32, 0x0300..=0x036F)
+}
+
+fn enclosing_word_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start;
+    while let Some(ch) = text[..start].chars().next_back() {
+        let prev = start - ch.len_utf8();
+        if is_word_body_char(ch)
+            || (matches!(ch, '-' | '\'' | '’')
+                && text[..prev]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_word_body_char))
+        {
+            start = prev;
+        } else {
+            break;
+        }
+    }
+    let mut end = range.end;
+    while let Some(ch) = text[end..].chars().next() {
+        let next = end + ch.len_utf8();
+        if is_word_body_char(ch)
+            || (matches!(ch, '-' | '\'' | '’')
+                && text[next..].chars().next().is_some_and(is_word_body_char))
+        {
+            end = next;
+        } else {
+            break;
+        }
+    }
+    start..end
+}
+
+fn in_vocabulary_with_context(
+    pack: &dyn LanguagePack,
+    text: &str,
+    range: Range<usize>,
+    vocabulary: &Vocabulary,
+) -> bool {
+    if vocabulary.is_empty() {
+        return false;
+    }
+    if pack.in_vocabulary(&text[range.clone()], vocabulary) {
+        return true;
+    }
+    let enclosing = enclosing_word_range(text, range.clone());
+    enclosing != range && pack.in_vocabulary(&text[enclosing], vocabulary)
+}
+
 fn select<'a>(
     prefix: &str,
     text: &str,
@@ -398,7 +485,7 @@ fn select<'a>(
                 .cursor
                 .is_some_and(|p| (base + f.range.start..=base + f.range.end).contains(&p))
             || (matches!(f.kind, Kind::Spelling | Kind::Capitalization)
-                && pack.in_vocabulary(&text[f.range.clone()], &options.vocabulary))
+                && in_vocabulary_with_context(pack, text, f.range.clone(), &options.vocabulary))
         {
             continue;
         }
