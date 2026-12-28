@@ -8,6 +8,7 @@ import {
 import { EditorView } from '@codemirror/view';
 import {
   applyChangesToLoroText,
+  COLLAB_LABEL_DURATION_MS,
   collaboratorColor,
   collaboratorInitials,
   collabRemoteAnnotation,
@@ -33,6 +34,7 @@ export interface CollabMirrorOptions {
   user?: { id: string; name: string };
   clientKey?: string;
   debounceMs?: number;
+  now?: () => number;
   remoteAnnotation?: Annotation<boolean>;
   onLocalDelta: (delta: Uint8Array) => void | Promise<void>;
   onLocalEphemeral: (payload: Uint8Array) => void;
@@ -90,6 +92,7 @@ function parseCursorEntry(
   doc: LoroDoc,
   text: LoroText,
   visible: Map<string, RelativeSelection>,
+  receivedAt: number,
 ): RemoteCursorState | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
@@ -135,7 +138,7 @@ function parseCursorEntry(
     color: collaboratorColor(record.userId),
     anchor,
     head,
-    updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
+    receivedAt,
   };
 }
 
@@ -154,11 +157,28 @@ export function createCollabMirror(
 
   let doc = createDoc(options.initialSnapshot);
   let text = doc.getText('text');
+  const now = options.now ?? Date.now;
   const ephemeral = new EphemeralStore(30_000);
   const visibleSelections = new Map<string, RelativeSelection>();
+  const receivedAtByKey = new Map<string, number>();
   const clientKey = options.clientKey ?? crypto.randomUUID();
   const debounceMs = options.debounceMs ?? 45;
   const readOnlyCompartment = new Compartment();
+
+  const unsubscribeEphemeral = ephemeral.subscribe((event) => {
+    if (event.by === 'local') return;
+    const timestamp = now();
+    for (const key of event.added) {
+      if (key !== clientKey) receivedAtByKey.set(key, timestamp);
+    }
+    for (const key of event.updated) {
+      if (key !== clientKey) receivedAtByKey.set(key, timestamp);
+    }
+    for (const key of event.removed) {
+      receivedAtByKey.delete(key);
+      visibleSelections.delete(key);
+    }
+  });
 
   let attachedView: EditorView | undefined;
   let lastSentVersion: VersionVector = doc.oplogVersion();
@@ -182,6 +202,7 @@ export function createCollabMirror(
     text.free();
     doc.free();
     lastSentVersion.free();
+    unsubscribeEphemeral();
     ephemeral.destroy();
   }
 
@@ -219,13 +240,44 @@ export function createCollabMirror(
     for (const key of visibleSelections.keys()) {
       if (!Object.hasOwn(states, key)) visibleSelections.delete(key);
     }
+    for (const key of receivedAtByKey.keys()) {
+      if (!Object.hasOwn(states, key)) receivedAtByKey.delete(key);
+    }
     const cursors: RemoteCursorState[] = [];
     for (const [key, value] of Object.entries(states)) {
       if (key === clientKey) continue;
-      const parsed = parseCursorEntry(key, value, doc, text, visibleSelections);
+      const parsed = parseCursorEntry(
+        key,
+        value,
+        doc,
+        text,
+        visibleSelections,
+        receivedAtByKey.get(key) ?? 0,
+      );
       if (parsed) cursors.push(parsed);
     }
     return cursors;
+  }
+
+  function scheduleLabelHide() {
+    clearTimeout(labelHideTimer);
+    labelHideTimer = undefined;
+    if (destroyed) return;
+    const currentTime = now();
+    let nextDelay: number | undefined;
+    for (const timestamp of receivedAtByKey.values()) {
+      const remaining = timestamp + COLLAB_LABEL_DURATION_MS - currentTime;
+      if (remaining > 0) {
+        nextDelay =
+          nextDelay === undefined ? remaining : Math.min(nextDelay, remaining);
+      }
+    }
+    if (nextDelay === undefined) return;
+    labelHideTimer = setTimeout(() => {
+      labelHideTimer = undefined;
+      refreshPresenceDecorations();
+      scheduleLabelHide();
+    }, nextDelay + 50);
   }
 
   function refreshPresenceDecorations() {
@@ -307,7 +359,7 @@ export function createCollabMirror(
       frontiers: encodeFrontiers(doc.frontiers()),
       relativeAnchor,
       ...(head === anchor ? {} : { relativeHead }),
-      updatedAt: Date.now(),
+      updatedAt: now(),
     });
     const encoded = ephemeral.encode(clientKey);
     if (encoded.byteLength > 0) options.onLocalEphemeral(encoded);
@@ -335,7 +387,7 @@ export function createCollabMirror(
 
   const extension: Extension = [
     readOnlyCompartment.of(EditorState.readOnly.of(options.readOnly)),
-    remoteCursorDecorations(getRemoteCursors),
+    remoteCursorDecorations(getRemoteCursors, now),
     listener,
   ];
 
@@ -404,11 +456,7 @@ export function createCollabMirror(
       if (destroyed || payload.byteLength === 0) return;
       ephemeral.apply(payload);
       refreshPresenceDecorations();
-      clearTimeout(labelHideTimer);
-      labelHideTimer = setTimeout(() => {
-        labelHideTimer = undefined;
-        refreshPresenceDecorations();
-      }, 2600);
+      scheduleLabelHide();
       clearTimeout(staleTimer);
       staleTimer = setTimeout(() => {
         staleTimer = undefined;

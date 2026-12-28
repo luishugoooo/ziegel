@@ -133,7 +133,7 @@ export function mountDesktop() {
         color: 'red',
         anchor: 1,
         head: 3,
-        updatedAt: Date.now(),
+        receivedAt: Date.now(),
       },
     ]),
   });

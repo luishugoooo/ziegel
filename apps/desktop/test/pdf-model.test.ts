@@ -5,6 +5,7 @@ import {
   freehandPathLength,
   highlightLineRects,
   hitTestFreehandHighlight,
+  isPdfRenderCancelled,
   MAX_ZOOM,
   MIN_ZOOM,
   pdfPageLabel,
@@ -202,5 +203,25 @@ describe('freehand highlight geometry', () => {
     expect(hitTestFreehandHighlight(800, 500, squareLoop, 90, 1000, 1000)).toBe(
       true,
     );
+  });
+});
+
+describe('isPdfRenderCancelled', () => {
+  it('recognizes PDF.js cancellation exceptions and ignores real render errors', () => {
+    const cancelled = new Error('Rendering cancelled, page 4');
+    cancelled.name = 'RenderingCancelledException';
+    expect(isPdfRenderCancelled(cancelled)).toBe(true);
+
+    const aborted = new Error('TextLayer task cancelled.');
+    aborted.name = 'AbortException';
+    expect(isPdfRenderCancelled(aborted)).toBe(true);
+
+    expect(isPdfRenderCancelled({ name: 'RenderingCancelledException' })).toBe(
+      true,
+    );
+    expect(isPdfRenderCancelled(new Error('Corrupt font stream'))).toBe(false);
+    expect(isPdfRenderCancelled(null)).toBe(false);
+    expect(isPdfRenderCancelled(undefined)).toBe(false);
+    expect(isPdfRenderCancelled('RenderingCancelledException')).toBe(false);
   });
 });

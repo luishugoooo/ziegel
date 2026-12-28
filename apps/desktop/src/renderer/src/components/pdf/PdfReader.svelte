@@ -435,12 +435,20 @@
     }
     candidates.sort((a, b) => Math.abs(b - anchor) - Math.abs(a - anchor));
     let excess = pages.size - MAX_CACHED_PAGES;
+    const evicted: Array<{ key: number; page: PDFPageProxy }> = [];
     for (const key of candidates) {
       if (excess <= 0) break;
       const page = pages.get(key);
       pages.delete(key);
-      page?.cleanup();
+      if (page) evicted.push({ key, page });
       excess--;
+    }
+    if (evicted.length) {
+      void tick().then(() => {
+        for (const { key, page } of evicted) {
+          if (pages.get(key) !== page) page.cleanup();
+        }
+      });
     }
   }
 

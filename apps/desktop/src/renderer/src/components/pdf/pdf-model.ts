@@ -516,6 +516,16 @@ export function schedulePdfRender(start: () => Promise<void>) {
   };
 }
 
+export function isPdfRenderCancelled(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error.name === 'RenderingCancelledException' ||
+      error.name === 'AbortException')
+  );
+}
+
 export interface FindHit {
   page: number;
   start: number;
