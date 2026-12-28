@@ -278,6 +278,10 @@ describe('typst-template generator', () => {
     expect(apa.course).toBe('HIST-101');
     expect(apa.lecturer).toBe('Dr. Smith');
     expect(apa.language).toBe('fr');
+    expect(apa.wordCount).toBe(false);
+    expect(
+      applyTemplatePreset({ ...base, wordCount: true }, 'apa').wordCount,
+    ).toBe(true);
     expect(apa.titleLayout).toBe('page');
     expect(apa.paperSize).toBe('us-letter');
     expect(apa.margin).toBe('1in');
@@ -364,6 +368,40 @@ describe('typst-template generator', () => {
     expect(escapeTypstContent('= Heading')).toBe('\\= Heading');
     // Normal slashes like academic year stay readable and unescaped
     expect(escapeTypstContent('2026/27')).toBe('2026/27');
+  });
+
+  test('generates an optional manual word count field initialized to 0', () => {
+    const inlineDefault = generateTypstTemplate(
+      createDefaultTemplateOptions({ title: 'Essay' }),
+    );
+    expect(inlineDefault).not.toContain('Word count');
+
+    const inlineWithCount = generateTypstTemplate(
+      createDefaultTemplateOptions({ title: 'Essay', wordCount: true }),
+    );
+    expect(inlineWithCount).toContain('Word count: 0');
+
+    const pageWithCount = generateTypstTemplate(
+      createDefaultTemplateOptions({
+        title: 'Hausarbeit',
+        titleLayout: 'page',
+        language: 'de',
+        dateMode: 'custom',
+        customDate: '28.12.2026',
+        wordCount: true,
+      }),
+    );
+    expect(pageWithCount).toContain('[*Datum*], [28.12.2026],');
+    expect(pageWithCount).toContain('[*Wortzahl*], [0],');
+
+    const split = generateTypstTemplateFiles(
+      'typst/main.typ',
+      createDefaultTemplateOptions({ title: 'Essay', wordCount: true }),
+    );
+    expect(split.content).toContain('  word-count: 0,\n');
+    expect(split.components[0].content).toContain('  word-count: none,');
+    expect(split.components[0].content).toContain('  word-count: word-count,');
+    expect(split.components[1].content).toContain('  word-count: none,');
   });
 });
 
@@ -810,6 +848,74 @@ describe('typst-template compilation with bundled Tinymist', () => {
           'This paper investigates Typst templates.',
         );
       }
+    },
+  );
+
+  test.skipIf(!existsSync(bundled))(
+    'renders, updates, and hides the manual word count field in inline and title page layouts',
+    async () => {
+      for (const titleLayout of ['inline', 'page'] as const) {
+        const options = createDefaultTemplateOptions({
+          title: 'Word Count Paper',
+          titleLayout,
+          wordCount: true,
+          bibliography: false,
+          starterSections: 'minimal',
+        });
+
+        const initial = await templatePageText(options);
+        const initialText = initial[0].join(' ');
+        expect(initialText).toContain('Word count');
+        expect(initialText).toContain('0');
+
+        const updatedInt = await templatePageText(options, (code) =>
+          code.replace('  word-count: 0,', '  word-count: 2450,'),
+        );
+        expect(updatedInt[0].join(' ')).toContain('2450');
+
+        const updatedStr = await templatePageText(options, (code) =>
+          code.replace('  word-count: 0,', '  word-count: "2,450",'),
+        );
+        expect(updatedStr[0].join(' ')).toContain('2,450');
+
+        const updatedContent = await templatePageText(options, (code) =>
+          code.replace('  word-count: 0,', '  word-count: [2,500 *words*],'),
+        );
+        expect(updatedContent[0].join(' ')).toContain('2,500 words');
+
+        for (const replacement of [
+          '  word-count: none,',
+          '  word-count: false,',
+          '',
+        ]) {
+          const hidden = await templatePageText(options, (code) =>
+            code.replace('  word-count: 0,', replacement),
+          );
+          expect(hidden[0].join(' ')).not.toContain('Word count');
+        }
+
+        const singleFile = generateTypstTemplate({
+          ...options,
+          splitComponents: false,
+        });
+        expect(await compileTemplate(singleFile)).toEqual({
+          success: true,
+          diagnostics: [],
+        });
+      }
+
+      const german = await templatePageText(
+        createDefaultTemplateOptions({
+          title: 'Hausarbeit',
+          titleLayout: 'page',
+          language: 'de',
+          wordCount: true,
+          bibliography: false,
+          starterSections: 'minimal',
+        }),
+      );
+      expect(german[0].join(' ')).toContain('Wortzahl');
+      expect(german[0].join(' ')).toContain('0');
     },
   );
 
