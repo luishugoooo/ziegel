@@ -176,7 +176,7 @@ test('will-quit prevents first termination, runs cleanup once, and re-enters app
   expect(events).toEqual(['dispose:start']);
 
   releaseDispose?.();
-  await Bun.sleep(0);
+  await Bun.sleep(10);
   expect(events).toEqual(['dispose:start', 'dispose:end', 'finalize', 'quit']);
   expect(quitCalls).toBe(1);
 
@@ -187,7 +187,49 @@ test('will-quit prevents first termination, runs cleanup once, and re-enters app
   expect(quitCalls).toBe(1);
 });
 
-test('will-quit still completes quit when async cleanup fails or times out', async () => {
+test('will-quit defers app.quit() past the microtask checkpoint so Electron does not ignore it', async () => {
+  let isQuitting = false;
+  let didShutdown = false;
+  let ignoredQuits = 0;
+
+  const onWillQuit = createWillQuitHandler({
+    disposeAsync: async () => {},
+    finalize: () => {},
+    quit: () => {
+      if (isQuitting) {
+        ignoredQuits++;
+        return;
+      }
+      isQuitting = true;
+      let prevented = false;
+      onWillQuit({ preventDefault: () => (prevented = true) });
+      if (prevented) {
+        isQuitting = false;
+      } else {
+        didShutdown = true;
+      }
+    },
+    timeoutMs: 1_000,
+  });
+
+  // Mirror Electron's Browser::NotifyAndShutdown(): is_quitting_ remains true
+  // through Emit('will-quit') and its V8 microtask checkpoint before being
+  // cleared when preventDefault() was called.
+  isQuitting = true;
+  let prevented = false;
+  onWillQuit({ preventDefault: () => (prevented = true) });
+  expect(prevented).toBe(true);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  expect(ignoredQuits).toBe(0);
+  expect(didShutdown).toBe(false);
+  isQuitting = false;
+
+  await Bun.sleep(10);
+  expect(ignoredQuits).toBe(0);
+  expect(didShutdown).toBe(true);
+});
+
+test('will-quit still completes quit when async cleanup fails, throws synchronously, or times out', async () => {
   let quitCalls = 0;
   const onWillQuitReject = createWillQuitHandler({
     disposeAsync: async () => {
@@ -209,6 +251,21 @@ test('will-quit still completes quit when async cleanup fails or times out', asy
   let preventedAfter = false;
   onWillQuitReject({ preventDefault: () => (preventedAfter = true) });
   expect(preventedAfter).toBe(false);
+
+  let syncThrowQuits = 0;
+  const onWillQuitSyncThrow = createWillQuitHandler({
+    disposeAsync: () => {
+      throw new Error('sync failure');
+    },
+    finalize: () => {},
+    quit: () => {
+      syncThrowQuits++;
+    },
+    timeoutMs: 1_000,
+  });
+  onWillQuitSyncThrow({ preventDefault: () => {} });
+  await Bun.sleep(10);
+  expect(syncThrowQuits).toBe(1);
 
   // Hanging cleanup falls back to timeout so quit never hangs forever.
   let timeoutQuits = 0;
