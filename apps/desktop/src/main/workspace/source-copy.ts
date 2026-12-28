@@ -29,6 +29,7 @@ import {
   now,
   type OpenWorkspace,
   readIfPresent,
+  safeFilenameStem,
   sortedUniqueIds,
   type WorkspaceCommands,
   WorkspaceDraft,
@@ -41,6 +42,7 @@ export interface EnsureSourceOptions {
   collectionIds?: string[];
   highlightMode: SourceHighlightCopyMode;
   forceDuplicate?: boolean;
+  skipDuplicateHighlights?: boolean;
   /** Map citekey for any matched duplicate (used when rewriting notes/Typst). */
   mapNonExactDuplicateCitekey?: boolean;
   /** Add requested collectionIds to an existing duplicate source in destination. */
@@ -64,6 +66,8 @@ function sameHighlightContent(
   return (
     existing.attachmentSha256 === remappedSha256 &&
     existing.text === candidate.text &&
+    existing.color === candidate.color &&
+    existing.section === candidate.section &&
     (existing.annotation ?? '') === (candidate.annotation ?? '') &&
     isDeepStrictEqual(existing.anchor, candidate.anchor)
   );
@@ -96,7 +100,7 @@ export class SourceCopySession {
     private readonly ensureAvailable?: (
       workspacePath: string,
       attachmentPath: string,
-    ) => Promise<void>,
+    ) => Promise<string | undefined>,
     usedPaths: Set<string> = new Set(),
   ) {
     this.usedPaths = usedPaths;
@@ -125,7 +129,8 @@ export class SourceCopySession {
     ensureAvailable?: (
       workspacePath: string,
       attachmentPath: string,
-    ) => Promise<void>,
+    ) => Promise<string | undefined>,
+    reservedPaths: readonly string[] = [],
   ): Promise<SourceCopySession> {
     const directory = await workspacePath(
       destination.path,
@@ -138,6 +143,8 @@ export class SourceCopySession {
         (name) => join(directory, name).toLowerCase(),
       ),
     );
+    for (const path of reservedPaths)
+      usedPaths.add(join(destination.path, path).toLowerCase());
     for (const existing of draft.data.sources) {
       for (const file of sourceAttachments(existing)) {
         usedPaths.add(
@@ -161,13 +168,17 @@ export class SourceCopySession {
     destSource: Pick<SourceItem, 'id' | 'citekey' | 'title' | 'url'>,
   ): Promise<SourceAttachment> {
     const originalHash = originalAttachment.sha256;
-    const attachmentFile = await workspacePath(
+    let attachmentFile = await workspacePath(
       this.origin.path,
       originalAttachment.path,
       'sources',
     );
     if (!(await fileInfo(attachmentFile))) {
-      await this.ensureAvailable?.(this.origin.path, originalAttachment.path);
+      attachmentFile =
+        (await this.ensureAvailable?.(
+          this.origin.path,
+          originalAttachment.path,
+        )) || attachmentFile;
     }
     if (!(await fileInfo(attachmentFile))) {
       throw new Error(
@@ -177,7 +188,7 @@ export class SourceCopySession {
     const ext = attachmentExtensionForKind(originalAttachment.kind);
     const target = await availableCaseInsensitiveCopyPath(
       this.destination.path,
-      `sources/${destSource.citekey}${ext}`,
+      `sources/${safeFilenameStem(destSource.citekey, destSource.id)}${ext}`,
       'sources',
       this.usedPaths,
       destSource.id,
@@ -260,7 +271,7 @@ export class SourceCopySession {
     original: SourceItem,
     destSource: SourceItem,
     mode: SourceHighlightCopyMode,
-    remappedHashes?: Map<string, string>,
+    remappedHashes = new Map<string, string>(),
   ): Promise<number> {
     const requested = this.selectHighlights(original, mode);
     if (!requested.length) return 0;
@@ -277,7 +288,7 @@ export class SourceCopySession {
     for (const highlight of requested) {
       if (this.highlightIdMap.has(highlight.id)) continue;
       let targetSha =
-        remappedHashes?.get(highlight.attachmentSha256) ??
+        remappedHashes.get(highlight.attachmentSha256) ??
         highlight.attachmentSha256;
 
       // Ensure the destination source owns the attachment anchored by this highlight.
@@ -301,7 +312,7 @@ export class SourceCopySession {
             this.sourceByHash.set(copiedAtt.sha256, target);
           }
           targetSha = copiedAtt.sha256;
-          remappedHashes?.set(originAtt.sha256, copiedAtt.sha256);
+          remappedHashes.set(originAtt.sha256, copiedAtt.sha256);
         }
       }
 
@@ -386,14 +397,13 @@ export class SourceCopySession {
             confidence: 'exact' as const,
             existingSourceId: exactByHash.id,
           }
-        : (this.duplicates.match(original) ??
-          (exactByOrigin
-            ? {
-                reason: 'Already copied from this workspace',
-                confidence: 'exact' as const,
-                existingSourceId: exactByOrigin.id,
-              }
-            : undefined));
+        : exactByOrigin
+          ? {
+              reason: 'Already copied from this workspace',
+              confidence: 'exact' as const,
+              existingSourceId: exactByOrigin.id,
+            }
+          : this.duplicates.match(original);
 
       if (match) {
         let existing = findById(
@@ -417,11 +427,14 @@ export class SourceCopySession {
             existing.updatedAt = now();
           }
         }
-        await this.ensureHighlightsOnDestination(
-          original,
-          existing,
-          opts.highlightMode,
-        );
+        if (!opts.skipDuplicateHighlights) {
+          await this.ensureHighlightsOnDestination(
+            original,
+            existing,
+            opts.highlightMode,
+          );
+        }
+        existing = this.draft.upserts.get(existing.id) ?? existing;
         this.sourceIdMap.set(originSourceId, existing);
         this.skipped.push({
           sourceId: originSourceId,
@@ -566,7 +579,10 @@ export function copySourcesFromWorkspace(
       fromWorkspace,
       destination,
       draft,
-      options.ensureAvailable,
+      async (path, file) => {
+        await options.ensureAvailable?.(path, file);
+        return undefined;
+      },
     );
     try {
       for (const sourceId of new Set(input.sourceIds)) {
@@ -575,6 +591,7 @@ export function copySourcesFromWorkspace(
             targetCollectionId === undefined ? [] : [targetCollectionId],
           highlightMode: includeHighlights ? 'all' : 'none',
           forceDuplicate,
+          skipDuplicateHighlights: true,
         });
       }
       if (session.copied.length) {

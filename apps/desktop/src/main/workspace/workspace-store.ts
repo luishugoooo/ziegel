@@ -651,7 +651,20 @@ export class WorkspaceStore {
   async rememberNewWorkspace(
     root: string,
     meta: WorkspaceData['meta'],
+    activate = true,
   ): Promise<void> {
+    if (!activate) {
+      // The first registry entry determines which workspace opens on launch.
+      const entries = await this.registry();
+      entries.splice(1, 0, {
+        id: meta.id,
+        name: meta.name,
+        path: root,
+        lastOpenedAt: now(),
+      });
+      await atomicWrite(this.registryPath, json(entries));
+      return;
+    }
     try {
       await atomicWrite(
         this.registryPath,

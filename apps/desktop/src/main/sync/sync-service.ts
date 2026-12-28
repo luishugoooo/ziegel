@@ -208,6 +208,18 @@ export class SyncService {
         inactiveCommitted: (_workspaceId, workspacePath) => {
           void this.flushInactiveWorkspace(workspacePath).catch(() => {});
         },
+        // Copy runs inside the manager queue. Read lazy files straight from
+        // the blob cache instead of waiting for a queued projection.
+        cachedCopyBlob: async (path, relative) => {
+          const link = this.active;
+          if (link?.session.storage.root !== path) return;
+          const entry = manifestBlobs(link.session.getProjection()).find(
+            (blob) => blob.path === relative,
+          );
+          if (!entry) return;
+          await this.cacheBlob(link, entry.blobId);
+          return link.session.storage.blobPath(entry.blobId);
+        },
         ensureAttachmentAvailable: async (path, attachmentPath) => {
           const link = this.active;
           if (link?.session.storage.root === path)
@@ -429,6 +441,7 @@ export class SyncService {
       .catch(() => undefined);
     if (revision !== this.authRevision) return this.getAccount();
     await this.options.authStore.clear();
+    await this.stopInactiveFlushes();
     this.staging?.abort();
     if (this.active) {
       await this.stop(this.active);
@@ -840,6 +853,7 @@ export class SyncService {
   /** Leaves local persistence and ingestion running while transport is offline. */
   async setOnline(online: boolean) {
     this.pausedTransport = !online;
+    if (!online) await this.stopInactiveFlushes();
     const link = this.active;
     if (!link) return;
     if (online) await this.connect(link);
@@ -1058,6 +1072,14 @@ export class SyncService {
     }
   }
 
+  private async stopInactiveFlushes() {
+    for (const entry of this.inactiveFlushes.values()) {
+      entry.rerun = false;
+      entry.abort.abort();
+    }
+    await this.waitForInactiveFlushes();
+  }
+
   private async cancelInactiveFlush(workspacePath: string): Promise<void> {
     while (true) {
       const entry = this.inactiveFlushes.get(workspacePath);
@@ -1080,6 +1102,7 @@ export class SyncService {
     let session: LocalSyncSession | undefined;
     let client: SyncClient | undefined;
     let blobs: WorkspaceBlobs | undefined;
+    const uploads = new Set<Promise<void>>();
     let flushed = false;
     try {
       const config = await storage.loadConfig();
@@ -1114,26 +1137,12 @@ export class SyncService {
       );
       blobs = activeBlobs;
 
-      let settled = false;
-      let isReady = false;
       let resolveDone!: (value: boolean) => void;
       const done = new Promise<boolean>((resolve) => {
-        resolveDone = (value) => {
-          if (settled) return;
-          settled = true;
-          resolve(value);
-        };
+        resolveDone = resolve;
       });
       const onAbort = () => resolveDone(false);
       abort.signal.addEventListener('abort', onAbort, { once: true });
-
-      const checkDrained = async () => {
-        if (settled || abort.signal.aborted || !isReady) return;
-        const remaining = await storage
-          .listOutbox(config.remoteWorkspaceId, true)
-          .catch(() => undefined);
-        if (remaining && remaining.length === 0) resolveDone(true);
-      };
 
       try {
         client = this.makeClient(storage, config, http, {
@@ -1143,29 +1152,48 @@ export class SyncService {
             !this.pausedTransport &&
             activeSession.canPush,
           prepareSend: async (entry, signal, generation) => {
-            await activeBlobs.upload(entry.blobIds ?? [], signal, generation);
+            const upload = activeBlobs.upload(
+              entry.blobIds ??
+                manifestBlobs(activeSession.getProjection()).map(
+                  ({ blobId }) => blobId,
+                ),
+              signal,
+              generation,
+            );
+            uploads.add(upload);
+            try {
+              await upload;
+            } finally {
+              uploads.delete(upload);
+            }
           },
           replica: {
             loadCursor: (docId) => storage.loadCursor(docId),
-            commit: (docId, frame, signal) =>
-              abortable(
-                activeSession.commitRemote(docId, frame.payload, frame),
-                signal,
-              ),
+            commit: (docId, frame, signal) => {
+              // drain() must wait for the actual durable write before freeing Loro.
+              signal.throwIfAborted();
+              return activeSession.commitRemote(docId, frame.payload, frame);
+            },
             onReady: () => {},
           },
           onPendingWork: (count) => {
-            if (count === 0) void checkDrained();
+            if (count === 0) resolveDone(true);
           },
           onState: (state) => {
             if (state.status === 'ready') {
-              isReady = true;
-              void checkDrained();
+              if (config.role !== state.role) {
+                config.role = state.role;
+                void storage.saveConfig(config).catch(() => resolveDone(false));
+              }
+              if (state.role === 'viewer') resolveDone(false);
+            } else if (state.status === 'fenced-update-required') {
+              config.updateRequired = true;
+              void storage.saveConfig(config).catch(() => {});
+              resolveDone(false);
             } else if (
               state.status === 'backoff' ||
               state.status === 'revoked' ||
               state.status === 'billing-paused' ||
-              state.status === 'fenced-update-required' ||
               state.status === 'failed'
             ) {
               resolveDone(false);
@@ -1186,7 +1214,12 @@ export class SyncService {
       clearTimeout(timer);
       abort.abort();
       client?.stop();
-      await Promise.allSettled([client?.drain(), blobs?.drain()]);
+      await Promise.allSettled([
+        client?.drain(),
+        blobs?.drain(),
+        ...uploads,
+        storage.drainConfig(),
+      ]);
       if (flushed && session && !this.disposed) {
         await session.workspaceCachedBlobs().catch(() => {});
       }
@@ -1200,11 +1233,7 @@ export class SyncService {
     this.stopBillingPoll();
     this.stopSessionRefresh();
     this.staging?.abort();
-    for (const entry of this.inactiveFlushes.values()) {
-      entry.rerun = false;
-      entry.abort.abort();
-    }
-    await this.waitForInactiveFlushes();
+    await this.stopInactiveFlushes();
     const link = this.active;
     this.active = undefined;
     if (link) await this.stop(link);

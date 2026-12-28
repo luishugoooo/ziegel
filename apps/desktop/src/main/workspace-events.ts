@@ -133,15 +133,21 @@ export interface WorkspaceCommand extends WorkspaceMutationBase {
 /** Commit authorities run inside the workspace queue and cannot enter it again. */
 export interface WorkspaceMutationObserver {
   commit?: (command: WorkspaceCommand, data: WorkspaceData) => Promise<boolean>;
+  cachedCopyBlob?: (
+    workspacePath: string,
+    path: string,
+  ) => Promise<string | undefined>;
   ensureAttachmentAvailable?: (
     workspacePath: string,
     attachmentPath: string,
   ) => Promise<void>;
   assertWritable?: (workspaceId: string, workspacePath: string) => void;
+  /** Release background transports before the manager loads a draft or deletes the folder. */
+  beforeInactiveWrite?: (workspacePath: string) => void | Promise<void>;
   assertInactiveWritable?: (
     workspaceId: string,
     workspacePath: string,
-  ) => void | Promise<void>;
+  ) => Promise<{ data: WorkspaceData; reservedPaths: string[] } | undefined>;
   /** Runs in the serialized queue before opening reads the workspace files. */
   onWorkspaceOpening?: (context: {
     workspaceId?: string;

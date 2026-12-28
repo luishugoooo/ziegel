@@ -1042,9 +1042,11 @@ export class WorkspaceManager {
       metadataChanged,
     };
     const cacheDir = join(workspace.path, '.ziegel', 'cache') + sep;
-    const workspaceFiles = pending.filter(
-      ({ path }) => !path.startsWith(cacheDir),
-    );
+    // Derived files participate in plain file transactions, but never enter Loro.
+    const bibliography = join(workspace.path, 'references.bib');
+    const auxiliary = ({ path }: FileChange) =>
+      path.startsWith(cacheDir) || path === bibliography;
+    const workspaceFiles = pending.filter((file) => !auxiliary(file));
     let synced = false;
     for (const observer of this.mutationObservers) {
       if (
@@ -1064,9 +1066,7 @@ export class WorkspaceManager {
       }
     }
     if (synced) {
-      const auxiliaryFiles = pending.filter(({ path }) =>
-        path.startsWith(cacheDir),
-      );
+      const auxiliaryFiles = pending.filter(auxiliary);
       await commitFiles(workspace.path, auxiliaryFiles).catch(console.warn);
     } else if (changes?.writePlain) await changes.writePlain();
     else await commitFiles(workspace.path, pending);
@@ -1237,7 +1237,7 @@ export class WorkspaceManager {
 
   openRecent(workspaceId: string): Promise<WorkspaceSnapshot> {
     return this.run(async () =>
-      this.activate(await this.resolveWorkspace(workspaceId, true)),
+      this.activate(await this.resolveWorkspace(workspaceId, 'open')),
     );
   }
 
@@ -1245,7 +1245,7 @@ export class WorkspaceManager {
     return this.run(async () => {
       const targetId = workspaceId ?? (await this.store.registry())[0]?.id;
       if (!targetId) return null;
-      return this.activate(await this.resolveWorkspace(targetId, true));
+      return this.activate(await this.resolveWorkspace(targetId, 'open'));
     });
   }
 
@@ -1272,20 +1272,28 @@ export class WorkspaceManager {
 
   private async resolveWorkspace(
     workspaceId?: string,
-    opening = false,
+    access: 'read' | 'open' | 'write' = 'read',
   ): Promise<OpenWorkspace> {
     if (!workspaceId || this.active?.data.meta.id === workspaceId)
       return this.requireActive();
     const entry = (await this.store.registry()).find(
       ({ id }) => id === workspaceId,
     );
+    const load = async (path: string) => {
+      if (access === 'open') return this.loadForOpening(path, workspaceId);
+      if (access === 'write') {
+        const root = await realpath(path);
+        for (const observer of this.mutationObservers)
+          await observer.beforeInactiveWrite?.(root);
+        return this.store.load(root);
+      }
+      return this.store.load(path);
+    };
     let workspace: OpenWorkspace | undefined;
     let loadError: unknown;
     if (entry) {
       try {
-        workspace = await (opening
-          ? this.loadForOpening(entry.path, workspaceId)
-          : this.store.load(entry.path));
+        workspace = await load(entry.path);
         if (workspace.data.meta.id === workspaceId) return workspace;
       } catch (error) {
         loadError = error;
@@ -1294,10 +1302,7 @@ export class WorkspaceManager {
     const discovered = (await this.store.discoverManagedWorkspaces()).find(
       ({ data }) => data.meta.id === workspaceId,
     );
-    if (discovered)
-      return opening
-        ? this.loadForOpening(discovered.path, workspaceId)
-        : this.store.load(discovered.path);
+    if (discovered) return load(discovered.path);
     if (workspace) throw new Error('The workspace in this folder has changed.');
     if (loadError && !isMissing(loadError)) throw loadError;
     throw new Error('Recent workspace not found.');
@@ -1370,7 +1375,7 @@ export class WorkspaceManager {
     dispose: (path: string) => Promise<boolean>,
   ): Promise<void> {
     return this.run(async () => {
-      const workspace = await this.resolveWorkspace(workspaceId);
+      const workspace = await this.resolveWorkspace(workspaceId, 'write');
       const entries = (await this.store.registry()).filter(
         ({ id }) => id !== workspaceId,
       );
@@ -2447,7 +2452,7 @@ export class WorkspaceManager {
     return copyToWorkspace(
       this.commands,
       {
-        resolve: (id) => this.resolveWorkspace(id),
+        resolve: (id) => this.resolveWorkspace(id, 'write'),
         createManagedUnactivated: async (name) => {
           const root = await this.store.ensureManagedRoot();
           const path = await this.store.allocateManagedDirectory(
@@ -2455,24 +2460,38 @@ export class WorkspaceManager {
             name,
             mkdir,
           );
-          return this.store.createUnactivated(path, name, false);
+          try {
+            return await this.store.createUnactivated(path, name, false);
+          } catch (error) {
+            await rm(path, { recursive: true, force: true });
+            throw error;
+          }
         },
         registerManagedWorkspace: (workspace) =>
-          this.store.rememberNewWorkspace(workspace.path, workspace.data.meta),
+          this.store.rememberNewWorkspace(
+            workspace.path,
+            workspace.data.meta,
+            false,
+          ),
         assertDestinationWritable: async (workspace) => {
           for (const observer of this.mutationObservers) {
-            await observer.assertInactiveWritable?.(
+            const state = await observer.assertInactiveWritable?.(
               workspace.data.meta.id,
               workspace.path,
             );
+            if (state) {
+              workspace.data = state.data;
+              return state.reservedPaths;
+            }
           }
         },
-        ensureAvailable: async (workspacePath, attachmentPath) => {
+        cachedCopyBlob: async (workspacePath, relative) => {
           for (const observer of this.mutationObservers) {
-            await observer.ensureAttachmentAvailable?.(
+            const cached = await observer.cachedCopyBlob?.(
               workspacePath,
-              attachmentPath,
+              relative,
             );
+            if (cached) return cached;
           }
         },
         pdfAttached: (id, sourceId) =>
@@ -2620,7 +2639,10 @@ export class WorkspaceManager {
 
   addSource(input: SourceInput, workspaceId?: string): Promise<SourceItem> {
     return this.run(async () =>
-      this.insertSource(await this.resolveWorkspace(workspaceId), input),
+      this.insertSource(
+        await this.resolveWorkspace(workspaceId, 'write'),
+        input,
+      ),
     );
   }
 
@@ -2685,7 +2707,10 @@ export class WorkspaceManager {
     upload?: { path: string; kind: 'pdf' | 'snapshot' },
   ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
     const workspace = await this.run(async () => {
-      const resolved = await this.resolveWorkspace(payload.workspaceId);
+      const resolved = await this.resolveWorkspace(
+        payload.workspaceId,
+        'write',
+      );
       this.assertWritable(resolved);
       return resolved;
     });
@@ -2824,7 +2849,10 @@ export class WorkspaceManager {
           source: SourceItem;
           status: 'imported' | 'upgraded' | 'duplicate';
         }> => {
-          const target = await this.resolveWorkspace(workspace.data.meta.id);
+          const target = await this.resolveWorkspace(
+            workspace.data.meta.id,
+            'write',
+          );
           this.assertWritable(target);
           const draft = new WorkspaceDraft(target);
           const { data } = draft;
