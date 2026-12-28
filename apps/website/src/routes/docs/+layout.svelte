@@ -37,6 +37,7 @@
       guides: [
         { href: '/docs/workspace', title: 'Workspaces' },
         { href: '/docs/sync', title: 'Sync & collaboration' },
+        { href: '/docs/cli', title: 'Command line' },
       ],
     },
   ];
@@ -135,6 +136,27 @@
     border-radius: 0.25rem;
     background: var(--muted);
     padding: 0.1em 0.3em;
+  }
+
+  article :global(pre) {
+    margin-top: 1rem;
+    max-width: 42rem;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--muted);
+    padding: 0.875rem 1rem;
+    font-family: var(--ziegel-font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+
+  article :global(pre code) {
+    overflow-wrap: normal;
+    border-radius: 0;
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
   }
 
   article :global(a) {

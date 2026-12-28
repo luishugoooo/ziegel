@@ -1,0 +1,39 @@
+# Command line
+
+Ziegel includes a `ziegel` command-line tool for working with your [workspaces](/docs/workspace) from the terminal—handy for quick searches, batch tasks or letting an AI assistant like Claude or Codex help with your research.
+
+## Get started
+
+Once you’ve opened the Ziegel desktop app, `ziegel` is set up for you automatically. Open your terminal and run `ziegel status` to check that it’s ready and see which workspace it’s pointing to.
+
+Run `ziegel --help` at any time to see all available commands, or add `--help` after any command (such as `ziegel sources add --help`) to see its options.
+
+## Pick a workspace
+
+By default, `ziegel` uses the workspace you’re currently inside in the terminal, or whichever workspace is active in Ziegel. To work on a different folder, pass `--workspace <folder>`.
+
+If Ziegel is open, changes appear in the app right away. If it’s closed, `ziegel` updates the workspace folder directly.
+
+## Try a quick workflow
+
+```sh
+ziegel create study
+cd study
+ziegel sources add --pdf ../paper.pdf --title "Field Methods" --author "Ada Jones" --year 2026 --citekey jones2026
+ziegel sources text jones2026 --page 2
+ziegel cite jones2026 --page 2 --format typst
+```
+
+## Work with papers, highlights and notes
+
+You can add papers from a PDF or look them up by DOI, arXiv ID, ISBN or link with `ziegel sources add --lookup <identifier>`, which checks online databases for the details.
+
+Read a paper’s text with `ziegel sources text <source>`—filter by `--page`, `--section` or `--query` to find the passage you need. To save a [highlight](/docs/highlights), pass the passage number from that output to `ziegel highlights add <source> --passage <number> --comment "Key result"`. Paste the returned `![[hl:ID]]` on its own line in a Markdown note to keep it linked live.
+
+You can also search your whole library with `ziegel search <query>`, format [citations](/docs/citations) with `ziegel cite <source>`, and update `references.bib` with `ziegel bib`.
+
+## Use with AI assistants
+
+Ziegel does not build generative AI into the app, so your workspace stays quiet and private. If you’d like to use an external assistant such as Claude, Codex or Antigravity on your files, run `ziegel init` inside your workspace.
+
+That creates a short `AGENTS.md` guide so the assistant knows how to edit your Markdown notes and Typst drafts directly while using `ziegel` for PDFs, references and highlights—without touching Ziegel’s internal files. For scripts and tools that prefer structured output, add `--json` to any command.
