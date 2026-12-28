@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
+import { MetaCrdtDoc, projectMetadata, TextCrdtDoc } from '@ziegel/sync-core';
 import {
   decodeFrame,
   encodeFrame,
@@ -69,6 +78,274 @@ function pdfHighlightInput(sha256: string, text: string, annotation?: string) {
 }
 
 describe('copyToWorkspace', () => {
+  test('keeps repeated embeds live on a metadata-only match and respects literal Markdown', async () => {
+    const { manager, scratch } = await createManager();
+    const dest = await manager.createManagedWorkspace('Destination');
+    const existing = await manager.addSource({
+      title: 'Already here',
+      doi: '10.1000/common',
+    });
+    await mkdir(join(dest.path, 'notes/assets'));
+    await writeFile(join(dest.path, 'notes/assets/plot 1.png'), OTHER_PNG);
+    const origin = await manager.createManagedWorkspace('Origin');
+    const pdf = join(scratch, 'input.pdf');
+    await writeFile(pdf, '%PDF-1.7\narticle');
+    const source = await manager.addSource({
+      title: 'Original',
+      doi: '10.1000/common',
+      localFilePath: pdf,
+    });
+    await manager.updateSource(source.id, { citekey: 'abc' });
+    const highlight = await manager.addHighlight(
+      source.id,
+      pdfHighlightInput(source.attachments[0].sha256, 'Public'),
+    );
+    const hidden = await manager.addHighlight(
+      source.id,
+      pdfHighlightInput(source.attachments[0].sha256, 'Private'),
+    );
+    const literal = 'user@abc.com @abcdef `[@abc]` [[@abc]]';
+    const privateLink = `ziegel://source/${source.id}?hl=${hidden.id}`;
+    const embed = `![[hl:${highlight.id}]]`;
+    await mkdir(join(origin.path, 'notes/assets'));
+    await writeFile(join(origin.path, 'notes/assets/plot 1.png'), SAMPLE_PNG);
+    await manager.createNote(
+      'notes/test.md',
+      [
+        '@abc [@abc]',
+        literal,
+        embed,
+        '',
+        embed,
+        '![Plot](assets/plot%201.png)',
+        '![Escape](../../notes/assets/plot%201.png)',
+        `[live](ziegel://source/${source.id}?hl=${highlight.id})`,
+        '```',
+        privateLink,
+        '@abc',
+        '```',
+      ].join('\n'),
+    );
+    const copy = () =>
+      manager.copyToWorkspace({
+        destination: { kind: 'existing', workspaceId: dest.workspace.meta.id },
+        selection: { kind: 'notes', notePaths: ['notes/test.md'] },
+      });
+    expect(await copy()).toMatchObject({
+      copiedSources: 0,
+      copiedHighlights: 1,
+      copiedNoteAssets: 1,
+    });
+    expect(await copy()).toMatchObject({
+      copiedSources: 0,
+      copiedHighlights: 0,
+    });
+    const [target] = await manager.listWorkspaceSources(dest.workspace.meta.id);
+    expect(target.id).toBe(existing.id);
+    expect(target.attachments).toHaveLength(1);
+    expect(target.highlights).toHaveLength(1);
+    const id = target.highlights[0].id;
+    const body = await readFile(join(dest.path, 'notes/test.md'), 'utf8');
+    expect(body.split(`![[hl:${id}]]`)).toHaveLength(3);
+    expect(body).toContain(`@${existing.citekey} [@${existing.citekey}]`);
+    expect(body).toContain(literal);
+    expect(body).toContain(privateLink);
+    expect(body).toContain(`[live](ziegel://source/${existing.id}?hl=${id})`);
+    expect(body).toContain('![Plot](assets/plot%201-copy.png)');
+    expect(body).toContain('![Escape](../../notes/assets/plot%201.png)');
+  });
+
+  test('preserves same-name siblings and overlapping child-first selections', async () => {
+    const { manager } = await createManager();
+    const origin = await manager.createManagedWorkspace('Library');
+    const parent = await manager.addCollection({ name: 'Root' });
+    const a = await manager.addCollection({
+      name: 'Same',
+      parentId: parent.id,
+    });
+    const b = await manager.addCollection({
+      name: 'Same',
+      parentId: parent.id,
+    });
+    await manager.addSource({ title: 'Both', collectionIds: [a.id, b.id] });
+    const selection = {
+      kind: 'sources' as const,
+      collectionIds: [b.id, parent.id],
+    };
+    const result = await manager.copyToWorkspace({
+      destination: { kind: 'new', name: 'Copy' },
+      selection,
+    });
+    expect(await manager.getLastOpenedWorkspaceId()).toBe(
+      origin.workspace.meta.id,
+    );
+    const workspaceId = result.destinationWorkspaceId;
+    const { collections } = await manager.listWorkspaceCollections(workspaceId);
+    expect(collections).toHaveLength(3);
+    expect(
+      collections.filter((c) => c.parentId === collections[0].id),
+    ).toHaveLength(2);
+    expect(
+      (await manager.listWorkspaceSources(workspaceId))[0].collectionIds,
+    ).toHaveLength(2);
+    expect(
+      (
+        await manager.copyToWorkspace({
+          destination: { kind: 'existing', workspaceId },
+          selection,
+        })
+      ).copiedCollections,
+    ).toBe(0);
+    const flat = await manager.copyToWorkspace({
+      destination: { kind: 'new', name: 'Flat' },
+      selection: { ...selection, collectionPlacement: { mode: 'root' } },
+    });
+    expect(flat.copiedCollections).toBe(0);
+    expect(
+      (await manager.listWorkspaceSources(flat.destinationWorkspaceId))[0]
+        .collectionIds,
+    ).toEqual([]);
+  });
+
+  test('a mixed pull leaves skipped duplicates unchanged', async () => {
+    const { manager, scratch } = await createManager();
+    const origin = await manager.createManagedWorkspace('Pull from');
+    const pdf = join(scratch, 'duplicate.pdf');
+    await writeFile(pdf, '%PDF-1.7\nbody');
+    const duplicate = await manager.addSource({
+      title: 'Duplicate',
+      localFilePath: pdf,
+      doi: '10.1000/dup',
+    });
+    await manager.addHighlight(
+      duplicate.id,
+      pdfHighlightInput(duplicate.attachments[0].sha256, 'Not requested'),
+    );
+    const fresh = await manager.addSource({ title: 'Brand new' });
+    await manager.createManagedWorkspace('Pull to');
+    const existing = await manager.addSource({
+      title: 'Known',
+      doi: '10.1000/dup',
+    });
+    const result = await manager.copySourcesFromWorkspace({
+      fromWorkspaceId: origin.workspace.meta.id,
+      sourceIds: [duplicate.id, fresh.id],
+    });
+    expect(result.copied).toHaveLength(1);
+    expect(result.skipped).toHaveLength(1);
+    expect(
+      (await manager.getActiveWorkspace())?.workspace.sources.find(
+        (s) => s.id === existing.id,
+      ),
+    ).toEqual(existing);
+  });
+
+  test('distinguishes explicit Typst citations from cross-file labels and follows cycles once', async () => {
+    const { manager, scratch } = await createManager();
+    const dest = await manager.createManagedWorkspace('Target');
+    const existing = await manager.addSource({ title: 'Collision' });
+    await manager.updateSource(existing.id, { citekey: 'a:key' });
+    await manager.createTypstFile('typst/Section.typ', 'Original');
+    await writeFile(join(dest.path, 'typst/images'), 'Retain me');
+    const origin = await manager.createManagedWorkspace('Origin');
+    await manager.createTypstFolder('typst/images');
+    await writeFile(join(origin.path, 'typst/images/example.png'), SAMPLE_PNG);
+    const pdf = join(scratch, 'source.pdf');
+    await writeFile(pdf, '%PDF-1.7\nbody');
+    const source = await manager.addSource({
+      title: 'The article',
+      localFilePath: pdf,
+    });
+    await manager.updateSource(source.id, { citekey: 'a:key' });
+    await manager.createTypstFile(
+      'typst/main.typ',
+      '#include "section.typ"\n#image("images/example.png")\nSee @a:key, #cite(<a:key>) and #ref(<a:key>).',
+    );
+    await manager.createTypstFile(
+      'typst/section.typ',
+      '= Section <a:key>\n#include "main.typ"',
+    );
+    const result = await manager.copyToWorkspace({
+      destination: { kind: 'existing', workspaceId: dest.workspace.meta.id },
+      selection: { kind: 'typst', path: 'typst/main.typ' },
+    });
+    expect(result.copiedSources).toBe(1);
+    expect(result.copiedTypstFiles).toBe(2);
+    const target = (
+      await manager.listWorkspaceSources(dest.workspace.meta.id)
+    ).find((s) => s.id !== existing.id);
+    const main = await readFile(join(dest.path, 'typst/main.typ'), 'utf8');
+    expect(main).toContain(
+      `See @a:key, #cite(<${target?.citekey}>) and #ref(<a:key>).`,
+    );
+    expect(main).toContain('#include "section-copy.typ"');
+    expect(main).toContain('#image("images-copy/example.png")');
+    expect(await readFile(join(dest.path, 'typst/images'), 'utf8')).toBe(
+      'Retain me',
+    );
+    expect(
+      new Uint8Array(
+        await readFile(join(dest.path, 'typst/images-copy/example.png')),
+      ),
+    ).toEqual(SAMPLE_PNG);
+    expect(await readFile(join(dest.path, 'typst/Section.typ'), 'utf8')).toBe(
+      'Original',
+    );
+    const withKey = await manager.copyToWorkspace({
+      destination: { kind: 'new', name: 'Preserve' },
+      selection: { kind: 'sources', sourceIds: [source.id] },
+    });
+    expect(
+      (await manager.listWorkspaceSources(withKey.destinationWorkspaceId))[0],
+    ).toMatchObject({
+      citekey: 'a:key',
+      attachments: [{ path: 'sources/a_key.pdf' }],
+    });
+  });
+
+  test('rejects symlinked dependencies and rolls back folders and staged files on failure', async () => {
+    const { manager, scratch } = await createManager();
+    const dest = await manager.createManagedWorkspace('Destination');
+    const origin = await manager.createManagedWorkspace('Origin');
+    const destination = {
+      kind: 'existing' as const,
+      workspaceId: dest.workspace.meta.id,
+    };
+    await manager.createTypstFolder('typst/book');
+    await manager.createTypstFile(
+      'typst/book/main.typ',
+      '#include "../outside.typ"',
+    );
+    await writeFile(join(origin.path, 'typst/book/img.png'), SAMPLE_PNG);
+    const external = join(scratch, 'outside.typ');
+    await writeFile(external, 'Do not copy');
+    await symlink(external, join(origin.path, 'typst/outside.typ'));
+    const copy = () =>
+      manager.copyToWorkspace({
+        destination,
+        selection: { kind: 'typst', path: 'typst/book' },
+      });
+    await expect(copy()).rejects.toThrow('Symbolic links');
+    await rm(join(origin.path, 'typst/outside.typ'));
+    await rm(join(dest.path, 'references.bib'));
+    await symlink(external, join(dest.path, 'references.bib'));
+    await expect(copy()).rejects.toThrow('Symbolic links');
+    expect(await readdir(join(dest.path, 'typst'))).toEqual([]);
+    expect(await readFile(external, 'utf8')).toBe('Do not copy');
+    await rm(join(dest.path, 'references.bib'));
+    const remove = manager.addMutationObserver({
+      commit: async () => {
+        throw new Error('Rejected');
+      },
+    });
+    try {
+      await expect(copy()).rejects.toThrow('Rejected');
+      expect(await readdir(join(dest.path, 'typst'))).toEqual([]);
+    } finally {
+      remove();
+    }
+  });
+
   test('copies sources and nested collections with leak-safe default highlights, dedupe, cache, and new workspace creation', async () => {
     const { scratch, workspacesDir, manager } = await createManager();
     const pdf1 = join(scratch, 'one.pdf');
@@ -701,6 +978,9 @@ describe('copyToWorkspace', () => {
 });
 
 interface MockSyncServer {
+  mode: 'owner' | 'viewer' | 'billing' | 'stall';
+  onStall?: () => void;
+  onClose?: () => void;
   endpointUrl: string;
   docUpdates: Map<
     string,
@@ -775,6 +1055,11 @@ function startMockSyncServer(): MockSyncServer {
         });
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
+        if (mock.mode === 'billing')
+          return Response.json(
+            { code: 'subscription_required', message: 'Billing paused' },
+            { status: 402 },
+          );
         const body = (await request.json()) as { workspaceId: string };
         const ticket = crypto.randomUUID();
         tickets.set(ticket, body.workspaceId);
@@ -824,6 +1109,9 @@ function startMockSyncServer(): MockSyncServer {
       );
     },
     websocket: {
+      close() {
+        mock.onClose?.();
+      },
       message(ws, message) {
         const raw =
           message instanceof Uint8Array
@@ -833,13 +1121,17 @@ function startMockSyncServer(): MockSyncServer {
         const workspaceId = ws.data.workspaceId;
         const send = (out: Frame) => ws.send(encodeFrame(out));
         if (frame.type === 'hello') {
+          if (mock.mode === 'stall') {
+            mock.onStall?.();
+            return;
+          }
           send({
             type: 'welcome',
             workspaceId,
             wireVersion: WIRE_PROTOCOL_VERSION,
             loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
             historyGeneration: 'gen-1',
-            role: 'owner',
+            role: mock.mode === 'viewer' ? 'viewer' : 'owner',
             serverTime: Date.now(),
             limits: {
               maxFrameBytes: 4 * 1024 * 1024,
@@ -896,7 +1188,8 @@ function startMockSyncServer(): MockSyncServer {
     },
   });
 
-  return {
+  const mock: MockSyncServer = {
+    mode: 'owner',
     endpointUrl: `http://127.0.0.1:${server.port}`,
     docUpdates,
     uploadedBlobs,
@@ -904,9 +1197,120 @@ function startMockSyncServer(): MockSyncServer {
       void server.stop(true);
     },
   };
+  return mock;
 }
 
 describe('copyToWorkspace with synced-but-inactive destination', () => {
+  test('preserves queued copies without credentials or billing and persists remote role changes', async () => {
+    const root = await makeTempDir('ziegel-copy-offline-');
+    const server = startMockSyncServer();
+    cleanups.push(() => server.stop());
+    const { manager, sync } = createSyncHarness(
+      join(root, 'registry'),
+      join(root, 'workspaces'),
+      { endpointOverride: server.endpointUrl },
+    );
+    cleanups.push(() => sync.dispose());
+    const dest = await manager.createManagedWorkspace('Linked');
+    const origin = await manager.createManagedWorkspace('Local');
+    const storage = new DiskSyncStorage(dest.path);
+    cleanups.push(() => storage.close());
+    await storage.saveConfig({
+      role: 'owner',
+      endpointUrl: server.endpointUrl,
+      remoteWorkspaceId: 'offline',
+      blobPolicy: 'lazy',
+    });
+    const source = await manager.addSource({ title: 'No connection' });
+    const destination = {
+      kind: 'existing' as const,
+      workspaceId: dest.workspace.meta.id,
+    };
+    const copy = () =>
+      manager.copyToWorkspace({
+        destination,
+        selection: { kind: 'sources', sourceIds: [source.id] },
+      });
+    expect((await copy()).copiedSources).toBe(1);
+    await sync.waitForInactiveFlushes();
+    const queued = await storage.listOutbox('', true);
+    expect(queued.length).toBeGreaterThan(0);
+    await sync.verifyOtp('ada@example.com', '123456');
+    server.mode = 'billing';
+    expect(await sync.flushInactiveWorkspace(dest.path)).toBe(false);
+    expect(await storage.listOutbox('', true)).toEqual(queued);
+    server.mode = 'stall';
+    const connected = new Promise<void>((resolve) => {
+      server.onStall = resolve;
+    });
+    const closed = new Promise<void>((resolve) => {
+      server.onClose = resolve;
+    });
+    const pending = sync.flushInactiveWorkspace(dest.path);
+    await connected;
+    await sync.setOnline(false);
+    expect(await pending).toBe(false);
+    await closed;
+    expect(await storage.listOutbox('', true)).toEqual(queued);
+    await sync.setOnline(true);
+    server.mode = 'viewer';
+    expect(await sync.flushInactiveWorkspace(dest.path)).toBe(false);
+    expect((await storage.loadConfig())?.role).toBe('viewer');
+    await expect(copy()).rejects.toThrow('read-only');
+    expect((await manager.getActiveWorkspace())?.workspace.meta.id).toBe(
+      origin.workspace.meta.id,
+    );
+    expect(
+      (await manager.listWorkspaceSources(dest.workspace.meta.id))[0].title,
+    ).toBe(source.title);
+    const config = await storage.loadConfig();
+    if (!config) throw new Error('Missing link');
+    await storage.saveConfig({ ...config, role: 'owner', paused: true });
+    await expect(copy()).rejects.toThrow('paused');
+    await storage.saveConfig({
+      ...config,
+      role: 'owner',
+      updateRequired: true,
+    });
+    await expect(copy()).rejects.toThrow('updated');
+  });
+
+  test('uses the active blob cache inside the copy queue without reentering the manager', async () => {
+    const root = await makeTempDir('ziegel-copy-lazy-');
+    const { manager, sync } = createSyncHarness(
+      join(root, 'registry'),
+      join(root, 'workspaces'),
+    );
+    cleanups.push(() => sync.dispose());
+    await sync.setOnline(false);
+    const origin = await manager.createManagedWorkspace('Lazy');
+    const pdf = join(root, 'source.pdf');
+    await writeFile(pdf, '%PDF-1.7\nlazy');
+    const original = await manager.addSource({
+      title: 'Cached',
+      localFilePath: pdf,
+    });
+    await manager.closeWorkspace();
+    const storage = new DiskSyncStorage(origin.path);
+    await storage.saveConfig({
+      role: 'owner',
+      endpointUrl: 'http://127.0.0.1:41999',
+      remoteWorkspaceId: 'lazy',
+      blobPolicy: 'lazy',
+    });
+    await storage.close();
+    await manager.openRecent(origin.workspace.meta.id);
+    await rm(join(origin.path, original.attachments[0].path));
+    const result = await manager.copyToWorkspace({
+      destination: { kind: 'new', name: 'Saved' },
+      selection: { kind: 'sources', sourceIds: [original.id] },
+    });
+    const [copied] = await manager.listWorkspaceSources(
+      result.destinationWorkspaceId,
+    );
+    expect(copied.attachments[0].sha256).toBe(original.attachments[0].sha256);
+  });
+
   test('records mutations in sync state, flushes in background when authenticated, and fails gracefully offline', async () => {
     const root = await makeTempDir('ziegel-copy-sync-');
     const registryDir = join(root, 'registry');
@@ -938,22 +1342,44 @@ describe('copyToWorkspace with synced-but-inactive destination', () => {
       title: 'Synced Paper',
       localFilePath: pdfPath,
     });
+    const highlight = await manager.addHighlight(
+      source.id,
+      pdfHighlightInput(source.attachments[0].sha256, 'Synced embed'),
+    );
+    const col = await manager.addNoteCollection({ name: 'Synced notes' });
+    await mkdir(join(origin.path, 'notes/assets'));
+    await writeFile(join(origin.path, 'notes/assets/figure.png'), SAMPLE_PNG);
     await manager.createNote(
       'notes/brief.md',
-      `# Brief\n\nSee [@${source.citekey}].\n`,
+      `# Brief\n\nSee [@${source.citekey}].\n\n![[hl:${highlight.id}]]\n\n![Figure](assets/figure.png)\n`,
+      col.id,
     );
+    await manager.createTypstFolder('typst/book');
+    await manager.createTypstFile(
+      'typst/book/main.typ',
+      `See @${source.citekey} and #image("plot.png").`,
+    );
+    await writeFile(join(origin.path, 'typst/book/plot.png'), OTHER_PNG);
 
     // Push note + cited source into synced-but-inactive destination
     const res = await manager.copyToWorkspace({
       destination: { kind: 'existing', workspaceId: dest.workspace.meta.id },
       selection: {
         kind: 'notes',
-        notePaths: ['notes/brief.md'],
+        noteCollectionIds: [col.id],
       },
     });
     expect(res.copiedNotes).toBe(1);
     expect(res.copiedSources).toBe(1);
 
+    expect(res.copiedHighlights).toBe(1);
+    // Start another command immediately, while the first transport can still be active.
+    const book = await manager.copyToWorkspace({
+      destination: { kind: 'existing', workspaceId: dest.workspace.meta.id },
+      selection: { kind: 'typst', path: 'typst/book' },
+    });
+    expect(book.copiedTypstFiles).toBe(1);
+    expect(book.copiedTypstAssets).toBe(1);
     // Wait for the background inactive flush triggered by the copy!
     await sync.waitForInactiveFlushes();
 
@@ -970,6 +1396,49 @@ describe('copyToWorkspace with synced-but-inactive destination', () => {
     expect(
       (server.docUpdates.get(hosted.id)?.get(META_DOC_ID)?.length ?? 0) > 0,
     ).toBe(true);
+    // Reconstruct from the actual wire updates, independently of local files.
+    const meta = new MetaCrdtDoc();
+    try {
+      const updates = server.docUpdates.get(hosted.id);
+      for (const { payload } of updates?.get(META_DOC_ID) ?? [])
+        meta.import(payload);
+      const { entries, workspace } = projectMetadata(meta);
+      expect(workspace.sources).toHaveLength(1);
+      const [copy] = workspace.sources;
+      expect(copy.highlights).toHaveLength(1);
+      expect(copy.highlights[0].text).toBe('Synced embed');
+      expect(workspace.noteCollectionIds['notes/brief.md']).toEqual([
+        workspace.noteCollections[0].id,
+      ]);
+      expect(entries.filter((entry) => entry.kind === 'blob')).toHaveLength(3);
+      for (const entry of entries) {
+        if (entry.kind === 'blob')
+          expect(server.uploadedBlobs.has(entry.blobId)).toBe(true);
+        if (entry.kind !== 'text') continue;
+        const text = new TextCrdtDoc(entry.docId);
+        try {
+          for (const { payload } of updates?.get(entry.docId) ?? [])
+            text.import(payload);
+          expect(text.text.toString()).toBe(
+            await readFile(join(dest.path, entry.path), 'utf8'),
+          );
+          if (entry.path === 'notes/brief.md')
+            expect(text.text.toString()).toContain(
+              `![[hl:${copy.highlights[0].id}]]`,
+            );
+        } finally {
+          text.free();
+        }
+      }
+      expect(
+        entries
+          .filter((entry) => entry.kind === 'text')
+          .map((entry) => entry.path)
+          .sort(),
+      ).toEqual(['notes/brief.md', 'typst/book/main.typ']);
+    } finally {
+      meta.free();
+    }
     // Projected files exist on disk in the inactive destination
     expect(existsSync(join(dest.path, 'notes/brief.md'))).toBe(true);
     // Active workspace is still Local Origin

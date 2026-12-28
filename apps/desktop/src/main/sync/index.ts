@@ -13,6 +13,7 @@ interface LocalSyncLifecycle {
   renamed?: (name: string) => void;
   beforeOpen?: (workspacePath: string) => void | Promise<void>;
   inactiveCommitted?: (workspaceId: string, workspacePath: string) => void;
+  cachedCopyBlob?: WorkspaceMutationObserver['cachedCopyBlob'];
   ensureAttachmentAvailable?: WorkspaceMutationObserver['ensureAttachmentAvailable'];
   getAuthor?: () => Promise<FileRevisionAuthor | undefined>;
 }
@@ -54,6 +55,8 @@ export function installLocalSync(
   }
 
   const remove = manager.addMutationObserver({
+    beforeInactiveWrite: lifecycle.beforeOpen,
+    cachedCopyBlob: lifecycle.cachedCopyBlob,
     ensureAttachmentAvailable: lifecycle.ensureAttachmentAvailable,
     assertWritable: (id, path) => {
       if (active?.workspaceId === id && active.storage.root === path)
@@ -64,18 +67,43 @@ export function installLocalSync(
         active.assertWritable();
         return;
       }
-      const config = await new DiskSyncStorage(path)
-        .peekConfig()
-        .catch(() => undefined);
-      if (!config) return;
-      if (config.updateRequired) {
-        throw new Error('Workspace is read-only until Ziegel is updated.');
-      }
-      if (config.role === 'viewer') {
-        throw new Error('This synced workspace is read-only.');
-      }
-      if (config.paused) {
-        throw new Error('Sync is paused for this workspace.');
+      const storage = new DiskSyncStorage(path);
+      let session: LocalSyncSession | undefined;
+      try {
+        const config = await storage.loadConfig();
+        if (!config) return;
+        if (config.updateRequired)
+          throw new Error('Workspace is read-only until Ziegel is updated.');
+        if (config.role === 'viewer')
+          throw new Error('This synced workspace is read-only.');
+        if (config.paused)
+          throw new Error('Sync is paused for this workspace.');
+        session = await LocalSyncSession.open(
+          storage,
+          config,
+          emit,
+          lifecycle.getAuthor,
+        );
+        if (session.workspaceId !== id)
+          throw new Error('Sync state belongs to a different workspace.');
+        session.assertWritable();
+        // An interrupted flush can leave committed changes ahead of the disk
+        // projection. Reconcile before choosing names or matching duplicates.
+        const { data } = await session.reconcileOnStartup();
+        if (!data || !session.canPush)
+          throw new Error('Sync is paused for this workspace.');
+        return {
+          data,
+          reservedPaths: session
+            .getProjection()
+            .entries.map(({ path }) => path),
+        };
+      } finally {
+        try {
+          await session?.close();
+        } finally {
+          await storage.close();
+        }
       }
     },
     commit: async (command, data) => {
@@ -108,6 +136,8 @@ export function installLocalSync(
           lifecycle.getAuthor,
         );
         try {
+          if (session.workspaceId !== command.workspaceId)
+            throw new Error('Sync state belongs to a different workspace.');
           await session.commitCommand(command, data);
           committed = true;
           return true;

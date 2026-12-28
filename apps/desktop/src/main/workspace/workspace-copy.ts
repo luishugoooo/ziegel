@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import {
   annotationReferences,
+  findNoteLinks,
+  inLiteralMarkdown,
   noteIdentityHeader,
   noteMarkdown,
 } from '@ziegel/editor/markdown/syntax';
@@ -37,7 +39,6 @@ import type {
 import type { WorkspaceMutationPayload } from '../workspace-events';
 import {
   assertNoSymlinksInTree,
-  atomicWrite,
   computeFileSha256,
   type FileChange,
   fileInfo,
@@ -63,11 +64,13 @@ export interface CopyToWorkspaceOptions {
   resolve(id: string): Promise<OpenWorkspace>;
   createManagedUnactivated(name: string): Promise<OpenWorkspace>;
   registerManagedWorkspace(workspace: OpenWorkspace): Promise<void>;
-  assertDestinationWritable?(workspace: OpenWorkspace): Promise<void>;
-  ensureAvailable?(
+  assertDestinationWritable?(
+    workspace: OpenWorkspace,
+  ): Promise<string[] | undefined>;
+  cachedCopyBlob?(
     workspacePath: string,
-    attachmentPath: string,
-  ): Promise<void>;
+    path: string,
+  ): Promise<string | undefined>;
   pdfAttached(workspaceId: string, sourceId: string): void;
 }
 
@@ -208,10 +211,21 @@ function collectCollectionSubtree(
       visit(child);
     }
   };
-  for (const id of new Set(rootIds)) {
+  const selected = new Set(rootIds);
+  for (const id of selected) {
     const found = byId.get(id);
     if (!found) throw new Error(`${label} not found.`);
-    visit(found);
+    // Visit selected ancestors first even when their children were selected first.
+    let root = found;
+    const seen = new Set<string>();
+    for (let parent = found.parentId; parent && !seen.has(parent); ) {
+      seen.add(parent);
+      const ancestor = byId.get(parent);
+      if (!ancestor) break;
+      if (selected.has(parent)) root = ancestor;
+      parent = ancestor.parentId;
+    }
+    visit(root);
   }
   return { ordered, subtreeIds };
 }
@@ -224,6 +238,7 @@ function recreateCollectionHierarchy(
   mutations: WorkspaceMutationPayload[],
 ): { idMap: Map<string, string>; createdCount: number } {
   const idMap = new Map<string, string>();
+  const claimed = new Set<string>();
   let createdCount = 0;
   for (const collection of ordered) {
     const destParentId =
@@ -233,9 +248,11 @@ function recreateCollectionHierarchy(
     const existing = targetList.find(
       (entry) =>
         (entry.parentId ?? null) === destParentId &&
-        entry.name === collection.name,
+        entry.name === collection.name &&
+        !claimed.has(entry.id),
     );
     if (existing) {
+      claimed.add(existing.id);
       idMap.set(collection.id, existing.id);
       continue;
     }
@@ -246,6 +263,7 @@ function recreateCollectionHierarchy(
       createdAt: now(),
     };
     targetList.push(created);
+    claimed.add(created.id);
     idMap.set(collection.id, created.id);
     createdCount++;
     mutations.push({
@@ -401,10 +419,7 @@ function extractTypstLocalReferences(
     }
     const resolved = resolveTypstTargetPath(filePath, raw);
     if (!resolved?.startsWith('typst/')) return;
-    if (
-      info.kind === 'import-include' &&
-      posix.extname(resolved).toLowerCase() === '.typ'
-    ) {
+    if (posix.extname(resolved).toLowerCase() === '.typ') {
       typstFiles.add(resolved);
     } else {
       assets.add(resolved);
@@ -461,6 +476,7 @@ function rewriteTypstCopiedPaths(
 function rewriteTypstCitationMap(
   typst: string,
   keyMap: ReadonlyMap<string, string>,
+  localLabels: ReadonlySet<string>,
 ): string {
   const changed = new Map<string, string>();
   for (const [fromKey, toKey] of keyMap) {
@@ -471,11 +487,6 @@ function rewriteTypstCitationMap(
   if (!changed.size) return typst;
 
   const tokens = collectTypstSyntaxTokens(typst);
-  const localLabels = new Set<string>();
-  for (const tok of tokens) {
-    if (tok.name === 'tagName') localLabels.add(tok.text.slice(1, -1));
-  }
-
   const edits: TextEdit[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -512,6 +523,13 @@ function rewriteTypstCitationMap(
     if (!isCite && !isRef && !isQuote) continue;
     if (tokens[i + 1]?.text !== '(') continue;
 
+    const previous = tokens[i - 1];
+    if (
+      previous &&
+      !tok.text.startsWith('#') &&
+      isTypstMemberAccessGap(typst, previous.to, tok.from)
+    )
+      continue;
     const args = parseTypstCallArguments(tokens, i + 1);
     if (isQuote) {
       for (const arg of args) {
@@ -537,14 +555,16 @@ function rewriteTypstCitationMap(
       continue;
     }
 
-    const firstPositional = args.find((entry) => !entry.name);
+    const firstPositional = args.find(
+      (entry) => !entry.name || entry.name === 'key' || entry.name === 'target',
+    );
     const argTokens = firstPositional
       ? tokens.slice(firstPositional.valueStartIdx, firstPositional.endIdx + 1)
       : [];
     const [arg, open, key, close] = argTokens;
     if (
       argTokens.length === 1 &&
-      arg.name === 'tagName_atom' &&
+      (arg.name === 'tagName_atom' || arg.name === 'tagName') &&
       arg.text.length > 2
     ) {
       const fromKey = arg.text.slice(1, -1);
@@ -593,7 +613,7 @@ async function availableTypstPath(
       attempt === 0
         ? desiredPath
         : `${stem}-copy${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await workspacePath(destRoot, candidate, kind);
+    const absolute = await workspacePath(destRoot, candidate, 'typstPath');
     const key = absolute.toLowerCase();
     if (usedLower.has(key) || (await fileInfo(absolute))) continue;
     usedLower.add(key);
@@ -605,13 +625,36 @@ async function stageLocalFileCopy(
   sourceAbsolute: string,
   destAbsolute: string,
   stagedPaths: string[],
+  ensureFolder: (absolute: string) => Promise<void>,
 ): Promise<string> {
   const ext = posix.extname(destAbsolute) || '.tmp';
   const temporary = sibling(destAbsolute, ext);
-  await mkdir(dirname(destAbsolute), { recursive: true });
-  await copyFileWithReflink(sourceAbsolute, temporary, true);
+  await ensureFolder(dirname(destAbsolute));
   stagedPaths.push(temporary);
+  await copyFileWithReflink(sourceAbsolute, temporary, true);
   return temporary;
+}
+
+function noteSourceLinks(body: string) {
+  if (!/ziegel:\/\/source\//i.test(body)) return [];
+  const tree = noteMarkdown.language.parser.parse(body);
+  const wikiLinks = findNoteLinks(body, tree);
+  return Array.from(
+    body.matchAll(/ziegel:\/\/source\/[^\s<>"')`\]]+/gi),
+  ).flatMap((match) => {
+    const from = match.index;
+    const node = tree.resolveInner(from, 1);
+    if (
+      node.name !== 'URL' &&
+      !node.parent?.type.is('Autolink') &&
+      inLiteralMarkdown(tree, from)
+    )
+      return [];
+    if (wikiLinks.some((link) => from >= link.from && from < link.to))
+      return [];
+    const parsed = parseZiegelUrl(match[0]);
+    return parsed ? [{ from, to: from + match[0].length, parsed }] : [];
+  });
 }
 
 function rewriteCopiedNoteMarkdown(
@@ -664,7 +707,14 @@ function rewriteCopiedNoteMarkdown(
     const destAssetPath = options.assetPathMap.get(match.assetPath);
     if (!destAssetPath) continue;
     if (destAssetPath !== match.assetPath || noteDirChanged) {
-      const rel = relativeDocumentPath(options.destNotePath, destAssetPath);
+      const rel = relativeDocumentPath(options.destNotePath, destAssetPath)
+        .split('/')
+        .map((part) =>
+          encodeURIComponent(part)
+            .replaceAll('(', '%28')
+            .replaceAll(')', '%29'),
+        )
+        .join('/');
       edits.push({
         from: match.from,
         to: match.to,
@@ -673,29 +723,31 @@ function rewriteCopiedNoteMarkdown(
     }
   }
 
-  let rewritten = edits.length ? applyEdits(body, edits) : body;
-
-  rewritten = rewritten.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
-    const parsed = parseZiegelUrl(link);
-    if (
-      !parsed ||
-      (parsed.workspaceId && parsed.workspaceId !== options.originWorkspaceId)
-    ) {
-      return link;
-    }
+  for (const { from, to, parsed } of noteSourceLinks(body)) {
+    if (parsed.workspaceId && parsed.workspaceId !== options.originWorkspaceId)
+      continue;
     const destSource = options.sourceIdMap.get(parsed.sourceId);
-    if (!destSource) return link;
-    return buildSourceLink(destSource.id, {
-      workspaceId: parsed.workspaceId ? options.destWorkspaceId : undefined,
-      page: parsed.page,
-      attachmentSha256: parsed.attachmentSha256,
-      highlightId: parsed.highlightId
-        ? (options.highlightIdMap.get(parsed.highlightId) ?? parsed.highlightId)
-        : undefined,
+    if (!destSource) continue;
+    const highlightId = parsed.highlightId
+      ? options.highlightIdMap.get(parsed.highlightId)
+      : undefined;
+    const highlight = highlightId
+      ? destSource.highlights.find(({ id }) => id === highlightId)
+      : undefined;
+    edits.push({
+      from,
+      to,
+      insert: buildSourceLink(destSource.id, {
+        workspaceId: parsed.workspaceId ? options.destWorkspaceId : undefined,
+        page: parsed.page,
+        attachmentSha256: parsed.attachmentSha256
+          ? (highlight?.attachmentSha256 ?? parsed.attachmentSha256)
+          : undefined,
+        highlightId: highlightId ?? parsed.highlightId,
+      }),
     });
-  });
-
-  return rewritten;
+  }
+  return edits.length ? applyEdits(body, edits) : body;
 }
 
 export function copyToWorkspace(
@@ -723,19 +775,37 @@ export function copyToWorkspace(
     let committed = false;
     let session: SourceCopySession | undefined;
     const extraStagedPaths: string[] = [];
+    const createdFolders = new Set<string>();
+    const ensureFolder = async (absolute: string) => {
+      const first = await mkdir(absolute, { recursive: true });
+      if (!first) return;
+      for (let dir = absolute; ; dir = dirname(dir)) {
+        createdFolders.add(dir);
+        if (dir === first || dirname(dir) === dir) break;
+      }
+    };
+    const blobPath = async (path: string, kind: 'assets' | 'typstFile') => {
+      const absolute = await workspacePath(origin.path, path, kind);
+      if ((await fileInfo(absolute))?.isFile()) return absolute;
+      return options.cachedCopyBlob?.(origin.path, path);
+    };
 
     try {
       commands.assertWritable(destination);
-      if (!createdWorkspace) {
-        await options.assertDestinationWritable?.(destination);
-      }
+      const reservedPaths = createdWorkspace
+        ? []
+        : ((await options.assertDestinationWritable?.(destination)) ?? []);
+      const reserved = reservedPaths.map((path) =>
+        join(destination.path, path).toLowerCase(),
+      );
 
       const draft = new WorkspaceDraft(destination);
       session = await SourceCopySession.create(
         origin,
         destination,
         draft,
-        options.ensureAvailable,
+        options.cachedCopyBlob,
+        reservedPaths,
       );
       const extraFiles: FileChange[] = [];
       const extraMutations: WorkspaceMutationPayload[] = [];
@@ -933,16 +1003,12 @@ export function copyToWorkspace(
             set.add(embed.id);
           }
 
-          for (const match of body.matchAll(
-            /ziegel:\/\/source\/[^\s<>"')]+/gi,
-          )) {
-            const parsed = parseZiegelUrl(match[0]);
+          for (const { parsed } of noteSourceLinks(body)) {
             if (
-              !parsed ||
-              (parsed.workspaceId && parsed.workspaceId !== origin.data.meta.id)
-            ) {
+              parsed.workspaceId &&
+              parsed.workspaceId !== origin.data.meta.id
+            )
               continue;
-            }
             const source = origin.data.sources.find(
               (entry) => entry.id === parsed.sourceId,
             );
@@ -1012,14 +1078,11 @@ export function copyToWorkspace(
             : []
           ).map((name) => join(destAssetsDir, name).toLowerCase()),
         );
+        for (const path of reserved) usedAssetPaths.add(path);
         const assetPathMap = new Map<string, string>();
         for (const assetPath of referencedAssets) {
-          const originAssetAbs = await workspacePath(
-            origin.path,
-            assetPath,
-            'assets',
-          );
-          if (!(await fileInfo(originAssetAbs))?.isFile()) continue;
+          const originAssetAbs = await blobPath(assetPath, 'assets');
+          if (!originAssetAbs) continue;
           const originHash = await computeFileSha256(originAssetAbs);
           const candidateDestAbs = await workspacePath(
             destination.path,
@@ -1044,6 +1107,7 @@ export function copyToWorkspace(
             originAssetAbs,
             target.absolute,
             extraStagedPaths,
+            ensureFolder,
           );
           extraFiles.push({ path: target.absolute, staged });
           extraMutations.push({
@@ -1060,6 +1124,7 @@ export function copyToWorkspace(
             join(destination.path, path).toLowerCase(),
           ),
         );
+        for (const path of reserved) usedNotePaths.add(path);
         for (const { path: originNotePath, body } of loadedNotes) {
           const target = await availableCaseInsensitiveCopyPath(
             destination.path,
@@ -1161,12 +1226,8 @@ export function copyToWorkspace(
         while (typstQueue.length > 0) {
           const currentPath = typstQueue.shift() as string;
           if (visitedTypst.has(currentPath)) continue;
-          const abs = await workspacePath(
-            origin.path,
-            currentPath,
-            'typst',
-          ).catch(() => undefined);
-          if (!abs || !(await fileInfo(abs))?.isFile()) continue;
+          const abs = await workspacePath(origin.path, currentPath, 'typst');
+          if (!(await fileInfo(abs))?.isFile()) continue;
           visitedTypst.add(currentPath);
           const text = await readFile(abs, 'utf8');
           originTypstContent.set(currentPath, text);
@@ -1176,14 +1237,7 @@ export function copyToWorkspace(
             if (!visitedTypst.has(dep)) typstQueue.push(dep);
           }
           for (const assetPath of refs.assets) {
-            const assetAbs = await workspacePath(
-              origin.path,
-              assetPath,
-              'typstFile',
-            ).catch(() => undefined);
-            if (assetAbs && (await fileInfo(assetAbs))?.isFile()) {
-              originAssets.add(assetPath);
-            }
+            originAssets.add(assetPath);
           }
         }
 
@@ -1193,16 +1247,18 @@ export function copyToWorkspace(
         );
         const allLabels = new Set<string>();
         const rawCitedKeys = new Set<string>();
+        const explicitCites = new Set<string>();
         for (const [filePath, text] of originTypstContent) {
           const analysis = analyzeTypstFile(filePath, text);
           for (const label of analysis.labels) allLabels.add(label);
           for (const citation of analysis.citations) {
             rawCitedKeys.add(citation.key);
+            if (citation.kind === 'cite') explicitCites.add(citation.key);
           }
         }
         if (includeCitedSources) {
           for (const key of rawCitedKeys) {
-            if (allLabels.has(key)) continue;
+            if (allLabels.has(key) && !explicitCites.has(key)) continue;
             const source = originSourcesByCitekey.get(key);
             if (!source) continue;
             await session.ensureSource(source.id, {
@@ -1213,60 +1269,79 @@ export function copyToWorkspace(
           }
         }
 
-        // Allocate destination paths for folders, .typ files, and assets.
-        const usedTypstPaths = new Set<string>();
-        const pathMap = new Map<string, string>();
-        const foldersToCreate: string[] = [];
-        const filesToWrite = new Map<
-          string,
-          { originPath: string; destPath: string; destAbs: string }
-        >();
-        const assetsToCopy = new Map<
-          string,
-          { originPath: string; destPath: string; destAbs: string }
-        >();
-
-        let destFolderRoot: string | undefined;
-        if (isFolder) {
-          const targetFolder = await availableTypstPath(
+        // Reserve siblings once per directory, including names still awaiting
+        // download. A file can also block an entire dependency directory.
+        const usedTypstPaths = new Set(reserved);
+        const scanned = new Set<string>();
+        const pathMap = new Map<string, string>([['typst', 'typst']]);
+        const candidateFor = async (path: string): Promise<string> => {
+          const parent = await mapFolder(posixDirname(path));
+          if (!scanned.has(parent)) {
+            const directory = await workspacePath(
+              destination.path,
+              parent,
+              'typstRootOrFolder',
+            );
+            if (await fileInfo(directory)) {
+              for (const name of await readdir(directory)) {
+                usedTypstPaths.add(join(directory, name).toLowerCase());
+              }
+            }
+            scanned.add(parent);
+          }
+          return `${parent}/${posix.basename(path)}`;
+        };
+        const mapFolder = async (path: string): Promise<string> => {
+          const mapped = pathMap.get(path);
+          if (mapped) return mapped;
+          const candidate = await candidateFor(path);
+          const absolute = await workspacePath(
             destination.path,
-            selection.path,
+            candidate,
+            'typstPath',
+          );
+          if (
+            !originFolders.has(path) &&
+            (await fileInfo(absolute))?.isDirectory()
+          ) {
+            pathMap.set(path, candidate);
+            return candidate;
+          }
+          const target = await availableTypstPath(
+            destination.path,
+            candidate,
             'typstFolder',
             usedTypstPaths,
           );
-          destFolderRoot = targetFolder.path;
-          pathMap.set(selection.path, destFolderRoot);
-          for (const folderPath of [...originFolders].sort()) {
-            const mapped =
-              folderPath === selection.path
-                ? destFolderRoot
-                : `${destFolderRoot}${folderPath.slice(selection.path.length)}`;
-            pathMap.set(folderPath, mapped);
-            foldersToCreate.push(mapped);
-            usedTypstPaths.add(join(destination.path, mapped).toLowerCase());
+          pathMap.set(path, target.path);
+          if (originFolders.has(path)) {
+            emptyFolderAbsolutes.push(target.absolute);
+            extraMutations.push({
+              type: 'typst:folderCreated',
+              path: target.path,
+            });
+            copiedTypstFolders++;
           }
-        }
+          return target.path;
+        };
+        for (const path of originFolders) await mapFolder(path);
 
-        const isInsideCopiedFolder = (p: string) =>
-          Boolean(isFolder && p.startsWith(`${selection.path}/`));
-
+        const filesToWrite: Array<{
+          originPath: string;
+          destPath: string;
+          destAbs: string;
+        }> = [];
+        const assetsToCopy: Array<{
+          originAssetAbs: string;
+          destPath: string;
+          destAbs: string;
+        }> = [];
         for (const [originPath, content] of originTypstContent) {
-          if (isInsideCopiedFolder(originPath) && destFolderRoot) {
-            const destPath = `${destFolderRoot}${originPath.slice(selection.path.length)}`;
-            const destAbs = await workspacePath(
-              destination.path,
-              destPath,
-              'typst',
-            );
-            pathMap.set(originPath, destPath);
-            filesToWrite.set(originPath, { originPath, destPath, destAbs });
-            continue;
-          }
-
+          const candidate = await candidateFor(originPath);
           const candidateAbs = await workspacePath(
             destination.path,
-            originPath,
-            'typst',
+            candidate,
+            'typstPath',
           );
           if (
             originPath !== selection.path &&
@@ -1276,58 +1351,43 @@ export function copyToWorkspace(
             const citeRewritten = rewriteTypstCitationMap(
               content,
               session.keys,
+              allLabels,
             );
             const refs = extractTypstLocalReferences(originPath, content);
-            const hasLocalRefs =
-              refs.typstFiles.length > 0 || refs.assets.length > 0;
-            if (existingContent === citeRewritten && !hasLocalRefs) {
-              pathMap.set(originPath, originPath);
+            if (
+              existingContent === citeRewritten &&
+              !refs.typstFiles.length &&
+              !refs.assets.length
+            ) {
+              pathMap.set(originPath, candidate);
               continue;
             }
           }
           const target = await availableTypstPath(
             destination.path,
-            originPath,
+            candidate,
             'typst',
             usedTypstPaths,
           );
           pathMap.set(originPath, target.path);
-          filesToWrite.set(originPath, {
+          filesToWrite.push({
             originPath,
             destPath: target.path,
             destAbs: target.absolute,
           });
         }
 
-        for (const originAssetPath of originAssets) {
-          const originAssetAbs = await workspacePath(
-            origin.path,
-            originAssetPath,
-            'typstFile',
-          );
-          if (isInsideCopiedFolder(originAssetPath) && destFolderRoot) {
-            const destPath = `${destFolderRoot}${originAssetPath.slice(selection.path.length)}`;
-            const destAbs = await workspacePath(
-              destination.path,
-              destPath,
-              'typstFile',
-            );
-            pathMap.set(originAssetPath, destPath);
-            assetsToCopy.set(originAssetPath, {
-              originPath: originAssetPath,
-              destPath,
-              destAbs,
-            });
-            continue;
-          }
-
+        for (const path of originAssets) {
+          const originAssetAbs = await blobPath(path, 'typstFile');
+          if (!originAssetAbs) continue;
+          const candidate = await candidateFor(path);
           const candidateAbs = await workspacePath(
             destination.path,
-            originAssetPath,
-            'typstFile',
+            candidate,
+            'typstPath',
           );
           if (
-            originAssetPath !== selection.path &&
+            path !== selection.path &&
             (await fileInfo(candidateAbs))?.isFile()
           ) {
             const [originHash, destHash] = await Promise.all([
@@ -1335,39 +1395,25 @@ export function copyToWorkspace(
               computeFileSha256(candidateAbs),
             ]);
             if (originHash === destHash) {
-              pathMap.set(originAssetPath, originAssetPath);
+              pathMap.set(path, candidate);
               continue;
             }
           }
           const target = await availableTypstPath(
             destination.path,
-            originAssetPath,
+            candidate,
             'typstFile',
             usedTypstPaths,
           );
-          pathMap.set(originAssetPath, target.path);
-          assetsToCopy.set(originAssetPath, {
-            originPath: originAssetPath,
+          pathMap.set(path, target.path);
+          assetsToCopy.push({
+            originAssetAbs,
             destPath: target.path,
             destAbs: target.absolute,
           });
         }
 
-        for (const folderPath of foldersToCreate) {
-          const abs = await workspacePath(
-            destination.path,
-            folderPath,
-            'typstFolder',
-          );
-          emptyFolderAbsolutes.push(abs);
-          extraMutations.push({
-            type: 'typst:folderCreated',
-            path: folderPath,
-          });
-          copiedTypstFolders++;
-        }
-
-        for (const { originPath, destPath, destAbs } of filesToWrite.values()) {
+        for (const { originPath, destPath, destAbs } of filesToWrite) {
           const raw = originTypstContent.get(originPath) ?? '';
           const withPaths = rewriteTypstCopiedPaths(
             raw,
@@ -1375,7 +1421,11 @@ export function copyToWorkspace(
             destPath,
             pathMap,
           );
-          const finalContent = rewriteTypstCitationMap(withPaths, session.keys);
+          const finalContent = rewriteTypstCitationMap(
+            withPaths,
+            session.keys,
+            allLabels,
+          );
           extraFiles.push({ path: destAbs, content: finalContent });
           extraMutations.push({
             type: 'typst:fileWritten',
@@ -1388,16 +1438,12 @@ export function copyToWorkspace(
         }
 
         const importedAssetItems: TypstImportItem[] = [];
-        for (const { originPath, destPath, destAbs } of assetsToCopy.values()) {
-          const originAssetAbs = await workspacePath(
-            origin.path,
-            originPath,
-            'typstFile',
-          );
+        for (const { originAssetAbs, destPath, destAbs } of assetsToCopy) {
           const staged = await stageLocalFileCopy(
             originAssetAbs,
             destAbs,
             extraStagedPaths,
+            ensureFolder,
           );
           extraFiles.push({ path: destAbs, staged });
           importedAssetItems.push({ path: destPath, kind: 'asset' });
@@ -1427,20 +1473,20 @@ export function copyToWorkspace(
         emptyFolderAbsolutes.length > 0;
 
       if (hasWork) {
+        if (session.copied.length > 0 || selection.kind === 'typst') {
+          allFiles.push({
+            path: await workspacePath(destination.path, 'references.bib'),
+            content: generateBibtex(draft.data.sources),
+          });
+        }
+        for (const folderAbs of emptyFolderAbsolutes)
+          await ensureFolder(folderAbs);
+        for (const dir of new Set(extraFiles.map(({ path }) => dirname(path))))
+          await ensureFolder(dir);
         await commands.commit(destination, draft, allFiles, {
           updatedPdfHashes: session.updatedPdfHashes,
           mutations: allMutations,
         });
-        for (const folderAbs of emptyFolderAbsolutes) {
-          await mkdir(folderAbs, { recursive: true });
-        }
-        if (session.copied.length > 0 || selection.kind === 'typst') {
-          const bibPath = await workspacePath(
-            destination.path,
-            'references.bib',
-          );
-          await atomicWrite(bibPath, generateBibtex(destination.data.sources));
-        }
         for (const sourceId of session.copiedPdfSourceIdsWithoutCache) {
           options.pdfAttached(destination.data.meta.id, sourceId);
         }
@@ -1480,6 +1526,13 @@ export function copyToWorkspace(
       await Promise.allSettled(
         extraStagedPaths.map((path) => rm(path, { force: true })),
       );
+      if (!committed && !createdWorkspace) {
+        for (const dir of [...createdFolders].sort(
+          (a, b) => b.length - a.length,
+        )) {
+          await rmdir(dir).catch(() => {});
+        }
+      }
     }
   });
 }

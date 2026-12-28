@@ -22,6 +22,7 @@
 
   let { request }: { request: CopyToWorkspaceRequest } = $props();
 
+  const originKey = workbench.workspace.workspaceKey;
   let open = $state(true);
   let busy = $state(false);
   let error = $state('');
@@ -65,6 +66,7 @@
   });
 
   $effect(() => {
+    if (originKey !== workbench.workspace.workspaceKey) open = false;
     if (!open && !busy && modals.copyToWorkspace === request) {
       modals.copyToWorkspace = undefined;
     }
@@ -187,7 +189,7 @@
   });
 
   const canSubmit = $derived(
-    !busy &&
+    !busy && !loadingCollections &&
       (destinationValue === NEW_WORKSPACE
         ? Boolean(newWorkspaceName.trim())
         : Boolean(destinationValue)),
@@ -211,12 +213,15 @@
       if (result.copiedCollections > 0) {
         parts.push(plural(result.copiedCollections, 'collection'));
       }
+      if (result.copiedHighlights > 0) {
+        parts.push(plural(result.copiedHighlights, 'highlight'));
+      }
       const copiedText = parts.length
-        ? `Copied ${parts.join(' and ')} to ${target}`
+        ? `Copied ${parts.join(', ')} to ${target}`
         : '';
       const skippedText =
         result.skippedSources > 0
-          ? `skipped ${plural(result.skippedSources, 'duplicate')}`
+          ? `${plural(result.skippedSources, 'source')} already present`
           : '';
       if (copiedText && skippedText) {
         return { message: `${copiedText} (${skippedText})`, kind: 'success' };
@@ -224,7 +229,7 @@
       if (copiedText) return { message: copiedText, kind: 'success' };
       if (result.skippedSources > 0) {
         return {
-          message: `Skipped ${plural(result.skippedSources, 'duplicate source')} already in ${target}`,
+          message: `${plural(result.skippedSources, 'source')} already in ${target}`,
           kind: 'info',
         };
       }
@@ -301,6 +306,7 @@
         }
       }
 
+      if (originKey !== workbench.workspace.workspaceKey) return;
       const destination =
         destinationValue === NEW_WORKSPACE
           ? { kind: 'new' as const, name: newWorkspaceName.trim() }
@@ -362,29 +368,32 @@
 
 <Dialog bind:open title={dialogTitle} {busy}>
   <form class="grid gap-3.5" onsubmit={submit}>
-    <div class="grid min-w-0 gap-1">
-      <span class="text-xs text-muted-foreground">Destination</span>
-      <Select
-        label="Destination workspace"
-        bind:value={destinationValue}
-        options={destinationOptions}
-        disabled={busy}
-        onValueChange={() => {
-          error = '';
-        }}
-      />
-    </div>
+    {#if otherWorkspaces.length}
+      <div class="grid min-w-0 gap-1">
+        <span class="text-xs text-muted-foreground">Destination</span>
+        <Select
+          label="Destination workspace"
+          bind:value={destinationValue}
+          options={destinationOptions}
+          disabled={busy}
+          onValueChange={() => {
+            error = '';
+            placementValue = hasCollectionSelection ? PLACE_RECREATE : PLACE_ROOT;
+          }}
+        />
+      </div>
+    {/if}
 
     {#if destinationValue === NEW_WORKSPACE}
       <div class="grid gap-1">
         <label for="copy-new-workspace-name" class="text-xs text-muted-foreground">
-          Workspace name
+          New workspace name
         </label>
         <Input
           id="copy-new-workspace-name"
           bind:ref={newNameInput}
           bind:value={newWorkspaceName}
-          placeholder="Workspace name"
+          maxlength={200}
           required
           disabled={busy}
         />
@@ -436,10 +445,6 @@
         />
       {/if}
     </div>
-
-    <p class="text-xs text-muted-foreground">
-      Creates an independent copy in the destination workspace.
-    </p>
 
     {#if error}
       <p role="alert" class="text-xs text-destructive">{error}</p>
