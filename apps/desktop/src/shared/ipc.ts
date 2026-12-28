@@ -524,6 +524,8 @@ export interface SyncStatus {
   remoteProjectId?: string;
   role?: ProjectRole;
   blobPolicy?: BlobDownloadPolicy;
+  /** Present while syncing. A zero total means the amount of work is unknown. */
+  progress?: { completed: number; total: number };
   reason?: string;
 }
 

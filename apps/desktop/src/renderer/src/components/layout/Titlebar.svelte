@@ -30,7 +30,9 @@
   } = $props();
   let project = $derived(setupActive ? undefined : workbench.project.snapshot?.project.meta);
   let syncStatus = $derived(syncStore.status);
-  let syncLinked = $derived(Boolean(project && syncStatus.remoteProjectId));
+  let syncLinked = $derived(project && syncStatus.projectId === project.id && syncStatus.remoteProjectId);
+  let progress = $derived(workbench.syncProgress);
+  let syncing = $derived(syncStatus.state === 'connecting' || syncStatus.state === 'catching-up' || !!progress);
   let syncDotClass = $derived(
     syncStatus.state === 'ready'
       ? 'bg-ziegel-success'
@@ -44,10 +46,16 @@
             syncStatus.state === 'fenced-update-required' ||
             syncStatus.state === 'failed'
           ? 'bg-destructive'
-          : 'bg-muted-foreground animate-pulse motion-reduce:animate-none',
+          : 'bg-muted-foreground',
   );
   let syncTooltip = $derived.by(() => {
-    const label = statusLabel[syncStatus.state];
+    const label = progress?.total
+      ? `Syncing · ${progress.completed} of ${progress.total}`
+      : progress
+        ? 'Syncing…'
+        : syncStatus.state === 'ready'
+          ? 'Up to date'
+          : statusLabel[syncStatus.state];
     const role = syncStatus.role
       ? syncStatus.role[0].toUpperCase() + syncStatus.role.slice(1)
       : undefined;
@@ -137,7 +145,22 @@
       <Tooltip label={syncTooltip}>
         {#snippet trigger(props)}
           <Button {...props} size="compact" aria-label={syncTooltip} onclick={openSyncShare}>
-            <span class="size-1.5 rounded-full {syncDotClass}"></span>
+            {#if syncing}
+              <svg
+                aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"
+                fill="none" stroke="currentColor" stroke-width="2"
+                class={['text-primary', !progress?.completed && 'animate-spin motion-reduce:animate-none']}
+              >
+                <circle cx="8" cy="8" r="6" class="opacity-20" />
+                <circle
+                  cx="8" cy="8" r="6" pathLength="100" transform="rotate(-90 8 8)"
+                  stroke-dasharray="100"
+                  stroke-dashoffset={progress?.completed ? 100 - 100 * progress.completed / progress.total : 75}
+                />
+              </svg>
+            {:else}
+              <span class="size-1.5 rounded-full {syncDotClass}"></span>
+            {/if}
           </Button>
         {/snippet}
       </Tooltip>

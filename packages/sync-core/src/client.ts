@@ -59,6 +59,8 @@ export interface SyncClientOptions {
   storage: SyncStorageAdapter;
   openSocket: WebSocketFactory;
   onState?: (state: SyncState) => void;
+  /** Outstanding document catch-ups and local changes, including unacknowledged sends. */
+  onPendingWork?: (count: number) => void;
   /** A caller-owned replica that imports frames and commits the server cursor atomically. */
   replica?: {
     loadCursor(
@@ -961,8 +963,15 @@ export class SyncClient {
         }
       }
     }
+    // Include documents still waiting for a catch-up slot. Outbox entries
+    // remain pending until both the receipt and its update are durable.
+    let pending = seen.size + entries.length;
     for (const [docId, subscription] of connection.subscriptions) {
-      if (seen.has(docId) || connection.inFlight.has(docId)) continue;
+      if (seen.has(docId)) {
+        if (subscription.caughtUp) pending--;
+        continue;
+      }
+      if (connection.inFlight.has(docId)) continue;
       // A catalog read can unsubscribe inside onDocument. Finish publishing
       // any recovered history even when there are no ordinary outbox edits.
       if (
@@ -1008,16 +1017,21 @@ export class SyncClient {
         catchingUp += 1;
       }
     }
-    if (!writable) return;
+    if (!writable) {
+      this.options.onPendingWork?.(pending);
+      return;
+    }
     // The first publication for a new project must establish its metadata.
     const meta = connection.subscriptions.get(META_DOC_ID);
     for (const [docId, subscription] of connection.subscriptions) {
       if (!subscription.caughtUp || !subscription.recoverySnapshot) continue;
-      if (docId !== META_DOC_ID && !meta?.seq) continue;
-      await this.sendRecovery(connection, docId, subscription);
+      if (docId === META_DOC_ID || meta?.seq)
+        await this.sendRecovery(connection, docId, subscription);
       if (this.connection !== connection || this.state.status !== 'ready')
         return;
+      if (subscription.recoverySnapshot) pending++;
     }
+    this.options.onPendingWork?.(pending);
     for (const entry of entries) {
       if (connection.subscriptions.get(entry.docId)?.recoverySnapshot) continue;
       if ((meta?.seq ?? 0) === 0) {

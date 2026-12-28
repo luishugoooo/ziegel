@@ -251,7 +251,7 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
   - **Project switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the brick mark (16px, `text-ziegel-mark`), the project name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent projects (`h-7` rows; the active one has a `check`), then a separator, then *New project…*, *Open project…*, *Settings* `Ctrl ,`.
   - **Sidebar toggle:** `panel-left` icon button, right-aligned in the segment. When the sidebar is collapsed, the segment shrinks to fit the switcher and toggle.
 - **Center:** command trigger `h-6.5 w-full max-w-80 rounded-md border bg-background/60 px-2 text-xs text-muted-foreground`. Placeholder "Search or run a command", with a `kbd` hint on the right (`text-2xs`). It opens the command palette (level 3).
-- **Right:** The OS window controls sit at the edge. For a linked project, show a clickable 6px sync status dot beside them. Color and the tooltip convey the current sync state, and the tooltip includes the project role when available. Clicking the dot opens Share / Sync project.
+- **Right:** The OS window controls sit at the edge. For the current linked project, show a clickable 6px sync status dot beside them. During sync, replace the dot with a 14px progress ring. Use an indeterminate arc until progress is measurable and respect reduced motion. The tooltip includes the state, completed and total items when known, and the project role when available. Clicking the indicator opens Share / Sync project.
 
 ### 4.3 Tab bar & split panes
 
