@@ -222,7 +222,9 @@ impl Server {
                 if vocab.is_empty() {
                     self.doc_vocabularies.remove(&id);
                 } else {
-                    self.evict_doc_vocab_if_needed(&id);
+                    if !self.doc_vocabularies.contains_key(&id) {
+                        self.evict_doc_vocab_if_needed(&id);
+                    }
                     self.doc_vocabularies.insert(
                         id,
                         CachedVocabulary {
