@@ -106,6 +106,11 @@
   let vectorSearching = $state(false);
   let vectorRequestSeq = 0;
   let inputSettled = $state(false);
+  let noMatchQuery = $state("");
+  // Extending a miss keeps the status steady. Replacing it starts a fresh search.
+  let showNoMatches = $derived(
+    !searchEnabled || (!!noMatchQuery && trimmed.startsWith(noMatchQuery)),
+  );
   let userNavigated = false;
   let lastSearch = "";
   let lastPointer: { x: number; y: number } | null = null;
@@ -357,11 +362,19 @@
 
   $effect.pre(() => {
     inputSettled = false;
-    if (!open || !search) return;
+    if (!searchEnabled || !trimmed) return;
     const timer = setTimeout(() => {
       inputSettled = true;
-    }, 400);
+    }, 300);
     return () => clearTimeout(timer);
+  });
+
+  $effect.pre(() => {
+    if (!searchEnabled || hasResults) {
+      noMatchQuery = "";
+    } else if (inputSettled) {
+      noMatchQuery = searching || vectorSearching ? "" : trimmed;
+    }
   });
 
   function hitLocation(hit: SemanticSearchHit) {
@@ -526,12 +539,8 @@
         >
           {#if prefix && !prefixQuery}
             <span>Type to search in {zonePrompts[prefix]}…</span>
-          {:else if inputSettled && (searching || vectorSearching)}
-            <span>Searching…</span>
-          {:else if inputSettled && emptyQuery}
-            <span class="max-w-full truncate"
-              >No matches for “{emptyQuery}”</span
-            >
+          {:else if emptyQuery}
+            <span>{showNoMatches ? "No matches" : "Searching…"}</span>
             {#if prefix}
               <button
                 type="button"
@@ -543,7 +552,7 @@
                 Search all zones
               </button>
             {/if}
-          {:else if !emptyQuery}
+          {:else}
             <span
               >{quickOpen ? "No files in this project yet" : "No matches"}</span
             >
