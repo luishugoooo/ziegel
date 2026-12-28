@@ -26,7 +26,7 @@
       title: 'Reading & writing',
       guides: [
         { href: '/docs/highlights', title: 'Highlights & annotations' },
-        { href: '/docs/notes', title: 'Linked notes' },
+        { href: '/docs/notes', title: 'Linked notes & split view' },
         { href: '/docs/typst', title: 'Writing in Typst' },
         { href: '/docs/templates', title: 'Typst templates' },
         { href: '/docs/citations', title: 'Citations & quotes' },
@@ -35,7 +35,7 @@
     {
       title: 'Workspaces',
       guides: [
-        { href: '/docs/workspace', title: 'Workspaces & split view' },
+        { href: '/docs/workspace', title: 'Workspaces' },
         { href: '/docs/sync', title: 'Sync & collaboration' },
       ],
     },

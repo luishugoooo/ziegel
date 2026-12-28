@@ -6,7 +6,7 @@ The passengers said they would have flown, but did airline bookings actually dro
 
 ## Embed a passage in a note
 
-Choose *Add to note…* on the highlight, or drag its copy icon into a note in [split view](/docs/workspace). Comments and highlight colors stay linked: edit them in the PDF or in any note and the change appears everywhere that passage is embedded.
+Choose *Add to note…* on the highlight, or drag its copy icon into a note in [split view](/docs/notes). Comments and highlight colors stay linked: edit them in the PDF or in any note and the change appears everywhere that passage is embedded.
 
 Anything you write in the paragraph below the highlight belongs only to that note, so you can build different arguments around the same quote.
 

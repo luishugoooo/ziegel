@@ -17,3 +17,9 @@ Type `[[` to link to another note. Open that note and check its backlinks whenev
 When a paper deserves its own note, choose *Create note from source…* in the reader to start with its citation and all your current highlights in place.
 
 Your comments stay in sync whenever you edit them, and you choose which new highlights to add later.
+
+## Read and write side by side
+
+Open a paper in *Sources* and click *Split right* above the reader, then open a note in the new pane so you can drag highlights from the PDF into your note.
+
+You can open a second paper there instead to compare two studies side by side, or drag tabs between panes to move them. If you need more room, click the sidebar toggle next to the workspace name to hide the sidebar.

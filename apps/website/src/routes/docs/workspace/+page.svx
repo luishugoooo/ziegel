@@ -1,15 +1,19 @@
-# Workspaces & split view
+# Workspaces
 
-Each workspace gathers the papers, notes and drafts for one piece of work. For a thesis, you can keep all your chapters together in a single workspace and use collections to organize the sources for each chapter.
+A workspace is a self-contained folder on your computer holding your sources, notes and Typst drafts together. Everything inside a workspace stays linked: highlights remain live in every note where they’re embedded, and every source is ready to cite.
 
-## Read and write side by side
+## How to organize my workspaces
 
-Open a paper in *Sources* and click *Split right* above the reader, then open a note in the new pane so you can drag highlights from the PDF into your note.
+There are two common ways to organize Ziegel, and Ziegel supports both:
 
-You can open a second paper there instead to compare two studies side by side, or drag tabs between panes to move them. If you need more room, click the sidebar toggle next to the workspace name to hide the sidebar.
+**One workspace for all your research.** Keep your whole library, reading notes and multiple drafts in a single workspace, using collections and folders to separate topics or papers. Your papers, highlights and embedded passages stay live across everything you write without needing to copy them between workspaces.
+
+**One workspace per paper or project.** Give each paper, thesis or course its own dedicated workspace. Each folder stays small, focused and easy to archive or track in its own Git repository.
+
+You can also mix the two—keep a single personal workspace for ongoing reading and solo work, and create a separate workspace whenever you collaborate with coauthors or want a standalone repository.
 
 ## Reuse a paper in another workspace
 
 Open the workspace you want to copy into, open [workspace search](/docs/search) and run *Copy from another workspace…*. Pick the original workspace, select the papers you need and choose whether to include your highlights.
 
-Each workspace keeps its own independent copy, so you can mark up a paper for a new question without changing the notes from your thesis.
+Each workspace keeps its own independent copy, so you can mark up a paper for a new question or share it with coauthors without changing your notes elsewhere.
