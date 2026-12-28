@@ -174,14 +174,12 @@
     return byCollection;
   });
   let looseNotes = $derived(unfiledNotes(notes, noteCollections));
-  let typstRoots = $derived(workbench.typst.documentRoots);
   let typstTree = $derived(
     buildTypstTree(
       workbench.workspace.typstFiles,
       workbench.workspace.typstAssets,
       workbench.workspace.typstFolders,
       sort.typst,
-      typstRoots,
     ),
   );
   let sourceResults = $derived(sources.filter((source) => matchesSource(source, queries.sources)));
@@ -506,7 +504,7 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('ziegel-sidebar-row ziegel-sidebar-leaf', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+            class={cn('ziegel-sidebar-row ziegel-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:--sidebar-depth={level}
             onclick={(event) => {
               if (event.altKey) {
@@ -520,7 +518,8 @@
             }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
-            title={node.isMain ? (typstRoots.size > 1 ? 'Document root' : 'Main file') : node.path}
+            title={node.path}
+            aria-current={selected ? 'page' : undefined}
           >
             <FileCode2 size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
             <span class="truncate">{node.name}</span>

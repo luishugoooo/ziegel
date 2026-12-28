@@ -1,19 +1,20 @@
-import { resolveTypstDocumentGraph } from '@ziegel/editor/writing';
+import { collectTypstFiles, indexTypstDocuments } from '@ziegel/editor/writing';
 import type {
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
+  TypstWorkspaceDiagnostic,
   WorkspaceSnapshot,
 } from '../../../../shared/ipc';
 import {
   isTypstImageAsset,
   isTypstPathInside,
   remapTypstPath,
-  resolveTypstDocumentRoots,
 } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
 import {
   type OpenTab,
   type OpenTabOptions,
+  type Pane,
   type PaneId,
   tabId,
 } from '../workspace-layout';
@@ -41,6 +42,44 @@ export function clearMovedTypstPreviewStatus(
     }
   }
   return next ?? (previewStatus as Record<string, TypstPreviewStatusEvent>);
+}
+
+export function collectPreferredTypstRoots(
+  panes: readonly Pick<Pane, 'id' | 'activeId' | 'tabs'>[],
+  focusedPaneId?: string,
+): string[] {
+  const orderedPanes = focusedPaneId
+    ? [
+        ...panes.filter((pane) => pane.id === focusedPaneId),
+        ...panes.filter((pane) => pane.id !== focusedPaneId),
+      ]
+    : panes;
+  const preferred = new Set<string>();
+  for (const kind of ['typst-preview', 'typst'] as const) {
+    for (const pane of orderedPanes) {
+      const active = pane.tabs.find((tab) => tab.id === pane.activeId);
+      if (active?.kind === kind) preferred.add(active.filePath);
+    }
+    for (const pane of orderedPanes) {
+      for (const tab of pane.tabs) {
+        if (tab.kind === kind) preferred.add(tab.filePath);
+      }
+    }
+  }
+  return [...preferred];
+}
+
+// A trace naming a different manuscript is more specific than the fact
+// that both manuscripts depend on the same file.
+export function diagnosticAppliesToRoot(
+  diagnostic: TypstWorkspaceDiagnostic,
+  root: string,
+  roots: ReadonlySet<string>,
+) {
+  const trace = diagnostic.relatedPaths;
+  return (
+    !trace || trace.includes(root) || !trace.some((path) => roots.has(path))
+  );
 }
 
 export class TypstStore {
@@ -99,22 +138,16 @@ export class TypstStore {
     return map;
   });
 
-  documentGraphFor(filePath: string) {
-    return resolveTypstDocumentGraph(filePath, this.dependenciesByPath);
-  }
+  preferredDocumentRoots = $derived.by(() =>
+    collectPreferredTypstRoots(this.layout.panes, this.layout.focusedPaneId),
+  );
+
+  private documents = $derived(indexTypstDocuments(this.dependenciesByPath));
+  documentRoots = $derived(this.documents.roots);
 
   documentRootFor(filePath: string) {
-    return this.documentGraphFor(filePath).root;
+    return this.documents.rootFor(filePath, this.preferredDocumentRoots);
   }
-
-  documentRoots = $derived(
-    resolveTypstDocumentRoots(
-      [...this.dependenciesByPath.entries()].map(([path, includes]) => ({
-        path,
-        includes: [...includes],
-      })),
-    ),
-  );
 
   openPreviewsFor(filePath: string): string[] {
     const previewPaths = this.layout.allTabs.flatMap((tab) =>
@@ -146,6 +179,14 @@ export class TypstStore {
     return matches;
   }
 
+  diagnosticsFor(path: string, root = this.documentRootFor(path)) {
+    const entries = this.diagnostics[path];
+    if (!entries?.some((entry) => entry.relatedPaths?.length)) return entries;
+    return entries.filter((entry) =>
+      diagnosticAppliesToRoot(entry, root, this.documentRoots),
+    );
+  }
+
   setDiagnostics(
     path: string,
     diagnostics: TypstDiagnosticsEvent['diagnostics'],
@@ -154,7 +195,10 @@ export class TypstStore {
   }
 
   setPreviewStatus(path: string, event: TypstPreviewStatusEvent) {
-    this.previewStatus = { ...this.previewStatus, [path]: event };
+    const next = { ...this.previewStatus };
+    if (event.status === 'disposed') delete next[path];
+    else next[path] = event;
+    this.previewStatus = next;
   }
   private remapRecord<T>(
     record: Record<string, T>,
@@ -389,7 +433,7 @@ export class TypstStore {
   }
 
   typstErrorFor(filePath: string) {
-    const ownError = this.diagnostics[filePath]?.find(
+    const ownError = this.diagnosticsFor(filePath, filePath)?.find(
       (entry) => entry.severity === 'error',
     );
     if (ownError) return { filePath, diagnostic: ownError };
@@ -400,27 +444,23 @@ export class TypstStore {
       );
       if (diagnostic) return { filePath: path, diagnostic };
     }
-    const deps = this.dependenciesByPath;
-    const visited = new Set<string>([filePath]);
-    const queue = [...(deps.get(filePath) ?? [])];
-    while (queue.length) {
-      const dep = queue.shift();
-      if (!dep || visited.has(dep)) continue;
-      visited.add(dep);
-      const depError = this.diagnostics[dep]?.find(
+    for (const dep of collectTypstFiles(filePath, this.dependenciesByPath)) {
+      if (dep === filePath) continue;
+      const depError = this.diagnosticsFor(dep, filePath)?.find(
         (entry) => entry.severity === 'error',
       );
       if (depError) return { filePath: dep, diagnostic: depError };
-      for (const next of deps.get(dep) ?? []) {
-        if (!visited.has(next)) queue.push(next);
-      }
     }
     return undefined;
   }
 
   async exportTypst(path: string) {
     if (this.exporting[path]) return;
-    if (this.diagnostics[path]?.some((entry) => entry.severity === 'error')) {
+    if (
+      this.diagnosticsFor(path, path)?.some(
+        (entry) => entry.severity === 'error',
+      )
+    ) {
       this.workspace.notify('Resolve Typst errors before exporting.', 'error');
       return;
     }

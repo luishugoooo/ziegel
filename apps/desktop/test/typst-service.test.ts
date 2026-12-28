@@ -158,5 +158,40 @@ test.skipIf(!existsSync(bundled))(
       success: false,
       diagnostics: [{ severity: 'error', file: 'typst/chapter.typ', line: 1 }],
     });
+
+    // Multi-manuscript isolation: deeply nested /references.bib and legacy ../references.bib
+    // export cleanly even while another manuscript in the same workspace fails to compile.
+    await writeFile(
+      join(root, 'references.bib'),
+      '@article{ziegel2026, author={Ada}, title={Ziegel}, year={2026}}\n',
+    );
+    await mkdir(join(root, 'typst', '2026', 'neurips'), { recursive: true });
+    await writeFile(
+      join(root, 'typst', '2026', 'neurips', 'paper.typ'),
+      '= NeurIPS\nSee @ziegel2026.\n#bibliography("/references.bib")\n',
+    );
+    await writeFile(
+      join(root, 'typst', 'legacy.typ'),
+      '= Legacy\nSee @ziegel2026.\n#bibliography("../references.bib")\n',
+    );
+    const service = new TypstService();
+    try {
+      expect(
+        await service.exportPdf(
+          root,
+          'typst/2026/neurips/paper.typ',
+          join(root, 'NeurIPS.pdf'),
+        ),
+      ).toEqual({ success: true, diagnostics: [] });
+      expect(
+        await service.exportPdf(
+          root,
+          'typst/legacy.typ',
+          join(root, 'Legacy.pdf'),
+        ),
+      ).toEqual({ success: true, diagnostics: [] });
+    } finally {
+      service.dispose();
+    }
   },
 );

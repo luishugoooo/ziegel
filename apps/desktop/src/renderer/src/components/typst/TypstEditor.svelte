@@ -25,9 +25,9 @@
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import {
     buildAcademicAllowlist,
+    collectTypstFiles,
     computeTypstWordStats,
     countTypstSelectionWords,
-    resolveTypstDocumentGraph,
     resolveTypstDocumentLanguage,
     setWritingContext,
     summarizeTypstFileWords,
@@ -598,7 +598,9 @@
 
     const includesByPath = new Map<string, readonly string[]>();
     for (const [p, entry] of analyses) includesByPath.set(p, entry.includes);
-    const { root, files } = resolveTypstDocumentGraph(filePath, includesByPath);
+    // Imports establish ownership, but only included prose contributes words.
+    const root = workbench.typst.documentRootFor(filePath);
+    const files = collectTypstFiles(root, includesByPath);
     const documentLabels = new Set<string>();
     for (const p of files) {
       for (const label of analyses.get(p)?.labels ?? []) {
@@ -637,12 +639,8 @@
     };
   });
 
-  let documentRoot = $derived(workbench.typst.documentRootFor(filePath));
   let status = $derived(
-    workbench.typst.previewStatus[filePath] ??
-      (documentRoot !== filePath
-        ? workbench.typst.previewStatus[documentRoot]
-        : undefined),
+    workbench.typst.previewStatus[documentGraph.root] ?? workbench.typst.previewStatus[filePath],
   );
   let checking = $derived((!ready && !error) || status?.status === 'compiling');
 
@@ -949,7 +947,7 @@
     <div class="flex shrink-0 items-center gap-3">
       {#if ready}
         <ProofreadingMenu scope={proofScope} report={writingReport} declaration={documentGraph.language} />
-        <TypstWordCount stats={wordStats} activeFilePath={filePath} />
+        <TypstWordCount stats={wordStats} activeFilePath={filePath} rootFilePath={documentGraph.root} />
       {/if}
       <span>Ln {line}, Col {column}</span>
     </div>

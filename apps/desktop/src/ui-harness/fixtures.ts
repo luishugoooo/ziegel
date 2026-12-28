@@ -367,7 +367,7 @@ Building on Knuth's framing of literate documentation @knuth1984 and recent adva
 
 Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latency of a single revision cycle. When each stage stays below $50 "ms"$, writers preserve flow.
 
-#bibliography("references.bib", style: "ieee")
+#bibliography("/references.bib", style: "ieee")
 `;
 
   const chapterTypst = `// Reusable chapter section imported by typst/main.typ

@@ -9,6 +9,7 @@ import {
   buildAcademicAllowlist,
   checkProse,
   checkProseWithStatus,
+  collectTypstFiles,
   computeTypstWordStats,
   countTypstSelectedWords,
   countTypstSelectionWords,
@@ -18,6 +19,7 @@ import {
   extractTypstProseSpans,
   formatWordCountLabel,
   formatWordCountTooltip,
+  indexTypstDocuments,
   resolveTypstDocumentGraph,
   setWritingContext,
   summarizeTypstFileWords,
@@ -287,6 +289,153 @@ describe('prose extraction and Typst multi-file word count', () => {
     );
     expect(formatWordCountLabel(withSel)).toBe('2 / 9 words');
     expect(formatWordCountTooltip(withSel)).toContain('2 selected · 9 words');
+  });
+
+  test('resolves multi-manuscript document graphs without main.typ bias and applies deterministic tie-breaking', () => {
+    // 1. Multiple standalone manuscripts each resolve to themselves.
+    const standalone = new Map<string, readonly string[]>([
+      ['typst/alpha.typ', []],
+      ['typst/main.typ', []],
+      ['typst/zeta.typ', []],
+    ]);
+    for (const path of standalone.keys()) {
+      expect(resolveTypstDocumentGraph(path, standalone)).toEqual({
+        root: path,
+        files: [path],
+      });
+    }
+
+    // 2. Multiple multi-file manuscripts in one workspace stay isolated and
+    // break ties on shared files via preferredRoots -> same folder -> alphabetical.
+    const deps = new Map<string, readonly string[]>([
+      [
+        'typst/main.typ',
+        ['typst/shared/macros.typ', 'typst/beta/local-shared.typ'],
+      ],
+      [
+        'typst/alpha/paper.typ',
+        ['typst/alpha/intro.typ', 'typst/shared/macros.typ'],
+      ],
+      ['typst/alpha/intro.typ', []],
+      [
+        'typst/beta/paper.typ',
+        [
+          'typst/beta/intro.typ',
+          'typst/beta/local-shared.typ',
+          'typst/shared/macros.typ',
+        ],
+      ],
+      ['typst/beta/intro.typ', []],
+      ['typst/beta/local-shared.typ', []],
+      ['typst/shared/macros.typ', []],
+      ['typst/self.typ', ['typst/self.typ']],
+    ]);
+
+    // Isolated subfiles always resolve to their own manuscript root.
+    expect(resolveTypstDocumentGraph('typst/alpha/intro.typ', deps)).toEqual({
+      root: 'typst/alpha/paper.typ',
+      files: [
+        'typst/alpha/paper.typ',
+        'typst/alpha/intro.typ',
+        'typst/shared/macros.typ',
+      ],
+    });
+    expect(resolveTypstDocumentGraph('typst/beta/intro.typ', deps)).toEqual({
+      root: 'typst/beta/paper.typ',
+      files: [
+        'typst/beta/paper.typ',
+        'typst/beta/intro.typ',
+        'typst/beta/local-shared.typ',
+        'typst/shared/macros.typ',
+      ],
+    });
+
+    // Self-edge resolves cleanly to itself.
+    expect(resolveTypstDocumentGraph('typst/self.typ', deps)).toEqual({
+      root: 'typst/self.typ',
+      files: ['typst/self.typ'],
+    });
+
+    // Shared file with no preferredRoots and no same-folder root -> alphabetical
+    // ('typst/alpha/paper.typ' beats 'typst/main.typ' and 'typst/beta/paper.typ').
+    expect(
+      resolveTypstDocumentGraph('typst/shared/macros.typ', deps).root,
+    ).toBe('typst/alpha/paper.typ');
+
+    // Shared file in beta's folder prefers same-folder root over typst/main.typ.
+    expect(
+      resolveTypstDocumentGraph('typst/beta/local-shared.typ', deps).root,
+    ).toBe('typst/beta/paper.typ');
+
+    // Explicit preferredRoots (e.g. open preview/editor root) takes highest precedence,
+    // skipping unrelated entries.
+    expect(
+      resolveTypstDocumentGraph('typst/shared/macros.typ', deps, [
+        'typst/unrelated.typ',
+        'typst/beta/paper.typ',
+        'typst/alpha/paper.typ',
+      ]).root,
+    ).toBe('typst/beta/paper.typ');
+    expect(
+      resolveTypstDocumentGraph('typst/beta/local-shared.typ', deps, [
+        'typst/main.typ',
+      ]).root,
+    ).toBe('typst/main.typ');
+  });
+
+  test('uses the same root for cycles and their descendants, alongside unrelated manuscripts', () => {
+    const deps = new Map([
+      ['typst/main.typ', ['typst/b.typ', 'typst/a.typ']],
+      ['typst/b.typ', ['typst/main.typ']],
+      ['typst/a.typ', []],
+      ['typst/paper.typ', ['typst/x.typ']],
+      ['typst/x.typ', ['typst/y.typ']],
+      ['typst/y.typ', ['typst/x.typ']],
+    ]);
+    for (const graph of [deps, new Map([...deps].reverse())]) {
+      expect([...indexTypstDocuments(graph).roots].sort()).toEqual([
+        'typst/b.typ',
+        'typst/paper.typ',
+      ]);
+      for (const path of ['typst/main.typ', 'typst/b.typ', 'typst/a.typ']) {
+        expect(resolveTypstDocumentGraph(path, graph)).toEqual({
+          root: 'typst/b.typ',
+          files: ['typst/b.typ', 'typst/main.typ', 'typst/a.typ'],
+        });
+      }
+      expect(resolveTypstDocumentGraph('typst/y.typ', graph).root).toBe(
+        'typst/paper.typ',
+      );
+    }
+  });
+
+  test('imported helpers follow the preferred manuscript without adding module prose to its word count', () => {
+    const files = new Map([
+      ['typst/a.typ', '#import "helper.typ": title'],
+      ['typst/b.typ', '#import "helper.typ": title\n#include "body.typ"'],
+      ['typst/helper.typ', '#let title = [Title]\nUnused module text'],
+      ['typst/body.typ', 'Some text'],
+    ]);
+    const analyses = [...files].map(
+      ([path, text]) => [path, analyzeTypstFile(path, text)] as const,
+    );
+    const documents = indexTypstDocuments(
+      new Map(
+        analyses.map(([path, file]) => [
+          path,
+          [...file.includes, ...file.imports],
+        ]),
+      ),
+    );
+    const root = documents.rootFor('typst/helper.typ', ['typst/b.typ']);
+    expect(root).toBe('typst/b.typ');
+    const included = new Map(
+      analyses.map(([path, file]) => [path, file.includes]),
+    );
+    expect(collectTypstFiles(root, included)).toEqual([
+      'typst/b.typ',
+      'typst/body.typ',
+    ]);
   });
 
   test('breaks down Typst body text, estimated citations, and other elements conservatively', () => {

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { MAX_SNAPSHOT_BYTES } from '@ziegel-app/sync-protocol';
 import {
   applyTextDiffToLoroText,
   attachmentKindForPath,
@@ -882,5 +883,85 @@ test('same-name roots of another type do not hide metadata maps after sync', () 
       replica.free();
       doc.free();
     }
+  }
+});
+
+test('large workspace snapshot with freehand ink strokes stays far below the 32 MiB cap', () => {
+  const sha = 'a'.repeat(64);
+  const sourceCount = 200;
+  const highlightsPerSource = 5;
+  const sources = Array.from({ length: sourceCount }, (_, i) =>
+    source(`src-${i}`, {
+      citekey: `author${i}2026`,
+      title: `Empirical study ${i} on scalable research workflows`,
+      authors: [{ kind: 'person', first: 'Ada', last: `Lovelace${i}` }],
+      year: '2026',
+      abstract: `Abstract ${i} evaluating reproducibility and citation synthesis.`,
+      tags: ['scale', `topic-${i % 10}`],
+      attachments: [{ kind: 'pdf', path: `sources/src-${i}.pdf`, sha256: sha }],
+      highlights: Array.from({ length: highlightsPerSource }, (_, h) => ({
+        id: `hl-${i}-${h}`,
+        sourceId: `src-${i}`,
+        attachmentSha256: sha,
+        anchor:
+          h === highlightsPerSource - 1
+            ? {
+                kind: 'pdf' as const,
+                page: 1,
+                rects: [{ x: 0.1, y: 0.2, width: 0.35, height: 0.08 }],
+                strokes: [
+                  {
+                    width: 0.004,
+                    style: 'pen' as const,
+                    points: Array.from({ length: 32 }, (_, p) => ({
+                      x: 0.1 + p * 0.01,
+                      y: 0.2 + Math.sin(p * 0.3) * 0.03,
+                    })),
+                  },
+                ],
+              }
+            : {
+                kind: 'pdf' as const,
+                page: (h % 8) + 1,
+                rects: [
+                  { x: 0.12, y: 0.2 + h * 0.05, width: 0.7, height: 0.02 },
+                ],
+              },
+        text: h === highlightsPerSource - 1 ? '' : `Finding ${i}-${h}`,
+        annotation: h === 0 ? `Note on ${i}` : undefined,
+        color: 'amber' as const,
+        createdAt: time,
+        updatedAt: time,
+      })),
+    }),
+  );
+  const manifest = sources.map((item) => ({
+    path: item.attachments[0].path,
+    docId: `blob-${item.id}`,
+    kind: 'blob' as const,
+    blobId: sha,
+    sizeBytes: 250_000,
+  }));
+  const doc = MetaCrdtDoc.bootstrap({ ...workspace, sources }, manifest);
+  const replica = new MetaCrdtDoc();
+  try {
+    const snapshot = doc.exportSnapshot();
+    // Budget one fifth of a 1,000-source fixture, leaving 75% of the cap free.
+    expect(snapshot.byteLength).toBeLessThan(MAX_SNAPSHOT_BYTES / 20);
+    replica.import(snapshot);
+    const projected = projectMetadata(replica);
+    expect(projected.workspace.sources).toHaveLength(sourceCount);
+    const highlights = projected.workspace.sources.flatMap(
+      (item) => item.highlights,
+    );
+    expect(highlights).toHaveLength(sourceCount * highlightsPerSource);
+    const strokes = highlights.flatMap(({ anchor }) =>
+      anchor.kind === 'pdf' ? (anchor.strokes ?? []) : [],
+    );
+    expect(strokes).toHaveLength(sourceCount);
+    expect(strokes.every((stroke) => stroke.points.length === 32)).toBe(true);
+  } finally {
+    replica.free();
+    doc.free();
   }
 });

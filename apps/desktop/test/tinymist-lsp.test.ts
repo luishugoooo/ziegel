@@ -629,3 +629,95 @@ test.skipIf(!existsSync(bundled))(
   },
   15_000,
 );
+
+test.skipIf(!existsSync(bundled))(
+  'resolves /references.bib citations and isolates multi-file manuscripts in nested folders',
+  async () => {
+    const paperA = 'typst/2026/neurips/paper.typ';
+    const introA = 'typst/2026/neurips/intro.typ';
+    const paperB = 'typst/2026/icml/paper.typ';
+    const brokenB = 'typst/2026/icml/broken.typ';
+    await mkdir(join(root, 'typst', '2026', 'neurips'), { recursive: true });
+    await mkdir(join(root, 'typst', '2026', 'icml'), { recursive: true });
+    const paperAText =
+      '= NeurIPS\n#include "intro.typ"\nSee @ziegel2026 here.\n#bibliography("/references.bib")\n';
+    const introAText = 'See @ziegel2026 for details.\n';
+    const paperBText =
+      '= ICML\n#include "broken.typ"\n#bibliography("/references.bib")\n';
+    const brokenBText = '#missing_helper()\n';
+    await writeFile(join(root, paperA), paperAText);
+    await writeFile(join(root, introA), introAText);
+    await writeFile(join(root, paperB), paperBText);
+    await writeFile(join(root, brokenB), brokenBText);
+
+    await lsp.ensureWorkspace('real', root);
+    await lsp.openDocument(paperA, paperAText, 1);
+    await lsp.openDocument(introA, introAText, 1);
+    await lsp.focusDocument(paperA);
+    const previewA = await lsp.startPreview(paperA);
+    expect(previewA.url).toContain('http://127.0.0.1:');
+
+    // Go-to-definition on @ziegel2026 in a deeply nested file resolves /references.bib,
+    // and completion inside an included chapter resolves the same citation key.
+    let def: Awaited<ReturnType<typeof lsp.definition>> = null;
+    const deadline = Date.now() + 3000;
+    while (!def && Date.now() < deadline) {
+      def = await lsp.definition(paperA, { line: 2, character: 6 });
+      if (!def) await Bun.sleep(25);
+    }
+    expect(def).toMatchObject({
+      kind: 'bib',
+      path: 'references.bib',
+      citekey: 'ziegel2026',
+    });
+    const completions = await lsp.complete(
+      introA,
+      { line: 0, character: 5 },
+      '@',
+    );
+    expect(
+      completions.some(
+        (item) =>
+          item.label === 'ziegel2026' ||
+          item.labelDetails?.description === 'ziegel2026',
+      ),
+    ).toBe(true);
+
+    // Starting a broken second multi-file manuscript publishes its error on brokenB
+    // without attributing it to paperA.
+    await lsp.openDocument(paperB, paperBText, 1);
+    await lsp.openDocument(brokenB, brokenBText, 1);
+    const previewB = await lsp.startPreview(paperB);
+    expect(previewB.url).not.toBe(previewA.url);
+    const brokenError = () =>
+      diagnostics.find(
+        (event) =>
+          event.path === brokenB &&
+          event.diagnostics.some(({ severity }) => severity === 'error'),
+      );
+    await waitForCount(() => Number(Boolean(brokenError())), 1);
+    expect(
+      diagnostics.some(
+        (event) =>
+          event.path === paperA &&
+          event.diagnostics.some(({ severity }) => severity === 'error'),
+      ),
+    ).toBe(false);
+    expect(brokenError()?.diagnostics).toContainEqual(
+      expect.objectContaining({
+        severity: 'error',
+        file: brokenB,
+        relatedPaths: [paperB],
+      }),
+    );
+    await lsp.killPreview(paperB);
+    expect(statuses.findLast(({ path }) => path === paperB)?.status).toBe(
+      'disposed',
+    );
+    expect(statuses.findLast(({ path }) => path === paperA)).toMatchObject({
+      status: 'ready',
+      url: previewA.url,
+    });
+  },
+  15_000,
+);
