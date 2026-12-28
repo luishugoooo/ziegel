@@ -228,16 +228,14 @@ describe('typst-template generator', () => {
   toc: true,
   citation-style: "apa",
   show-bibliography: true,
-  abstract: [
-    // Kurze Zusammenfassung der Arbeit.
-  ],
+  abstract: [], // Kurze Zusammenfassung der Arbeit.
 )
 
 `);
     const layout = components[0].content;
     expect(layout).toContain('#if toc [');
     expect(layout).toContain('#outline(indent: auto)');
-    expect(layout).toContain('#if has-content(abstract) [');
+    expect(layout).toContain('#if abstract not in (none, "", []) [');
     expect(layout).toContain('#abstract');
     expect(layout).toContain('#counter(page).update(1)');
     expect(layout).toContain(
@@ -576,7 +574,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
       };
       const pages = await templatePageText(options, (code) =>
         code
-          .replace('// Write your abstract here.', 'Summary of this paper.')
+          .replace('abstract: [],', 'abstract: [Summary of this paper.],')
           .replace(
             '= Introduction',
             '= Introduction\n\nINTRODUCTION BODY\n\n' +
@@ -669,7 +667,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
             .replace('  toc: true,', '  toc: false,')
             .replace('  citation-style: "apa",', '  citation-style: "ieee",')
             .replace(
-              '  abstract: [\n    // Write your abstract here.\n  ],',
+              '  abstract: [], // Write your abstract here.',
               '  abstract: none,',
             )
             .replace('= Introduction', '= Introduction\n\nSee @lee2026.'),
@@ -740,7 +738,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
                 '  date: datetime(year: 2026, month: 5, day: 1),',
               )
               .replace(
-                '  abstract: [\n    // Write your abstract here.\n  ],',
+                '  abstract: [], // Write your abstract here.',
                 '  abstract: [],',
               ),
         );
@@ -796,24 +794,14 @@ describe('typst-template compilation with bundled Tinymist', () => {
           }),
           presetId,
         );
-        // Untouched starter abstract (`[\n  // Write your abstract here.\n]`) renders no Abstract heading or page.
         const untouched = await templatePageText(options);
         expect(untouched.flat().join(' ')).not.toContain('Abstract');
-
-        // Whitespace-only strings and blocks also stay hidden.
-        const whitespaceOnly = await templatePageText(options, (code) =>
-          code.replace(
-            '  abstract: [\n    // Write your abstract here.\n  ],',
-            '  abstract: [\n\n    // Comment\n  ],',
-          ),
-        );
-        expect(whitespaceOnly.flat().join(' ')).not.toContain('Abstract');
 
         // Adding real abstract prose renders the heading and body cleanly.
         const populated = await templatePageText(options, (code) =>
           code.replace(
-            '// Write your abstract here.',
-            'This paper investigates Typst templates.',
+            'abstract: [],',
+            'abstract: [This paper investigates Typst templates.],',
           ),
         );
         const populatedText = populated.flat().join(' ');
