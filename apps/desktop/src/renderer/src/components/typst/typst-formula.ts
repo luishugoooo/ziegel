@@ -59,9 +59,36 @@ function rewriteTypstCallForPreview(
   return lastIndex === 0 ? source : result + source.slice(lastIndex);
 }
 
+const PREVIEW_SYMBOL_ALIASES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\p{N}_.])times\.o(?![\p{L}\p{N}_.])/gu, 'times.circle'],
+  [/(?<![\p{L}\p{N}_.])dot\.o(?![\p{L}\p{N}_.])/gu, 'dot.circle'],
+  [/(?<![\p{L}\p{N}_.])minus\.o(?![\p{L}\p{N}_.])/gu, 'minus.circle'],
+];
+
+const OUTDATED_TYPST_SYMBOLS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\p{N}_.])alef(?![\p{L}\p{N}_.])/gu, 'aleph'],
+  [/(?<![\p{L}\p{N}_.])times\.circle(?![\p{L}\p{N}_.])/gu, 'times.o'],
+  [/(?<![\p{L}\p{N}_.])dot\.circle(?![\p{L}\p{N}_.])/gu, 'dot.o'],
+  [/(?<![\p{L}\p{N}_.])minus\.circle(?![\p{L}\p{N}_.])/gu, 'minus.o'],
+  [/(?<![\p{L}\p{N}_.])lt\.tri\.not(?![\p{L}\p{N}_.])/gu, 'lt.closed.not'],
+  [/(?<![\p{L}\p{N}_.])gt\.tri\.not(?![\p{L}\p{N}_.])/gu, 'gt.closed.not'],
+];
+
+function applySymbolReplacements(
+  source: string,
+  replacements: ReadonlyArray<readonly [RegExp, string]>,
+): string {
+  let result = source;
+  for (const [pattern, replacement] of replacements) {
+    result = result.replace(pattern, replacement);
+  }
+  return result;
+}
+
 function prepareTypstForPreview(source: string): string {
-  let prepared = rewriteTypstCallForPreview(
-    source,
+  let prepared = applySymbolReplacements(source, PREVIEW_SYMBOL_ALIASES);
+  prepared = rewriteTypstCallForPreview(
+    prepared,
     'abs',
     (inner) => `lr(|${inner}|)`,
   );
@@ -163,12 +190,18 @@ export function convertPastedLatexToTypst(
   if (!looksLatex && !hadDelimiters) return undefined;
 
   try {
-    const converted = tex2typst(inner, { nonStrict: false }).trim();
+    const converted = applySymbolReplacements(
+      tex2typst(inner, { nonStrict: false }).trim(),
+      OUTDATED_TYPST_SYMBOLS,
+    );
     if (!converted || converted === raw.trim()) return undefined;
     return { source: converted, display };
   } catch {
     try {
-      const converted = tex2typst(inner, { nonStrict: true }).trim();
+      const converted = applySymbolReplacements(
+        tex2typst(inner, { nonStrict: true }).trim(),
+        OUTDATED_TYPST_SYMBOLS,
+      );
       if (!converted || converted === raw.trim()) return undefined;
       return { source: converted, display };
     } catch {
