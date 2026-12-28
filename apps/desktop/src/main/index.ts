@@ -9,6 +9,7 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  powerMonitor,
   safeStorage,
   screen,
   session,
@@ -541,6 +542,10 @@ if (!app.requestSingleInstanceLock()) {
         },
       });
       syncService = sync;
+      sync.startSessionRefresh();
+      powerMonitor.on('resume', () => {
+        void sync.refreshSessionIfDue().catch(() => {});
+      });
       sync.onTextDelta((docId, delta, reset) => {
         mainWindow?.webContents.send(
           SYNC_TEXT_DELTA,

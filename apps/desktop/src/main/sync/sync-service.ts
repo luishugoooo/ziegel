@@ -109,6 +109,8 @@ const DESKTOP_MAX_CONCURRENT_CATCHUPS = 3;
 const BILLING_REFRESH_INTERVAL_MS = 15 * 60_000;
 const BILLING_RETURN_MAX_ATTEMPTS = 6;
 const BILLING_RETURN_RETRY_MS = 800;
+const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const SESSION_REFRESH_LEAD_MS = 29 * 24 * 60 * 60 * 1000;
 
 type DocumentListener = (
   docId: string,
@@ -131,6 +133,8 @@ export class SyncService {
     storage?: AccountStorage;
   };
   private billingPollTimer?: ReturnType<typeof setInterval>;
+  private sessionRefreshTimer?: ReturnType<typeof setInterval>;
+  private sessionRefreshInFlight?: Promise<void>;
   private pausedTransport = false;
   private authRevision = 0;
   private refreshSeq = 0;
@@ -252,6 +256,7 @@ export class SyncService {
         endpoint,
         credential.token,
         { id: me.id, email: me.email, name: me.name },
+        me.sessionExpiresAt,
       );
       if (
         !updated ||
@@ -262,6 +267,13 @@ export class SyncService {
         return this.getAccount();
       }
     } else {
+      if (me.sessionExpiresAt) {
+        await this.options.authStore.updateExpiry(
+          endpoint,
+          credential.token,
+          me.sessionExpiresAt,
+        );
+      }
       const current = await this.credential(endpoint);
       if (
         !current ||
@@ -954,9 +966,48 @@ export class SyncService {
     return () => this.mirrors.delete(listener);
   }
 
+  startSessionRefresh() {
+    if (this.disposed || this.sessionRefreshTimer) return;
+    void this.refreshSessionIfDue().catch(() => {});
+    this.sessionRefreshTimer = setInterval(() => {
+      if (this.disposed) {
+        this.stopSessionRefresh();
+        return;
+      }
+      void this.refreshSessionIfDue().catch(() => {});
+    }, SESSION_REFRESH_INTERVAL_MS);
+    this.sessionRefreshTimer.unref();
+  }
+
+  async refreshSessionIfDue(): Promise<boolean> {
+    if (this.disposed) return false;
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) return false;
+    if (
+      Date.parse(credential.expiresAt) >
+      Date.now() + SESSION_REFRESH_LEAD_MS
+    ) {
+      return false;
+    }
+    if (!this.sessionRefreshInFlight) {
+      const task = this.refreshAccount({ reconnectIfEntitled: false }).then(
+        () => undefined,
+      );
+      this.sessionRefreshInFlight = task.finally(() => {
+        if (this.sessionRefreshInFlight === task) {
+          this.sessionRefreshInFlight = undefined;
+        }
+      });
+    }
+    await this.sessionRefreshInFlight;
+    return true;
+  }
+
   async dispose() {
     this.disposed = true;
     this.stopBillingPoll();
+    this.stopSessionRefresh();
     this.staging?.abort();
     const link = this.active;
     this.active = undefined;
@@ -964,6 +1015,13 @@ export class SyncService {
     await this.local.dispose();
     this.presence.clear();
     this.mirrors.clear();
+  }
+
+  private stopSessionRefresh() {
+    if (this.sessionRefreshTimer) {
+      clearInterval(this.sessionRefreshTimer);
+      this.sessionRefreshTimer = undefined;
+    }
   }
 
   private endpoint() {
@@ -1131,6 +1189,7 @@ export class SyncService {
       this.status(link, 'signed-out', message(error));
       return;
     }
+    void this.refreshSessionIfDue().catch(() => {});
     if (
       this.active !== link ||
       link.transport ||

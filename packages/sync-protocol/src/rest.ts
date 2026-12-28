@@ -81,6 +81,7 @@ export type PasskeyExchangeResponse = BearerSession;
 export interface MeResponse extends Account {
   billing: AccountBilling;
   storage?: AccountStorage;
+  sessionExpiresAt?: string;
 }
 export interface PatchMeRequest {
   name: string | null;

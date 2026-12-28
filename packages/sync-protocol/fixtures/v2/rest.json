@@ -101,7 +101,8 @@
           "blobQuotaBytes": 53687091200,
           "docBytes": 4096,
           "docQuotaBytes": 2147483648
-        }
+        },
+        "sessionExpiresAt": "2026-12-26T18:00:00.000Z"
       }
     },
     {
