@@ -384,7 +384,9 @@ export class NoscoInstaller {
 
   async uninstall(): Promise<void> {
     if (this.inFlight) {
-      throw new Error('Cannot remove Nosco while installation is in progress.');
+      throw new Error(
+        'Cannot remove the PDF engine while installation is in progress.',
+      );
     }
     await rm(join(this.toolsDir, 'nosco'), { recursive: true, force: true });
     this.selection = undefined;
@@ -418,7 +420,7 @@ export class NoscoInstaller {
 
     if (!binaryInstalled) {
       await this.downloadAndInstallAsset({
-        label: 'Nosco',
+        label: 'PDF engine',
         version: this.manifest.noscoVersion,
         targetAsset: binaryAsset,
         finalDir: binaryDir,
@@ -455,7 +457,7 @@ export class NoscoInstaller {
         verifyContent: async (contentDir) => {
           if (!(await hasFulltext(binaryPath, contentDir)))
             throw new Error(
-              'The managed Nosco model pack does not support full-text extraction.',
+              'The downloaded Nosco model pack does not support full-text extraction.',
             );
         },
       });

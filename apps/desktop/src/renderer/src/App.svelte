@@ -74,7 +74,7 @@
     setupRequest += 1;
     setupPhase = 'done';
     if (noscoInstalled) {
-      workbench.project.notify('Nosco installed', 'success');
+      workbench.project.notify('PDF engine installed', 'success');
     }
     void workbench.semantic.refreshNoscoAvailability();
   }

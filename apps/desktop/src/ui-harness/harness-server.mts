@@ -165,9 +165,7 @@ async function createWorkspace(
                 .path,
             ],
             'Choose a folder for your project': [join(root, 'custom-project')],
-            'Choose the managed projects folder': [
-              join(root, 'managed-projects'),
-            ],
+            'Choose the projects folder': [join(root, 'managed-projects')],
             'Choose a folder for the synced project': [
               join(root, 'custom-project'),
             ],

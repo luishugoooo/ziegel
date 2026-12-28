@@ -504,8 +504,9 @@
                       : checkingPdf
                         ? 'Checking…'
                         : availability?.available
-                          ? ['Nosco', availability.version].filter(Boolean).join(' ') +
-                            (availability.modelMode === 'header' ? ' · Header only' : '')
+                          ? availability.modelMode === 'header'
+                            ? 'Header only'
+                            : 'Ready'
                           : availability?.canInspect ? 'Inspection only' : 'Unavailable'}
                   </span>
                   {#if !installingNosco && needsNoscoInstall}
@@ -515,7 +516,7 @@
                       disabled={checkingPdf}
                       onclick={() => void installNosco()}
                     >
-                      Install Nosco
+                      Install
                     </Button>
                   {/if}
                   <Button
@@ -528,16 +529,24 @@
                 </div>
               </div>
               <details bind:open={locationsOpen} class="text-xs text-muted-foreground">
-                <summary class="w-fit cursor-pointer rounded-sm">Locations</summary>
+                <summary class="w-fit cursor-pointer rounded-sm">Details</summary>
                 <div class="mt-2 grid gap-2 pl-3">
+                  {#if availability?.binaryFound || availability?.version}
+                    <div class="flex items-center justify-between gap-2">
+                      <span>Engine</span>
+                      <span class="tabular-nums text-foreground">
+                        {['Nosco', availability.version].filter(Boolean).join(' ')}
+                      </span>
+                    </div>
+                  {/if}
                   <label class="flex items-center justify-between gap-2">
                     <span>Source</span>
                     <select class="rounded-md border bg-background px-2 py-1 text-foreground"
                       value={noscoSettings.noscoSource}
                       disabled={checkingPdf || installingNosco}
                       onchange={(event) => void updatePdfEngine(event.currentTarget.value === 'managed' ? 'managed' : 'external')}>
-                      <option value="managed">Managed</option>
-                      <option value="external">External</option>
+                      <option value="managed">Automatic</option>
+                      <option value="external">Custom</option>
                     </select>
                   </label>
                   {#if noscoSettings.noscoSource === 'external'}
@@ -578,7 +587,7 @@
                   {:else if availability?.source === 'managed' && availability.binaryFound}
                     <Button size="sm" class="justify-self-end"
                       disabled={checkingPdf || installingNosco}
-                      aria-label="Remove managed Nosco"
+                      aria-label="Remove PDF engine"
                       onclick={() => void uninstallNosco()}>
                       Remove
                     </Button>
