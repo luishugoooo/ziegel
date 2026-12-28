@@ -104,7 +104,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       // Link the workspace locally via DiskSyncStorage + reopen
       const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteWorkspaceId: 'remote-proj-1',
+        remoteWorkspaceId: 'remote-ws-1',
         role: 'owner',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',
@@ -231,7 +231,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       await manager.createNote('notes/view.md', '# View\nLocked');
       const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteWorkspaceId: 'remote-proj-viewer',
+        remoteWorkspaceId: 'remote-ws-viewer',
         role: 'viewer',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',
@@ -273,7 +273,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       await manager.createNote('notes/draft.md', 'Start middle end');
       const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteWorkspaceId: 'remote-proj-merge',
+        remoteWorkspaceId: 'remote-ws-merge',
         role: 'owner',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',

@@ -955,7 +955,7 @@ describe('SpellcheckService', () => {
     const service = new SpellcheckService({ runner: mockRunner, settings });
     try {
       await service.check({
-        docId: 'proj\0notes/a.md',
+        docId: 'ws\0notes/a.md',
         text: 'Hello world.',
         spans: [[0, 12]],
         vocabulary: ['docignoredterm', 'workspaceterm', 'habermas'],
@@ -1111,7 +1111,7 @@ describe('unsupported explicit Typst language suppression', () => {
 describe('split-pane proofreader lifecycle and sidecar cancellation/caching', () => {
   test('isolates per-pane lifecycle so closing one split pane preserves surviving pane and language badge', async () => {
     const pool = new SpellcheckDocumentPool();
-    const docId = 'proj\0notes/shared.md';
+    const docId = 'ws\0notes/shared.md';
     const detected = new Map<string, string>();
     const closedOnBackend: string[] = [];
     let version = 1;
@@ -1409,7 +1409,7 @@ rl.on('line', async (line) => {
       fakeView.dispatch({
         effects: setWritingContext.of({
           mode: 'markdown',
-          docId: 'proj\0notes/cancel.md',
+          docId: 'ws\0notes/cancel.md',
           enabled: true,
           revision: 1,
           dictionaryWords: new Set(),
@@ -1427,7 +1427,7 @@ rl.on('line', async (line) => {
       fakeView.dispatch({
         effects: setWritingContext.of({
           mode: 'markdown',
-          docId: 'proj\0notes/cancel.md',
+          docId: 'ws\0notes/cancel.md',
           enabled: true,
           revision: 1,
           dictionaryWords: new Set(),

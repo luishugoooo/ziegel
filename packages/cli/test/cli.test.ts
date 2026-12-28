@@ -172,7 +172,7 @@ beforeEach(async () => {
 
   const workspaceFile: WorkspaceFileData = {
     meta: {
-      id: 'proj-test-1',
+      id: 'ws-test-1',
       name: 'Qualitative Synthesis',
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -288,7 +288,7 @@ describe('CLI parsing, help, and workspace discovery', () => {
     expect(data).toMatchObject({
       mode: 'standalone',
       workspace: {
-        id: 'proj-test-1',
+        id: 'ws-test-1',
         name: 'Qualitative Synthesis',
       },
       counts: {

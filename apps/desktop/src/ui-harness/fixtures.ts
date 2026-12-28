@@ -733,11 +733,11 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
   };
 
   return {
-    id: 'proj-ziegel-study',
+    id: 'ws-ziegel-study',
     path: '/harness/workspaces/ziegel-field-study',
     workspace: {
       meta: {
-        id: 'proj-ziegel-study',
+        id: 'ws-ziegel-study',
         name: 'Ziegel Field Study',
         createdAt: OLDER,
         updatedAt: NOW,
@@ -800,11 +800,11 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
 
 function buildEmptyWorkspace(): ScenarioWorkspaceState {
   return {
-    id: 'proj-empty-workspace',
+    id: 'ws-empty-workspace',
     path: '/harness/workspaces/empty-workspace',
     workspace: {
       meta: {
-        id: 'proj-empty-workspace',
+        id: 'ws-empty-workspace',
         name: 'Empty Workspace',
         createdAt: NOW,
         updatedAt: NOW,

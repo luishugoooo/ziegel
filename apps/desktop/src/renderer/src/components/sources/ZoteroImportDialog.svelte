@@ -82,7 +82,7 @@
   const availableModes = $derived<Array<{ value: ZoteroImportMode; label: string }>>([
     { value: 'per-library', label: 'Per library' },
     { value: 'per-collection', label: 'Per collection' },
-    { value: 'monoworkspace', label: 'Monoworkspace' },
+    { value: 'monoworkspace', label: 'One workspace' },
     ...(hasActiveWorkspace ? [{ value: 'current-workspace' as const, label: 'Current workspace' }] : []),
   ]);
   const profileOptions = $derived(
@@ -190,8 +190,8 @@
       includeStandaloneAttachments = useBetterBibtexCitekeys = openResultWorkspace = true;
       includeAutomaticTags = false;
       const initial = untrack(() => defaultMode);
-      const hasProj = untrack(() => Boolean(workbench.workspace.snapshot));
-      mode = initial && (initial !== 'current-workspace' || hasProj) ? initial : 'per-library';
+      const hasWorkspace = untrack(() => hasActiveWorkspace);
+      mode = initial && (initial !== 'current-workspace' || hasWorkspace) ? initial : 'per-library';
       void runInspect(async () => {
         const res = await window.ziegel.import.detectZotero();
         return {
@@ -557,13 +557,13 @@
       </div>
       {#if summary.workspaces.length > 0 && summary.mode !== 'current-workspace'}
         <ul aria-label="Imported workspaces" class="max-h-40 overflow-auto rounded-md border">
-          {#each summary.workspaces as proj (proj.id)}
+          {#each summary.workspaces as workspace (workspace.id)}
             <li class="flex h-7 items-center gap-2 border-b px-2 text-sm last:border-b-0">
               <Library size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-              <span class="min-w-0 flex-1 truncate">{proj.name}</span>
-              <span class="shrink-0 text-2xs text-muted-foreground tabular-nums">{proj.importedSources}</span>
-              {#if proj.id !== workbench.workspace.snapshot?.workspace.meta.id}
-                <Button size="sm" onclick={() => void openImportedWorkspace(proj.id)}>Open</Button>
+              <span class="min-w-0 flex-1 truncate">{workspace.name}</span>
+              <span class="shrink-0 text-2xs text-muted-foreground tabular-nums">{workspace.importedSources}</span>
+              {#if workspace.id !== workbench.workspace.snapshot?.workspace.meta.id}
+                <Button size="sm" onclick={() => void openImportedWorkspace(workspace.id)}>Open</Button>
               {/if}
             </li>
           {/each}

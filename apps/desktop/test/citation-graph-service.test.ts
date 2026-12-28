@@ -135,7 +135,7 @@ test('strictly gates visual graph and enrichment when full Nosco models are unav
     nosco,
     registryDir: join(dir, 'registry'),
   });
-  await workspaces.createWorkspace(join(dir, 'proj'), 'Header Only');
+  await workspaces.createWorkspace(join(dir, 'ws'), 'Header Only');
   const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
   const enrichment = new CitationEnrichmentService({
     workspaces,
@@ -161,8 +161,8 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     registryDir: join(dir, 'registry'),
     fetchImpl: noopFetch,
   });
-  const projA = await workspaces.createWorkspace(
-    join(dir, 'proj-a'),
+  const workspaceA = await workspaces.createWorkspace(
+    join(dir, 'ws-a'),
     'Workspace A',
   );
   const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
@@ -208,11 +208,11 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
 
   // Atomic promotion: double-click produces only one source.
   const first = await workspaces.promoteGraphSource({
-    workspaceId: projA.workspace.meta.id,
+    workspaceId: workspaceA.workspace.meta.id,
     payload: missing.importPayload,
   });
   const second = await workspaces.promoteGraphSource({
-    workspaceId: projA.workspace.meta.id,
+    workspaceId: workspaceA.workspace.meta.id,
     payload: missing.importPayload,
   });
   expect(first.created).toBe(true);
@@ -221,7 +221,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
 
   // Promoting a distinct chapter sharing a proceedings ISBN must NOT false-match an existing chapter.
   const ch1 = await workspaces.promoteGraphSource({
-    workspaceId: projA.workspace.meta.id,
+    workspaceId: workspaceA.workspace.meta.id,
     payload: {
       title: 'Graph Neural Networks for Chemistry',
       type: 'inproceedings',
@@ -231,7 +231,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     },
   });
   const ch2 = await workspaces.promoteGraphSource({
-    workspaceId: projA.workspace.meta.id,
+    workspaceId: workspaceA.workspace.meta.id,
     payload: {
       title: 'Reinforcement Learning in Robotics',
       type: 'inproceedings',
@@ -285,10 +285,10 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(scopedLayout.nodes[0]).toMatchObject({ x: extPos.x, y: extPos.y });
 
   // Switching workspace prevents a stale click from writing into Workspace B.
-  await workspaces.createWorkspace(join(dir, 'proj-b'), 'Workspace B');
+  await workspaces.createWorkspace(join(dir, 'ws-b'), 'Workspace B');
   await expect(
     workspaces.promoteGraphSource({
-      workspaceId: projA.workspace.meta.id,
+      workspaceId: workspaceA.workspace.meta.id,
       payload: { title: 'Stale Write Attempt' },
     }),
   ).rejects.toThrow();
@@ -351,8 +351,8 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     registryDir: join(dir, 'registry'),
     fetchImpl,
   });
-  const proj = await workspaces.createWorkspace(
-    join(dir, 'proj-oa'),
+  const snapshot = await workspaces.createWorkspace(
+    join(dir, 'ws-oa'),
     'OA Workspace',
   );
   const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
@@ -382,7 +382,7 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   // Promoting a DOI-less OpenAlex work atomically records its alias so repeat promotion is idempotent.
   if (derivative?.kind !== 'external') throw new Error('expected derivative');
   const input = {
-    workspaceId: proj.workspace.meta.id,
+    workspaceId: snapshot.workspace.meta.id,
     payload: derivative.importPayload,
   };
   const promoted = await workspaces.promoteGraphSource(input);
@@ -404,7 +404,7 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   });
   try {
     saveWorkspaceLayout(
-      proj.workspace.meta.id,
+      snapshot.workspace.meta.id,
       [
         {
           id: 'pane-1',
@@ -416,10 +416,12 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
       'pane-1',
     );
     expect(
-      loadWorkspaceLayout(proj, { includeGraph: true })?.panes[0].tabs[0]?.kind,
+      loadWorkspaceLayout(snapshot, { includeGraph: true })?.panes[0].tabs[0]
+        ?.kind,
     ).toBe('graph');
     expect(
-      loadWorkspaceLayout(proj, { includeGraph: false })?.panes[0].tabs.length,
+      loadWorkspaceLayout(snapshot, { includeGraph: false })?.panes[0].tabs
+        .length,
     ).toBe(0);
   } finally {
     Object.defineProperty(globalThis, 'localStorage', {

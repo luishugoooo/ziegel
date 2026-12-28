@@ -49,7 +49,7 @@ function createMemoryStorage(): Storage {
 
 function makeWorkspaceSnapshot(): WorkspaceSnapshot {
   const now = '2026-11-22T00:00:00.000Z';
-  const snapshot = makeSnapshot('proj-1', '/tmp/workspace', [
+  const snapshot = makeSnapshot('ws-1', '/tmp/workspace', [
     makeSource('src-1', {
       citekey: 'smith2024',
       type: 'article',
