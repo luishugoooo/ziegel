@@ -38,8 +38,8 @@
 
   import {
     deleteCollection, deleteTypstEntry, newCollection, newDocument, newTypstFile,
-    newTypstFolder, openAddSource as addSource, openTypstTemplate as newTypstTemplate,
-    openZoteroImport, renameTypstEntry,
+    newTypstFolder, openAddSource as addSource, openCopyToWorkspace,
+    openTypstTemplate as newTypstTemplate, openZoteroImport, renameTypstEntry,
   } from '../../lib/stores/modals.svelte';
   import { preferencesKey, readStorageRecord, readStorageString, savePreferences } from '../../lib/storage';
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
@@ -422,6 +422,7 @@
         {/if}
         <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind, parentId: collection.id })}>New subcollection…</ContextMenu.Item>
         <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind, id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => openCopyToWorkspace(isSource ? { kind: 'sources', collectionIds: [collection.id], label: collection.name } : { kind: 'notes', noteCollectionIds: [collection.id], label: collection.name })}>Copy to workspace…</ContextMenu.Item>
         <ContextMenu.Separator class="my-1 h-px bg-border" />
         <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, kind)}>Delete collection…</ContextMenu.Item>
       </ContextMenu.Content>
@@ -483,6 +484,7 @@
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.typst.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => openCopyToWorkspace({ kind: 'typst', path: node.path, isFolder: true, label: node.name })}>Copy to workspace…</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete folder…</ContextMenu.Item>
@@ -537,6 +539,7 @@
             <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
           {/if}
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => openCopyToWorkspace({ kind: 'typst', path: node.path, isFolder: false, label: node.name })}>Copy to workspace…</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>

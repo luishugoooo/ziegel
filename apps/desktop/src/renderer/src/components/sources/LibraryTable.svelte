@@ -25,6 +25,7 @@
   import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { attachmentDrop, startSourceDrag } from '../../lib/source-actions';
   import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
+  import { openCopyToWorkspace } from '../../lib/stores/modals.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
@@ -266,6 +267,11 @@
       action: () => void sources.bulk({ kind: 'read', ids: selection, read }),
     })),
     { label: 'Cite or export…', action: cite },
+    {
+      label: 'Copy to workspace…',
+      action: () =>
+        openCopyToWorkspace({ kind: 'sources', sourceIds: selection }),
+    },
     { label: 'Delete sources…', destructive: true, action: () => show('delete') },
   ]);
 </script>

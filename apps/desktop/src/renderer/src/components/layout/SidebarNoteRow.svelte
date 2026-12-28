@@ -3,7 +3,7 @@
   import { ContextMenu } from 'bits-ui';
   import { ChevronRight, NotebookText } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
-  import { renameNote, deleteNote } from '../../lib/stores/modals.svelte';
+  import { renameNote, deleteNote, openCopyToWorkspace } from '../../lib/stores/modals.svelte';
   import { collectionPath } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
@@ -150,6 +150,17 @@
         {/if}
         <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
           Export as Markdown…
+        </ContextMenu.Item>
+        <ContextMenu.Item
+          class={menuItem}
+          onSelect={() =>
+            openCopyToWorkspace({
+              kind: 'notes',
+              notePaths: [note.path],
+              label: note.title,
+            })}
+        >
+          Copy to workspace…
         </ContextMenu.Item>
         <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
           Rename…

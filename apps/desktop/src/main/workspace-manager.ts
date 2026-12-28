@@ -45,6 +45,8 @@ import type {
   CollectionInput,
   CopySourcesFromWorkspaceInput,
   CopySourcesFromWorkspaceResult,
+  CopyToWorkspaceInput,
+  CopyToWorkspaceResult,
   ImportAttachmentOptions,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
@@ -54,6 +56,7 @@ import type {
   SourceInput,
   SourceUpgradedEvent,
   WorkspaceChangeEvent,
+  WorkspaceCollectionsSummary,
   WorkspaceMutationOrigin,
   WorkspaceSnapshot,
 } from '../shared/ipc';
@@ -83,6 +86,7 @@ import {
   sourceIdentityFingerprint,
   validateSource,
 } from './workspace/source-service';
+import { copyToWorkspace } from './workspace/workspace-copy';
 import type {
   SyncProjectionUpdate,
   WorkspaceMutationObserver,
@@ -2401,6 +2405,80 @@ export class WorkspaceManager {
   listWorkspaceSources(workspaceId: string): Promise<SourceItem[]> {
     return this.store.runRead(async () =>
       structuredClone((await this.resolveWorkspace(workspaceId)).data.sources),
+    );
+  }
+
+  listWorkspaceCollections(
+    workspaceId: string,
+  ): Promise<WorkspaceCollectionsSummary> {
+    return this.store.runRead(async () => {
+      if (this.active?.data.meta.id === workspaceId) {
+        return {
+          workspaceId,
+          collections: structuredClone(this.active.data.collections),
+          noteCollections: structuredClone(this.active.data.noteCollections),
+        };
+      }
+      const entry = (await this.store.registry()).find(
+        ({ id }) => id === workspaceId,
+      );
+      let loaded: OpenWorkspace | undefined;
+      if (entry) {
+        loaded = await this.store
+          .load(entry.path, false)
+          .catch(() => undefined);
+        if (loaded && loaded.data.meta.id !== workspaceId) loaded = undefined;
+      }
+      if (!loaded) {
+        loaded = (await this.store.discoverManagedWorkspaces()).find(
+          ({ data }) => data.meta.id === workspaceId,
+        );
+      }
+      if (!loaded) throw new Error('Recent workspace not found.');
+      return {
+        workspaceId: loaded.data.meta.id,
+        collections: structuredClone(loaded.data.collections),
+        noteCollections: structuredClone(loaded.data.noteCollections),
+      };
+    });
+  }
+
+  copyToWorkspace(input: CopyToWorkspaceInput): Promise<CopyToWorkspaceResult> {
+    return copyToWorkspace(
+      this.commands,
+      {
+        resolve: (id) => this.resolveWorkspace(id),
+        createManagedUnactivated: async (name) => {
+          const root = await this.store.ensureManagedRoot();
+          const path = await this.store.allocateManagedDirectory(
+            root,
+            name,
+            mkdir,
+          );
+          return this.store.createUnactivated(path, name, false);
+        },
+        registerManagedWorkspace: (workspace) =>
+          this.store.rememberNewWorkspace(workspace.path, workspace.data.meta),
+        assertDestinationWritable: async (workspace) => {
+          for (const observer of this.mutationObservers) {
+            await observer.assertInactiveWritable?.(
+              workspace.data.meta.id,
+              workspace.path,
+            );
+          }
+        },
+        ensureAvailable: async (workspacePath, attachmentPath) => {
+          for (const observer of this.mutationObservers) {
+            await observer.ensureAttachmentAvailable?.(
+              workspacePath,
+              attachmentPath,
+            );
+          }
+        },
+        pdfAttached: (id, sourceId) =>
+          this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
+      },
+      input,
     );
   }
 

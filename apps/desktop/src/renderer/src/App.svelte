@@ -10,6 +10,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
+  import CopyToWorkspaceDialog from './components/layout/CopyToWorkspaceDialog.svelte';
   import FileHistoryDialog from './components/layout/FileHistoryDialog.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
   import SetupScreen from './components/layout/SetupScreen.svelte';
@@ -685,6 +686,11 @@
   {#if modals.noteDestination}
     {#key modals.noteDestination}
       <NoteDestinationDialog request={modals.noteDestination} />
+    {/key}
+  {/if}
+  {#if modals.copyToWorkspace}
+    {#key modals.copyToWorkspace}
+      <CopyToWorkspaceDialog request={modals.copyToWorkspace} />
     {/key}
   {/if}
   <ConfirmPromptDialog />

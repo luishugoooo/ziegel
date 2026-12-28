@@ -405,6 +405,66 @@ export interface CopySourcesFromWorkspaceResult {
   skipped: SkippedCopySource[];
 }
 
+export type CopyDestination =
+  { kind: 'existing'; workspaceId: string } | { kind: 'new'; name: string };
+
+export type CopyCollectionPlacement =
+  | { mode: 'recreate' }
+  | { mode: 'target'; collectionId: string }
+  | { mode: 'root' };
+
+export type CopyToWorkspaceSelection =
+  | {
+      kind: 'sources';
+      sourceIds?: string[];
+      collectionIds?: string[];
+      collectionPlacement?: CopyCollectionPlacement;
+      includeHighlights?: boolean;
+    }
+  | {
+      kind: 'notes';
+      notePaths?: string[];
+      noteCollectionIds?: string[];
+      collectionPlacement?: CopyCollectionPlacement;
+      includeCitedSources?: boolean;
+      includeAllSourceHighlights?: boolean;
+    }
+  | {
+      kind: 'typst';
+      path: string;
+      includeCitedSources?: boolean;
+      includeHighlights?: boolean;
+    };
+
+export interface CopyToWorkspaceInput {
+  destination: CopyDestination;
+  selection: CopyToWorkspaceSelection;
+}
+
+export interface CopyToWorkspaceResult {
+  destinationWorkspaceId: string;
+  destinationWorkspaceName: string;
+  createdWorkspace: boolean;
+  copiedSources: number;
+  skippedSources: number;
+  copiedCollections: number;
+  copiedNotes: number;
+  copiedNoteCollections: number;
+  copiedNoteAssets: number;
+  copiedHighlights: number;
+  copiedTypstFiles: number;
+  copiedTypstAssets: number;
+  copiedTypstFolders: number;
+  notePaths?: string[];
+  typstPaths?: string[];
+}
+
+export interface WorkspaceCollectionsSummary {
+  workspaceId: string;
+  collections: Collection[];
+  noteCollections: Collection[];
+}
+
 export interface NoscoAvailability {
   available: boolean;
   binaryFound: boolean;
@@ -649,6 +709,10 @@ export interface ZiegelApi {
       options?: CreateWorkspaceOptions,
     ): Promise<WorkspaceSnapshot | null>;
     listSources(workspaceId: string): Promise<SourceItem[]>;
+    listCollections(workspaceId: string): Promise<WorkspaceCollectionsSummary>;
+    copyToWorkspace(
+      input: CopyToWorkspaceInput,
+    ): Promise<CopyToWorkspaceResult>;
     getStartupBehavior(): Promise<StartupBehavior>;
     setStartupBehavior(value: StartupBehavior): Promise<StartupBehavior>;
     getWorkspacesDir(): Promise<WorkspacesDirInfo>;

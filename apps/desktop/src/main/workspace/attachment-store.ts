@@ -1,3 +1,4 @@
+import { COPYFILE_EXCL, COPYFILE_FICLONE } from 'node:constants';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import {
@@ -58,6 +59,31 @@ import {
   WorkspaceDraft,
 } from './workspace-store';
 
+export async function copyFileWithReflink(
+  source: string,
+  destination: string,
+  exclusive = false,
+): Promise<void> {
+  const exclFlag = exclusive ? COPYFILE_EXCL : 0;
+  try {
+    await copyFile(source, destination, exclFlag | COPYFILE_FICLONE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      code === 'ENOSYS' ||
+      code === 'ENOTSUP' ||
+      code === 'EOPNOTSUPP' ||
+      code === 'EXDEV' ||
+      code === 'EINVAL' ||
+      code === 'EPERM'
+    ) {
+      await copyFile(source, destination, exclFlag);
+      return;
+    }
+    throw error;
+  }
+}
+
 export interface StagedAttachment {
   path: string;
   kind: AttachmentKind;
@@ -92,7 +118,7 @@ export async function stageAttachment(
     let epubMetadata: StagedAttachment['epubMetadata'];
     if (kind === 'pdf') {
       if (input.localFilePath) {
-        await copyFile(input.localFilePath, temporary);
+        await copyFileWithReflink(input.localFilePath, temporary, true);
         await verifyPdfHeader(temporary);
       } else if (input.pdfUrl) {
         const { response } = await fetchSafeRemotePdf(input.pdfUrl, {
@@ -113,7 +139,7 @@ export async function stageAttachment(
       }
     } else if (kind === 'epub') {
       if (!input.localFilePath) throw new Error('Missing EPUB file.');
-      await copyFile(input.localFilePath, temporary);
+      await copyFileWithReflink(input.localFilePath, temporary, true);
       epubMetadata = await extractEpubMetadata(temporary);
     } else {
       if (!input.snapshotBytes && !input.localFilePath)

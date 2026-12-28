@@ -138,6 +138,10 @@ export interface WorkspaceMutationObserver {
     attachmentPath: string,
   ) => Promise<void>;
   assertWritable?: (workspaceId: string, workspacePath: string) => void;
+  assertInactiveWritable?: (
+    workspaceId: string,
+    workspacePath: string,
+  ) => void | Promise<void>;
   /** Runs in the serialized queue before opening reads the workspace files. */
   onWorkspaceOpening?: (context: {
     workspaceId?: string;
