@@ -464,6 +464,29 @@ describe('prose extraction and Typst multi-file word count', () => {
 });
 
 describe('proofreader end-to-end integration (Rust sidecar)', () => {
+  test('clears removed words when revisiting a document outside the client vocabulary cache', async () => {
+    const client = new ProofreaderClient();
+    const text = 'There is a writting error.';
+    const check = (docId: string, vocabulary: string[]) =>
+      client.check({
+        text,
+        docId,
+        vocabulary,
+        spans: [[0, text.length]],
+        languages: ['en-US'],
+        style: false,
+      });
+    try {
+      const first = await check('a', ['writting']);
+      expect(first.diagnostics.some((d) => d.word === 'writting')).toBe(false);
+      for (let i = 0; i < 16; i++) await check(String(i), ['anotherterm']);
+      const again = await check('a', []);
+      expect(again.diagnostics.some((d) => d.word === 'writting')).toBe(true);
+    } finally {
+      client.dispose();
+    }
+  });
+
   test('checks spelling, grammar, repetition, academic allowlist, dictionary, NFD accents, cursor, and style default off', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ziegel-proofreader-e2e-'));
     tempDirs.push(dir);

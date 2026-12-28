@@ -44,15 +44,7 @@ const MAX_STDERR_CHARS = 4096;
 const MAX_CACHED_DOC_VOCABS = 16;
 
 function vocabularyFingerprint(words: readonly string[]): string {
-  if (!words.length) return '';
-  const hash = createHash('sha256');
-  hash.update(String(words.length));
-  hash.update('\0');
-  for (const word of words) {
-    hash.update(word);
-    hash.update('\0');
-  }
-  return hash.digest('hex');
+  return createHash('sha256').update(JSON.stringify(words)).digest('hex');
 }
 
 export interface ProofreaderClientOptions extends ProofreaderBundleOptions {
@@ -282,27 +274,21 @@ export class ProofreaderClient implements ProofreaderRunner {
       }
     }
 
-    let inlineVocabulary: string[] | undefined;
     if (input.docId) {
+      // The sidecar can still hold an older dictionary after our LRU evicts
+      // the key. An empty dictionary must also replace that older value.
       const docKey = vocabularyFingerprint(input.vocabulary);
-      const cachedKey = this.sentDocVocabKeys.get(input.docId);
-      if (cachedKey === undefined ? docKey !== '' : cachedKey !== docKey) {
+      if (this.sentDocVocabKeys.get(input.docId) !== docKey) {
         await this.send({
           op: 'setVocabulary',
           docId: input.docId,
           words: input.vocabulary,
         });
-        if (this.child === proc) {
-          this.rememberDocVocabKey(input.docId, docKey);
-        }
-      } else if (cachedKey !== undefined && this.child === proc) {
-        this.rememberDocVocabKey(input.docId, cachedKey);
       }
-    } else if (input.vocabulary.length) {
-      inlineVocabulary = input.vocabulary;
+      if (this.child === proc) this.rememberDocVocabKey(input.docId, docKey);
     }
 
-    const payload: Record<string, unknown> = {
+    const response = await this.send({
       op: 'check',
       docId: input.docId,
       text: input.text,
@@ -311,12 +297,8 @@ export class ProofreaderClient implements ProofreaderRunner {
       language: input.language ?? null,
       languages: input.languages,
       style: input.style,
-    };
-    if (inlineVocabulary !== undefined) {
-      payload.vocabulary = inlineVocabulary;
-    }
-
-    const response = await this.send(payload);
+      vocabulary: input.docId ? undefined : input.vocabulary,
+    });
     return {
       language: response.language,
       diagnostics: Array.isArray(response.diagnostics)
@@ -366,6 +348,7 @@ export class ProofreaderClient implements ProofreaderRunner {
     if (!this.child || this.disposed) return;
     try {
       await this.send({ op: 'close', docId });
+      this.sentDocVocabKeys.delete(docId);
     } catch {
       // Closing a cached session is best-effort.
     }

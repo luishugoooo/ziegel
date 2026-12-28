@@ -259,36 +259,24 @@ fn tokenize(text: &str, mode: TokenizerMode) -> Vec<Token> {
                 }
             }
             let raw = &text[start..end];
-            if has_alpha {
-                let lower = raw.to_lowercase();
-                tokens.push(Token {
-                    range: start..end,
-                    kind: TokenKind::Word,
-                    text: raw.to_owned(),
-                    lower,
-                    is_capitalized: false,
-                    is_all_caps: false,
-                    is_elision: false,
-                    attached_left,
-                    analyses: Vec::new(),
-                    morph: MorphTag::EMPTY,
-                    raw_morph: MorphTag::EMPTY,
-                });
+            let (kind, morph) = if has_alpha {
+                (TokenKind::Word, MorphTag::EMPTY)
             } else {
-                tokens.push(Token {
-                    range: start..end,
-                    kind: TokenKind::Number,
-                    text: raw.to_owned(),
-                    lower: raw.to_owned(),
-                    is_capitalized: false,
-                    is_all_caps: false,
-                    is_elision: false,
-                    attached_left,
-                    analyses: Vec::new(),
-                    morph: MorphTag::NUM,
-                    raw_morph: MorphTag::NUM,
-                });
-            }
+                (TokenKind::Number, MorphTag::NUM)
+            };
+            tokens.push(Token {
+                range: start..end,
+                kind,
+                text: raw.to_owned(),
+                lower: raw.to_lowercase(),
+                is_capitalized: false,
+                is_all_caps: false,
+                is_elision: false,
+                attached_left,
+                analyses: Vec::new(),
+                morph,
+                raw_morph: morph,
+            });
             prev_end = end;
         } else {
             let end = start + ch.len_utf8();
