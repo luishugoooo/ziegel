@@ -125,6 +125,11 @@ export interface WillQuitHandlerOptions {
 // Electron's `will-quit` must eventually terminate via `app.quit()` (not
 // `app.exit(0)`) so Electron emits `quit` and macOS posts
 // `NSApplicationWillTerminateNotification` for Squirrel.Mac auto-updates.
+// Re-entering `app.quit()` must happen in a later macrotask turn: Electron
+// drains V8 microtasks before `Browser::NotifyAndShutdown()` checks
+// `prevent_default` and resets `is_quitting_ = false`, so a microtask-settled
+// `disposeAsync()` calling `app.quit()` directly is silently ignored by
+// `Browser::Quit()`'s `if (is_quitting_) return;` guard.
 export function createWillQuitHandler({
   disposeAsync,
   finalize,
@@ -151,12 +156,18 @@ export function createWillQuitHandler({
         finalize();
       } finally {
         shutdownComplete = true;
-        quit();
+        setTimeout(quit, 0);
       }
     };
 
     timer = setTimeout(finish, timeoutMs);
-    void disposeAsync()
+    let pending: Promise<void>;
+    try {
+      pending = Promise.resolve(disposeAsync());
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void pending
       .catch((error) => {
         console.warn('Ziegel shutdown:', error);
       })
