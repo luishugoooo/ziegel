@@ -246,11 +246,14 @@ function sourceTrees(doc: MetaCrdtDoc): SourceTrees | undefined {
   try {
     // One typed snapshot preserves the distinction between registers and
     // containers, including deleted mergeable maps. No live handles escape.
-    return JSON.parse(
+    const trees: SourceTrees = JSON.parse(
       doc.loro.toContainerTreeJson({
         roots: ['sources', 'sourceReadBy', 'highlights'],
       }),
     );
+    // Loro allows multiple root types with the same name. The JSON export
+    // picks one, so use the typed handles if it obscured any of our maps.
+    if (Object.values(trees).every((root) => root.type === 'Map')) return trees;
   } catch {
     // Binary, non-finite or excessively nested values cannot use the JSON
     // export. Read those documents through the original container API.

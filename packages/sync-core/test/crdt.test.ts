@@ -850,3 +850,27 @@ test('projection distinguishes membership maps from JSON lookalikes and ignores 
     doc.free();
   }
 });
+
+test('same-name roots of another type do not hide metadata maps after sync', () => {
+  for (const root of ['sources', 'sourceReadBy', 'highlights']) {
+    const doc = MetaCrdtDoc.bootstrap(
+      {
+        ...project,
+        sources: [source('a', { readBy: ['ada'], highlights: [highlight] })],
+      },
+      [],
+    );
+    const replica = new MetaCrdtDoc();
+    const text = doc.loro.getText(root);
+    try {
+      const expected = projectMetadata(doc);
+      text.insert(0, 'unrelated');
+      replica.import(doc.exportSnapshot());
+      expect(projectMetadata(replica)).toEqual(expected);
+    } finally {
+      text.free();
+      replica.free();
+      doc.free();
+    }
+  }
+});
