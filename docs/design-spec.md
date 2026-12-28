@@ -285,7 +285,7 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
   - **Attachments:** Keep one sidebar row per source. Open its primary file by default. When several files are attached, offer *Open attachment* in the context menu and a compact file switcher in the reader toolbar. The inspector lists all files with a star on the primary and a menu on each row. Highlight links retain their original file.
   - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". Hide the author and year when the sidebar is narrower than 232px. Unfiled sources are listed at root level after collections.
   - **Note** — All Markdown files appear in Notes, organized by note collections. Show `notebook-text` followed by the title. A note can belong to a collection regardless of how it was created.
-  - **Typst file:** `file-code-2` (`.typ`) or `image`. The main file is listed first, in `font-medium`, with the tooltip "Main file". No badge.
+  - **Typst file:** `file-code-2` (`.typ`) or `image`. Sort all files equally. Show the path in the tooltip and use `font-medium` for the selected file. No badge.
   - States:
     - hover: `bg-sidebar-accent/60`
     - selected: `bg-sidebar-accent text-sidebar-accent-foreground`
@@ -380,12 +380,13 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
 
 ### 4.7 Typst editor & live preview
 
-- **Layout:** the editor and the preview are separate tabs. *Open preview* (`Ctrl Shift V`) puts "main.typ — Preview" in the sibling pane.
+- **Layout:** the editor and the preview are separate tabs. *Open preview* (`Ctrl Shift V`) opens the document preview in the sibling pane.
 - **Editor:** CodeMirror 6, `font-mono text-[13px] leading-[1.6]`.
   - Gutter: line numbers `text-2xs text-muted-foreground/70 tabular-nums`, min 32px wide, 12px right padding. The active line number is `text-foreground`.
   - Active line: `--ziegel-active-line`. Caret: 2px `--primary`. Selection: `--ziegel-selection`.
   - Indent guides: 1px `border-border/60`. Matching bracket: `bg-accent outline outline-1 outline-border`.
   - Lint: wavy underline (`--destructive` / `--ziegel-warning`).
+- The word count tooltip identifies the manuscript by its path when the document spans multiple files.
 - **Syntax mapping:**
 
   | Token | Var | Style |

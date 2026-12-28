@@ -3,7 +3,11 @@ import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkspaceManager } from '../src/main/workspace-manager';
-import { clearMovedTypstPreviewStatus } from '../src/renderer/src/lib/stores/typst.svelte';
+import {
+  clearMovedTypstPreviewStatus,
+  collectPreferredTypstRoots,
+  diagnosticAppliesToRoot,
+} from '../src/renderer/src/lib/stores/typst.svelte';
 import {
   buildTypstTree,
   canDropTypstEntry,
@@ -300,24 +304,144 @@ describe('typst workspace tree helpers', () => {
       'typst/essay.typ',
       'typst/report.typ',
     ]);
+    // Standalone files (including main.typ) are all equal document roots.
+    expect(
+      [
+        ...resolveTypstDocumentRoots([
+          { path: 'typst/zeta.typ' },
+          { path: 'typst/main.typ' },
+          { path: 'typst/alpha.typ' },
+        ]),
+      ].sort(),
+    ).toEqual(['typst/alpha.typ', 'typst/main.typ', 'typst/zeta.typ']);
+    // Cycle fallback picks alphabetically with no main.typ bias.
     expect([
       ...resolveTypstDocumentRoots([
-        { path: 'typst/b.typ', includes: ['typst/a.typ'], imports: [] },
-        { path: 'typst/a.typ', includes: ['typst/b.typ'], imports: [] },
+        { path: 'typst/main.typ', includes: ['typst/a.typ'], imports: [] },
+        { path: 'typst/a.typ', includes: ['typst/main.typ'], imports: [] },
       ]),
     ]).toEqual(['typst/a.typ']);
+    // Sidebar tree nodes are equal peers with no special main flag.
     const tree = buildTypstTree(files);
     const essay = tree.find((node) => node.path === 'typst/essay.typ');
     const report = tree.find((node) => node.path === 'typst/report.typ');
-    const components = tree.find((node) => node.path === 'typst/components');
-    expect(essay?.kind === 'typst' && essay.isMain).toBe(true);
-    expect(report?.kind === 'typst' && report.isMain).toBe(true);
+    expect(essay?.kind).toBe('typst');
+    expect(report?.kind).toBe('typst');
+    expect(essay && 'isMain' in essay).toBe(false);
+    expect(report && 'isMain' in report).toBe(false);
+  });
+
+  test('sorts main.typ alongside peers in either direction', () => {
+    const files = ['main', 'a', 'z'].map((name) => ({
+      path: `typst/${name}.typ`,
+      name,
+      updatedAt: TS,
+      includes: [],
+      imports: [],
+      labels: [],
+      citations: [],
+      words: 0,
+      otherWords: 0,
+    }));
+    expect(buildTypstTree(files).map((file) => file.name)).toEqual([
+      'a.typ',
+      'main.typ',
+      'z.typ',
+    ]);
     expect(
-      components?.kind === 'folder' &&
-        components.children.every(
-          (child) => child.kind === 'typst' && !child.isMain,
-        ),
+      buildTypstTree(files, [], [], 'descending').map((file) => file.name),
+    ).toEqual(['z.typ', 'main.typ', 'a.typ']);
+  });
+
+  test('keeps diagnostics for shared files scoped to the traced manuscript', () => {
+    const roots = new Set(['a.typ', 'b.typ']);
+    const error = {
+      severity: 'error' as const,
+      file: 'shared.typ',
+      message: 'missing variable',
+    };
+    const traced = { ...error, relatedPaths: ['section.typ', 'b.typ'] };
+    expect(diagnosticAppliesToRoot(traced, 'a.typ', roots)).toBe(false);
+    expect(diagnosticAppliesToRoot(traced, 'b.typ', roots)).toBe(true);
+    expect(diagnosticAppliesToRoot(error, 'a.typ', roots)).toBe(true);
+    expect(
+      diagnosticAppliesToRoot(
+        { ...error, relatedPaths: ['section.typ'] },
+        'a.typ',
+        roots,
+      ),
     ).toBe(true);
+  });
+
+  test('orders preferred Typst roots from active previews, open previews, active editors, then other editors', () => {
+    const panes = [
+      {
+        id: 'pane-1',
+        activeId: 'typst:typst/shared/macros.typ',
+        tabs: [
+          {
+            id: 'typst:typst/alpha.typ',
+            instanceId: '1',
+            kind: 'typst' as const,
+            filePath: 'typst/alpha.typ',
+            dirty: false,
+            preview: false,
+          },
+          {
+            id: 'typst:typst/shared/macros.typ',
+            instanceId: '2',
+            kind: 'typst' as const,
+            filePath: 'typst/shared/macros.typ',
+            dirty: false,
+            preview: false,
+          },
+        ],
+      },
+      {
+        id: 'pane-2',
+        activeId: 'typst-preview:typst/beta.typ',
+        tabs: [
+          {
+            id: 'typst-preview:typst/alpha.typ',
+            instanceId: '3',
+            kind: 'typst-preview' as const,
+            filePath: 'typst/alpha.typ',
+            dirty: false,
+            preview: false,
+          },
+          {
+            id: 'typst-preview:typst/beta.typ',
+            instanceId: '4',
+            kind: 'typst-preview' as const,
+            filePath: 'typst/beta.typ',
+            dirty: false,
+            preview: false,
+          },
+          {
+            id: 'typst:typst/gamma.typ',
+            instanceId: '5',
+            kind: 'typst' as const,
+            filePath: 'typst/gamma.typ',
+            dirty: false,
+            preview: false,
+          },
+        ],
+      },
+    ];
+
+    expect(collectPreferredTypstRoots(panes, 'pane-1')).toEqual([
+      'typst/beta.typ',
+      'typst/alpha.typ',
+      'typst/shared/macros.typ',
+      'typst/gamma.typ',
+    ]);
+    const visiblePreviews = [
+      { ...panes[1], id: 'pane-1', activeId: 'typst-preview:typst/alpha.typ' },
+      panes[1],
+    ];
+    expect(
+      collectPreferredTypstRoots(visiblePreviews, 'pane-2').slice(0, 2),
+    ).toEqual(['typst/beta.typ', 'typst/alpha.typ']);
   });
 
   test('rewrites relative and root-anchored Typst paths when files or folders move', () => {
@@ -328,6 +452,7 @@ describe('typst workspace tree helpers', () => {
       '#include "./chapters/intro.typ"',
       '#image("assets/fig.png", width: 80%)',
       '#bibliography("../references.bib", style: "apa")',
+      '#bibliography("/references.bib", style: "apa")',
       '#bibliography(("../references.bib", "local.bib"), style: "styles/custom.csl")',
       '#bibliography(("local.bib",).map(p => "dir/" + p))',
       '#obj.read("key")',
@@ -367,6 +492,9 @@ describe('typst workspace tree helpers', () => {
     expect(afterComponentMove).toContain(
       '#bibliography("../references.bib", style: "apa")',
     );
+    expect(afterComponentMove).toContain(
+      '#bibliography("/references.bib", style: "apa")',
+    );
 
     // Moving the document into a nested folder updates all relative paths,
     // leaving packages, built-in citation styles, method calls, and root-anchored paths intact.
@@ -387,6 +515,9 @@ describe('typst workspace tree helpers', () => {
     expect(afterDocMove).toContain('#image("../assets/fig.png", width: 80%)');
     expect(afterDocMove).toContain(
       '#bibliography("../../references.bib", style: "apa")',
+    );
+    expect(afterDocMove).toContain(
+      '#bibliography("/references.bib", style: "apa")',
     );
     expect(afterDocMove).toContain(
       '#bibliography(("../../references.bib", "../local.bib"), style: "../styles/custom.csl")',

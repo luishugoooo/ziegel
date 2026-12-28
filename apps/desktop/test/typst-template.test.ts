@@ -46,7 +46,7 @@ describe('typst-template generator', () => {
     expect(code).toContain(
       '#show heading: set block(above: 1.65em, below: 0.9em)',
     );
-    expect(code).toContain('#bibliography("../references.bib", style: "apa")');
+    expect(code).toContain('#bibliography("/references.bib", style: "apa")');
     // Minimal: omit unused rules when defaults/disabled
     expect(code).not.toContain('#set document(');
     expect(code).not.toContain('#set heading(');
@@ -102,15 +102,22 @@ describe('typst-template generator', () => {
       '#show bibliography: it => if show-bibliography {',
     );
     expect(layout.content).toContain(
-      '#bibliography("../../../references.bib", style: citation-style)',
+      '#bibliography("/references.bib", style: citation-style)',
     );
     expect(title.content).toContain('#let title-block(');
+    const legacy = generateTypstTemplateFiles(path, {
+      ...options,
+      bibliographyPath: '../../references.bib',
+    });
+    expect(legacy.components[0].content).toContain(
+      '#bibliography("../../../references.bib", style: citation-style)',
+    );
     expect(
       generateTypstTemplateFiles(path, { ...options, splitComponents: false }),
     ).toEqual({
       content: generateTypstTemplate({
         ...options,
-        bibliographyPath: '../../references.bib',
+        bibliographyPath: '/references.bib',
       }),
       components: [],
     });
@@ -162,7 +169,7 @@ describe('typst-template generator', () => {
       '#outline(indent: auto)\n#pagebreak(weak: true)\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n#pagebreak(weak: true)\n\n= Einleitung',
     );
     expect(code).toContain(
-      '#bibliography("../references.bib", style: "chicago-author-date")',
+      '#bibliography("/references.bib", style: "chicago-author-date")',
     );
   });
 
@@ -174,7 +181,7 @@ describe('typst-template generator', () => {
       }),
     );
     expect(withBib).toContain(
-      '#bibliography("../references.bib", style: "ieee")',
+      '#bibliography("/references.bib", style: "ieee")',
     );
     expect(withBib).not.toContain('#set cite(');
 
@@ -292,7 +299,7 @@ describe('typst-template generator', () => {
     expect(apa.citationStyle).toBe('apa');
   });
 
-  test('normalizes Typst file paths, suggests non-colliding names, and computes relative bibliography paths', () => {
+  test('normalizes Typst file paths, suggests non-colliding names, and emits root-relative bibliography paths', () => {
     expect(normalizeTypstFilePath('essay')).toBe('typst/essay.typ');
     expect(normalizeTypstFilePath('essay.typ')).toBe('typst/essay.typ');
     expect(normalizeTypstFilePath('typst/chapters/ch1.TYP')).toBe(
@@ -301,29 +308,58 @@ describe('typst-template generator', () => {
     expect(normalizeTypstFilePath('/typst/paper')).toBe('typst/paper.typ');
     expect(normalizeTypstFilePath('//paper')).toBe('typst/paper.typ');
 
-    expect(suggestTypstFileName([])).toBe('main');
+    expect(suggestTypstFileName([])).toBe('paper');
     expect(suggestTypstFileName(['typst/main.typ'])).toBe('paper');
-    expect(suggestTypstFileName(['typst/main.typ', 'typst/paper.typ'])).toBe(
-      'paper-2',
+    expect(suggestTypstFileName(['typst/paper.typ'])).toBe('paper-2');
+    expect(suggestTypstFileName(['typst/paper.typ', 'typst/paper-2.typ'])).toBe(
+      'paper-3',
     );
     expect(
-      suggestTypstFileName([
-        'typst/main.typ',
-        'typst/paper.typ',
-        'typst/paper-2.typ',
-      ]),
+      suggestTypstFileName(['TYPST\\Paper.TYP', 'typst/PAPER-2.typ'], 'typst'),
     ).toBe('paper-3');
-    expect(suggestTypstFileName([], 'typst/essays')).toBe('essays/section');
+    expect(
+      suggestTypstFileName(['typst/Essays/SECTION.TYP'], '/typst/essays/'),
+    ).toBe('essays/section-2');
+    expect(suggestTypstFileName([], 'typst-notes')).toBe('typst-notes/paper');
+    // Empty subfolder suggests paper (even when the folder entry or assets exist)
+    expect(suggestTypstFileName([], 'typst/neurips-2026')).toBe(
+      'neurips-2026/paper',
+    );
+    expect(
+      suggestTypstFileName(
+        ['typst/neurips-2026', 'typst/neurips-2026/fig.png'],
+        'typst/neurips-2026',
+      ),
+    ).toBe('neurips-2026/paper');
+    expect(
+      suggestTypstFileName(['typst/2026/neurips/paper.typ'], 'typst/2026'),
+    ).toBe('2026/paper');
+    // Subfolder already containing .typ files falls back to section / section-2
+    expect(
+      suggestTypstFileName(
+        ['typst/neurips-2026/paper.typ'],
+        'typst/neurips-2026',
+      ),
+    ).toBe('neurips-2026/section');
+    expect(
+      suggestTypstFileName(
+        ['typst/neurips-2026/paper.typ', 'typst/neurips-2026/section.typ'],
+        'typst/neurips-2026',
+      ),
+    ).toBe('neurips-2026/section-2');
     expect(
       suggestTypstFileName(['typst/essays/section.typ'], 'typst/essays'),
     ).toBe('essays/section-2');
 
-    expect(bibliographyPathForTypstFile('typst/main.typ')).toBe(
-      '../references.bib',
+    expect(bibliographyPathForTypstFile('typst/paper.typ')).toBe(
+      '/references.bib',
     );
-    expect(bibliographyPathForTypstFile('typst/drafts/essay.typ')).toBe(
-      '../../references.bib',
+    expect(bibliographyPathForTypstFile('typst/2026/neurips/paper.typ')).toBe(
+      '/references.bib',
     );
+    expect(
+      bibliographyPathForTypstFile('typst/paper/components/paper-layout.typ'),
+    ).toBe('/references.bib');
   });
 
   test('disambiguates colliding component filenames automatically and case-insensitively', () => {
@@ -530,6 +566,42 @@ describe('typst-template compilation with bundled Tinymist', () => {
       expect(cited[0].join(' ')).toContain('I. Introduction');
       expect(cited[1]).toContain('Bibliography');
       expect(cited[1].join(' ')).toContain('Night trains');
+
+      // Deeply nested split-component template resolves /references.bib seamlessly,
+      // and legacy relative ../references.bib files continue to compile cleanly.
+      const nestedPath = 'typst/2026/neurips/paper.typ';
+      const nested = generateTypstTemplateFiles(
+        nestedPath,
+        createDefaultTemplateOptions({
+          title: 'Nested NeurIPS Paper',
+          starterSections: 'minimal',
+        }),
+      );
+      expect(nested.components[0].content).toContain(
+        '#bibliography("/references.bib", style: citation-style)',
+      );
+      expect(
+        await compileTemplate(
+          nested.content.replace(
+            '= Introduction',
+            '= Introduction\n\nSee @lee2026.',
+          ),
+          bib,
+          nestedPath,
+          nested.components,
+        ),
+      ).toEqual({ success: true, diagnostics: [] });
+
+      const legacyRelative = generateTypstTemplate(
+        createDefaultTemplateOptions({
+          title: 'Legacy Relative Bib',
+          starterSections: 'minimal',
+          bibliographyPath: '../references.bib',
+        }),
+      ).replace('= Introduction', '= Introduction\n\nSee @lee2026.');
+      expect(
+        await compileTemplate(legacyRelative, bib, 'typst/legacy.typ', []),
+      ).toEqual({ success: true, diagnostics: [] });
     },
   );
 

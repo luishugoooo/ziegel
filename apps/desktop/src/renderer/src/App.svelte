@@ -287,13 +287,15 @@
         : active?.kind === 'typst-preview'
           ? active.filePath
           : undefined;
-    const roots = workbench.typst.documentRoots;
+    const preferred = workbench.typst.preferredDocumentRoots.find((path) =>
+      files.some((file) => file.path === path),
+    );
     const path =
       filePath ??
-      (activeTypstPath ??
-        files.find((file) => file.path === 'typst/main.typ')?.path ??
-        files.find((file) => roots.has(file.path))?.path ??
-        files[0]?.path);
+      activeTypstPath ??
+      (preferred ? workbench.typst.documentRootFor(preferred) : undefined) ??
+      files.find((file) => workbench.typst.documentRoots.has(file.path))?.path ??
+      files[0]?.path;
     if (!path) {
       workbench.workspace.notify('Create a Typst file before exporting.', 'error');
       return;
@@ -622,7 +624,7 @@
                 {filePath}
                 sources={workbench.workspace.citationSources}
                 notes={workbench.workspace.notes}
-                diagnostics={workbench.typst.diagnostics[filePath]}
+                diagnostics={workbench.typst.diagnosticsFor(filePath)}
                 onOpenPreview={(path) => workbench.typst.openTypstPreview(path)}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`typst:${filePath}`, dirty)}

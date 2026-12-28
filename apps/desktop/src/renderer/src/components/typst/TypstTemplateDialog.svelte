@@ -40,7 +40,7 @@
     initialFolder = '',
   }: { open?: boolean; initialFolder?: string } = $props();
 
-  let fileName = $state('main');
+  let fileName = $state('paper');
   let options = $state<TypstTemplateOptions>(createDefaultTemplateOptions());
   let busy = $state(false);
   let error = $state('');
@@ -56,7 +56,7 @@
     ...existingFolders,
   ]);
   let resolvedPath = $derived(
-    fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/main.typ',
+    fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/paper.typ',
   );
   let generated = $derived(
     generateTypstTemplateFiles(
@@ -220,7 +220,7 @@
         <div class="relative flex items-center">
           <Input
             aria-label="File name"
-            placeholder="main"
+            placeholder="paper"
             bind:value={fileName}
             required
             disabled={busy}

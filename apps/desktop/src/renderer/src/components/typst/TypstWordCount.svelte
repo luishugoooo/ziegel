@@ -11,9 +11,16 @@
   interface Props {
     stats: WordStats;
     activeFilePath: string;
+    rootFilePath: string;
   }
 
-  let { stats, activeFilePath }: Props = $props();
+  let { stats, activeFilePath, rootFilePath }: Props = $props();
+
+  let rootLabel = $derived(
+    stats.files.length > 1 || rootFilePath !== activeFilePath
+      ? displayTypstPath(rootFilePath)
+      : '',
+  );
 
   const numberFormat = new Intl.NumberFormat();
   const fmt = (value: number) => numberFormat.format(value);
@@ -36,7 +43,7 @@
       <button
         {...props}
         type="button"
-        aria-label={formatWordCountTooltip(stats)}
+        aria-label={[rootLabel, formatWordCountTooltip(stats)].filter(Boolean).join(' — ')}
         class="inline-flex h-5 cursor-default items-center rounded-sm px-1 text-2xs tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {formatWordCountLabel(stats)}
@@ -83,7 +90,19 @@
             {/if}
           </div>
         </div>
-        <div class="mb-1 text-2xs font-medium text-muted-foreground">Document</div>
+      {/if}
+
+      {#if stats.selection || rootLabel}
+        <div class="mb-1 flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+          {#if stats.selection}
+            <span class="shrink-0">Document</span>
+            {#if rootLabel}
+              <span class="min-w-0 truncate font-normal" title={rootLabel}>{rootLabel}</span>
+            {/if}
+          {:else}
+            <span class="min-w-0 truncate" title={rootLabel}>{rootLabel}</span>
+          {/if}
+        </div>
       {/if}
 
       <div class="space-y-0.5">

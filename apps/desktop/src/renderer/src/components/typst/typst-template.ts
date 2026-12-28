@@ -641,29 +641,36 @@ export function suggestTypstFileName(
   existingPaths: readonly string[],
   folder = '',
 ): string {
-  const used = new Set(existingPaths.map((path) => path.toLowerCase()));
+  const used = new Set(
+    existingPaths.map((path) =>
+      path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase(),
+    ),
+  );
   const prefix = folder
     .replace(/\\/g, '/')
-    .replace(/^typst\/?/i, '')
-    .replace(/^\/+|\/+$/g, '');
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/^typst(?:\/+|$)/i, '');
   const directory = prefix ? `typst/${prefix}/` : 'typst/';
-  const candidates = prefix ? ['section'] : ['main', 'paper'];
-  const base = prefix ? 'section' : 'paper';
+  const dirLower = directory.toLowerCase();
+  const hasTypstInFolder =
+    Boolean(prefix) &&
+    [...used].some(
+      (path) =>
+        path.startsWith(dirLower) &&
+        path.endsWith('.typ') &&
+        !path.slice(dirLower.length).includes('/'),
+    );
+  const base = hasTypstInFolder ? 'section' : 'paper';
   const format = (stem: string) => (prefix ? `${prefix}/${stem}` : stem);
-  for (const stem of candidates) {
-    if (!used.has(`${directory}${stem}.typ`.toLowerCase())) return format(stem);
-  }
+  if (!used.has(`${dirLower}${base}.typ`)) return format(base);
   for (let index = 2; ; index++) {
     const stem = `${base}-${index}`;
-    if (!used.has(`${directory}${stem}.typ`.toLowerCase())) return format(stem);
+    if (!used.has(`${dirLower}${stem}.typ`)) return format(stem);
   }
 }
 
-export function bibliographyPathForTypstFile(relativePath: string): string {
-  const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const segments = normalized.split('/').filter(Boolean);
-  const depth = Math.max(1, segments.length - 1);
-  return `${'../'.repeat(depth)}references.bib`;
+export function bibliographyPathForTypstFile(_relativePath?: string): string {
+  return '/references.bib';
 }
 
 export function escapeTypstContent(value: string): string {
@@ -1266,7 +1273,7 @@ function templateParts(
               '  it',
               '}',
             ]),
-        `#bibliography(${typstString(options.bibliographyPath ?? '../references.bib')}, style: ${citeStyle})`,
+        `#bibliography(${typstString(options.bibliographyPath ?? '/references.bib')}, style: ${citeStyle})`,
       ].join('\n')
     : '';
 

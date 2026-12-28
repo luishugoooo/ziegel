@@ -129,63 +129,129 @@ export function extractProseSpans(doc: string, mode: ProseMode): TextSpan[] {
     : extractMarkdownProseSpans(doc);
 }
 
-/**
- * Resolve the connected multi-file Typst document containing `currentPath` via pre-extracted includes.
- */
-export function resolveTypstDocumentGraph(
-  currentPath: string,
-  includesByPath: ReadonlyMap<string, readonly string[]>,
-): { root: string; files: string[] } {
-  const known = new Set(includesByPath.keys());
-  known.add(currentPath);
-  const deps = new Map<string, string[]>();
-  const parents = new Map<string, string[]>();
+function typstFolder(path: string): string {
+  const index = path.lastIndexOf('/');
+  return index > 0 ? path.slice(0, index) : '';
+}
 
-  for (const [path, rawTargets] of includesByPath) {
-    const targets = rawTargets.filter((target) => known.has(target));
-    deps.set(path, targets);
+type TypstDependencies = ReadonlyMap<string, readonly string[]>;
+
+/** Follow a fixed entry point without climbing to a different manuscript. */
+export function collectTypstFiles(
+  root: string,
+  deps: TypstDependencies,
+): string[] {
+  const files = new Set<string>();
+  const pending = [root];
+  while (pending.length) {
+    const path = pending.pop();
+    if (path === undefined || files.has(path)) continue;
+    files.add(path);
+    const targets = deps.get(path) ?? [];
+    for (let i = targets.length - 1; i >= 0; i--) {
+      if (deps.has(targets[i])) pending.push(targets[i]);
+    }
+  }
+  return [...files];
+}
+
+/** Index once per dependency change, independently of tab focus. */
+export function indexTypstDocuments(deps: TypstDependencies) {
+  const parents = new Map<string, string[]>();
+  for (const [path, targets] of deps) {
     for (const target of targets) {
-      const list = parents.get(target) ?? [];
-      list.push(path);
-      parents.set(target, list);
+      if (target === path || !deps.has(target)) continue;
+      const incoming = parents.get(target) ?? [];
+      incoming.push(path);
+      parents.set(target, incoming);
     }
   }
 
-  const seenUp = new Set<string>([currentPath]);
-  const roots: string[] = [];
-  const queue = [currentPath];
-  while (queue.length) {
-    const node = queue.shift();
-    if (!node) continue;
-    const incoming = parents.get(node) ?? [];
-    if (!incoming.length) {
-      roots.push(node);
-      continue;
+  const roots = new Set([...deps.keys()].filter((path) => !parents.has(path)));
+  // A cycle with no incoming edge needs one stable entry point. Skip everything
+  // reachable from a regular root, including cycles inside a manuscript.
+  const covered = new Set(roots);
+  for (const path of covered) {
+    for (const target of deps.get(path) ?? []) {
+      if (deps.has(target)) covered.add(target);
     }
-    for (const parent of incoming) {
-      if (!seenUp.has(parent)) {
-        seenUp.add(parent);
-        queue.push(parent);
+  }
+  if (covered.size < deps.size) {
+    // Kosaraju's two passes identify source components, even when a cycle
+    // includes an alphabetically earlier leaf or another cycle.
+    const seen = new Set(covered);
+    const order: string[] = [];
+    for (const path of deps.keys()) {
+      if (seen.has(path)) continue;
+      const stack = [{ path, next: 0 }];
+      seen.add(path);
+      while (stack.length) {
+        const node = stack[stack.length - 1];
+        const target = deps.get(node.path)?.[node.next++];
+        if (target === undefined) {
+          order.push(node.path);
+          stack.pop();
+        } else if (deps.has(target) && !seen.has(target)) {
+          seen.add(target);
+          stack.push({ path: target, next: 0 });
+        }
       }
     }
+    for (const path of order.reverse()) {
+      if (covered.has(path)) continue;
+      const component = new Set([path]);
+      let first = path;
+      let source = true;
+      for (const member of component) {
+        if (member < first) first = member;
+        for (const parent of parents.get(member) ?? []) {
+          if (covered.has(parent)) source = false;
+          else component.add(parent);
+        }
+      }
+      for (const member of component) covered.add(member);
+      if (source) roots.add(first);
+    }
   }
 
-  const root = roots.includes('typst/main.typ')
-    ? 'typst/main.typ'
-    : (roots[0] ?? currentPath);
+  function rootFor(
+    currentPath: string,
+    preferredRoots: readonly string[] = [],
+  ) {
+    if (roots.has(currentPath)) return currentPath;
+    const ancestors = new Set([currentPath]);
+    const candidates = new Set<string>();
+    for (const path of ancestors) {
+      if (roots.has(path)) {
+        candidates.add(path);
+      } else {
+        for (const parent of parents.get(path) ?? []) ancestors.add(parent);
+      }
+    }
+    const preferred = preferredRoots.find((path) => candidates.has(path));
+    if (preferred) return preferred;
+    const folder = typstFolder(currentPath);
+    const sorted = [...candidates].sort();
+    return (
+      sorted.find((path) => typstFolder(path) === folder) ??
+      sorted[0] ??
+      currentPath
+    );
+  }
 
-  const files: string[] = [];
-  const visited = new Set<string>();
-  const walk = (node: string) => {
-    if (visited.has(node)) return;
-    visited.add(node);
-    files.push(node);
-    for (const child of deps.get(node) ?? []) walk(child);
-  };
-  walk(root);
-  if (!visited.has(currentPath)) files.push(currentPath);
+  return { roots, rootFor };
+}
 
-  return { root, files };
+export function resolveTypstDocumentGraph(
+  currentPath: string,
+  dependencies: TypstDependencies,
+  preferredRoots?: readonly string[],
+): { root: string; files: string[] } {
+  const root = indexTypstDocuments(dependencies).rootFor(
+    currentPath,
+    preferredRoots,
+  );
+  return { root, files: collectTypstFiles(root, dependencies) };
 }
 
 function isResolvedTypstCitation(
