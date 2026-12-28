@@ -290,7 +290,7 @@ describe('desktop signed-URL 302 blob downloads', () => {
     );
     const blobs = new WorkspaceBlobs(
       storage,
-      'proj-1',
+      'ws-1',
       new HttpBlobTransferAdapter(http),
       new AbortController().signal,
     );
@@ -309,7 +309,7 @@ describe('desktop signed-URL 302 blob downloads', () => {
       new SyncHttpClient(`http://localhost:${apiServer.port}`),
     );
     await expect(
-      unauthAdapter.download('proj-1', validHash),
+      unauthAdapter.download('ws-1', validHash),
     ).rejects.toBeInstanceOf(SyncHttpError);
     expect(s3AuthHeaders).toHaveLength(2);
   });
@@ -328,7 +328,7 @@ describe('desktop signed-URL 302 blob downloads', () => {
       const adapter = new HttpBlobTransferAdapter(
         new SyncHttpClient('https://sync.ziegel.example', 'secret-token'),
       );
-      await expect(adapter.download('proj-1', 'a'.repeat(64))).rejects.toThrow(
+      await expect(adapter.download('ws-1', 'a'.repeat(64))).rejects.toThrow(
         /unsafe blob redirect/i,
       );
     } finally {

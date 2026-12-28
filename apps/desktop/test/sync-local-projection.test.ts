@@ -1594,8 +1594,8 @@ test('stale title edit preserves automatic PDF promotion and detaching duplicate
   const doc = MetaCrdtDoc.bootstrap(
     {
       meta: {
-        id: 'proj',
-        name: 'Proj',
+        id: 'ws',
+        name: 'Workspace',
         version: 2,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
@@ -1711,8 +1711,8 @@ test('stale attachment edits neither drop unrelated filename collisions nor resu
   const doc = MetaCrdtDoc.bootstrap(
     {
       meta: {
-        id: 'proj',
-        name: 'Proj',
+        id: 'ws',
+        name: 'Workspace',
         version: 2,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',

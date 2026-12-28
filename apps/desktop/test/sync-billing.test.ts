@@ -171,9 +171,9 @@ function startBillingMockServer() {
         workspaces.set(hosted.id, hosted);
         return Response.json(hosted);
       }
-      const projMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
-      if (projMatch && request.method === 'GET') {
-        const hosted = workspaces.get(projMatch[1]);
+      const workspaceMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
+      if (workspaceMatch && request.method === 'GET') {
+        const hosted = workspaces.get(workspaceMatch[1]);
         if (!hosted) {
           return Response.json(
             { code: 'not_found', message: 'Not found' },

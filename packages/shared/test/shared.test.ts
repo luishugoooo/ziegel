@@ -198,28 +198,28 @@ test('Ziegel links round trip escaped IDs and validate highlight/page links', ()
   expect(
     parseZiegelUrl(
       buildSourceLink('paper', {
-        workspaceId: 'proj-1',
+        workspaceId: 'ws-1',
         page: 2,
         highlightId: 'mark',
       }),
     ),
   ).toEqual({
     sourceId: 'paper',
-    workspaceId: 'proj-1',
+    workspaceId: 'ws-1',
     page: 2,
     highlightId: 'mark',
   });
-  expect(buildSourceLink('paper', { workspaceId: 'proj-1' })).toBe(
-    'ziegel://source/paper?workspace=proj-1',
+  expect(buildSourceLink('paper', { workspaceId: 'ws-1' })).toBe(
+    'ziegel://source/paper?workspace=ws-1',
   );
   expect(
     buildSourceLink('Source / α', {
-      workspaceId: 'proj & 1',
+      workspaceId: 'ws & 1',
       page: 4,
       highlightId: 'mark (1)',
     }),
   ).toBe(
-    'ziegel://source/Source%20%2F%20%CE%B1?workspace=proj%20%26%201&page=4&hl=mark%20%281%29',
+    'ziegel://source/Source%20%2F%20%CE%B1?workspace=ws%20%26%201&page=4&hl=mark%20%281%29',
   );
   expect(buildHighlightLink('paper', 'selection')).toBe(
     'ziegel://source/paper?hl=selection',
@@ -841,7 +841,7 @@ test('canonical workspace and source schema rejects legacy formats and strips ne
   expect(
     isValidWorkspaceData({
       meta: {
-        id: 'proj-1',
+        id: 'ws-1',
         name: 'Study',
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -873,7 +873,7 @@ test('canonical workspace and source schema rejects legacy formats and strips ne
   expect(
     isValidWorkspaceData({
       meta: {
-        id: 'proj-1',
+        id: 'ws-1',
         name: 'Study',
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -919,7 +919,7 @@ test('canonical workspace and source schema rejects legacy formats and strips ne
 
   const validWorkspace = {
     meta: {
-      id: 'proj-1',
+      id: 'ws-1',
       name: 'Study',
       createdAt: timestamp,
       updatedAt: timestamp,

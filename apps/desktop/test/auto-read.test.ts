@@ -319,24 +319,24 @@ describe('suppression & per-user storage isolation', () => {
 
   it('keeps manual unread suppression isolated from progress writes and across users', () => {
     const sha = 'b'.repeat(64);
-    const aliceProgressKey = readProgressKey('proj-1', 'alice', 'src-1', sha);
-    const bobProgressKey = readProgressKey('proj-1', 'bob', 'src-1', sha);
+    const aliceProgressKey = readProgressKey('ws-1', 'alice', 'src-1', sha);
+    const bobProgressKey = readProgressKey('ws-1', 'bob', 'src-1', sha);
 
     // Simulate Alice manually marking unread while a dirty tracker flushes progress on teardown.
-    setAutoReadSuppressed('proj-1', 'alice', 'src-1', sha, true);
+    setAutoReadSuppressed('ws-1', 'alice', 'src-1', sha, true);
     saveReadProgress(aliceProgressKey, {
       activeMs: 25_000,
       visitedUnits: [1, 2, 3],
       maxProgress: 3,
     });
 
-    expect(isAutoReadSuppressed('proj-1', 'alice', 'src-1', sha)).toBe(true);
-    expect(isAutoReadSuppressed('proj-1', 'bob', 'src-1', sha)).toBe(false);
+    expect(isAutoReadSuppressed('ws-1', 'alice', 'src-1', sha)).toBe(true);
+    expect(isAutoReadSuppressed('ws-1', 'bob', 'src-1', sha)).toBe(false);
     expect(loadReadProgress(aliceProgressKey).activeMs).toBe(25_000);
     expect(loadReadProgress(bobProgressKey).activeMs).toBe(0);
 
-    setAutoReadSuppressed('proj-1', 'alice', 'src-1', sha, false);
-    expect(isAutoReadSuppressed('proj-1', 'alice', 'src-1', sha)).toBe(false);
+    setAutoReadSuppressed('ws-1', 'alice', 'src-1', sha, false);
+    expect(isAutoReadSuppressed('ws-1', 'alice', 'src-1', sha)).toBe(false);
   });
 });
 

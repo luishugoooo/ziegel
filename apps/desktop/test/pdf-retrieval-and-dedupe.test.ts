@@ -230,7 +230,7 @@ test('addReferenceSource attaches OA PDF to original workspace even after switch
   });
 
   const workspaceA = await manager.createWorkspace(
-    join(scratch, 'proj-a'),
+    join(scratch, 'ws-a'),
     'Workspace A',
   );
   const added = await manager.addReferenceSource({
@@ -240,7 +240,7 @@ test('addReferenceSource attaches OA PDF to original workspace even after switch
   expect(added.attachments).toEqual([]);
 
   // Switch to Workspace B while the OA PDF is still downloading
-  await manager.createWorkspace(join(scratch, 'proj-b'), 'Workspace B');
+  await manager.createWorkspace(join(scratch, 'ws-b'), 'Workspace B');
   releaseDownload();
 
   // Wait for status 'attached'
@@ -261,7 +261,7 @@ test('addReferenceSource attaches OA PDF to original workspace even after switch
   const pdfPath = sourcesA[0]?.attachments[0]?.path;
   expect(pdfPath).toBeTruthy();
   if (!pdfPath) throw new Error('expected attached pdfPath');
-  expect(await readFile(join(scratch, 'proj-a', pdfPath))).toEqual(pdfBytes);
+  expect(await readFile(join(scratch, 'ws-a', pdfPath))).toEqual(pdfBytes);
 });
 
 test('background PDF fetch survives tag edit, aborts on identity edit, attach/detach, or delete, and rejects conflicting-DOI PDFs', async () => {
@@ -327,7 +327,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
     fetchImpl,
     onPdfFetchStatus: (event) => statuses.push(event),
   });
-  await manager.createWorkspace(join(scratch, 'proj'), 'Workspace');
+  await manager.createWorkspace(join(scratch, 'ws'), 'Workspace');
 
   // 1) Tag edit survives and concurrent findPdfForSource calls coalesce
   const s1 = await manager.addSource({
@@ -414,7 +414,7 @@ test('dragging a PDF onto a workspace auto-consolidates with a matching metadata
     registryDir: join(scratch, 'registry'),
     fetchImpl: mockFetch(async () => new Response(null, { status: 404 })),
   });
-  await manager.createWorkspace(join(scratch, 'proj'), 'Workspace');
+  await manager.createWorkspace(join(scratch, 'ws'), 'Workspace');
   const collection = await manager.addCollection({ name: 'Reading' });
   const existing = await manager.addSource({
     title: 'Attention Is All You Need',
@@ -465,7 +465,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
 
   try {
     const workspace = await manager.createWorkspace(
-      join(scratch, 'proj'),
+      join(scratch, 'ws'),
       'Workspace',
     );
     const col = await manager.addCollection({ name: 'Saved' });
