@@ -189,6 +189,10 @@ export const ipcDescriptor = {
       setWindowTheme: 'ziegel:shell:setWindowTheme',
       getAppInfo: 'ziegel:shell:getAppInfo',
     },
+    updates: {
+      getAutoCheckEnabled: 'ziegel:updates:getAutoCheckEnabled',
+      setAutoCheckEnabled: 'ziegel:updates:setAutoCheckEnabled',
+    },
     spellcheck: {
       getState: 'ziegel:spellcheck:getState',
       setEnabled: 'ziegel:spellcheck:setEnabled',

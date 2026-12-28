@@ -424,6 +424,7 @@ export interface AppHandlerDependencies {
   >;
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void;
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[];
+  onAutoUpdateCheckChanged?: (enabled: boolean) => void;
 }
 
 export function createAppHandlers({
@@ -443,6 +444,7 @@ export function createAppHandlers({
   libraryImport,
   onNoscoAvailabilityUpdated,
   consumePendingDeepLinks,
+  onAutoUpdateCheckChanged,
 }: AppHandlerDependencies): ZiegelRequests {
   const { dialog, shell } = platform;
   const selectAttachment = async () =>
@@ -1111,6 +1113,20 @@ export function createAppHandlers({
       },
       getAppInfo: async () => platform.getAppInfo(),
     },
+    updates: {
+      async getAutoCheckEnabled() {
+        return (await settings.get()).autoUpdateCheckEnabled !== false;
+      },
+      async setAutoCheckEnabled(enabled) {
+        const value = enabled === true;
+        const updated = await settings.update({
+          autoUpdateCheckEnabled: value,
+        });
+        const effective = updated.autoUpdateCheckEnabled !== false;
+        onAutoUpdateCheckChanged?.(effective);
+        return effective;
+      },
+    },
     spellcheck: {
       getState: () => spellcheck.getState(),
       setEnabled: (enabled) => spellcheck.setEnabled(enabled === true),
@@ -1326,6 +1342,7 @@ export function registerIpcHandlers(
   libraryImport: LibraryImportService,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
+  onAutoUpdateCheckChanged?: (enabled: boolean) => void,
 ) {
   const window = () => {
     const owner = getWindow();
@@ -1359,6 +1376,7 @@ export function registerIpcHandlers(
     libraryImport,
     onNoscoAvailabilityUpdated,
     consumePendingDeepLinks,
+    onAutoUpdateCheckChanged,
     platform: {
       dialog: {
         showOpenDialog: (options) => dialog.showOpenDialog(window(), options),

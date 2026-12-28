@@ -190,6 +190,138 @@ describe('ensureBundledCliOnPath', () => {
     expect(await readlink(userBin)).toBe(shimPath);
   });
 
+  test('on macOS, skips auto-symlinking when launched from /Volumes/ or AppTranslocation', async () => {
+    const homeDir = join(scratch, 'home');
+    const systemDir = join(scratch, 'opt-homebrew-bin');
+    await mkdir(systemDir, { recursive: true });
+
+    const dmgRes = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath: '/Volumes/Ziegel 0.1.0/Ziegel.app/Contents/Resources',
+      platform: 'darwin',
+      homeDir,
+      systemBinDirs: [systemDir],
+    });
+    expect(dmgRes.installed).toEqual([]);
+    expect(dmgRes.skipped).toEqual([
+      {
+        path: '/Volumes/Ziegel 0.1.0/Ziegel.app/Contents/Resources',
+        reason: 'ephemeral-volume',
+      },
+    ]);
+
+    const translocatedRes = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath:
+        '/private/var/folders/ab/cd/T/AppTranslocation/1234-5678/d/Ziegel.app/Contents/Resources',
+      platform: 'darwin',
+      homeDir,
+      systemBinDirs: [systemDir],
+    });
+    expect(translocatedRes.installed).toEqual([]);
+    expect(translocatedRes.skipped).toEqual([
+      {
+        path: '/private/var/folders/ab/cd/T/AppTranslocation/1234-5678/d/Ziegel.app/Contents/Resources',
+        reason: 'app-translocation',
+      },
+    ]);
+
+    // Also skips when execPath is translocated even if resourcesPath looks normal.
+    const normalResources = join(
+      scratch,
+      'Applications',
+      'Ziegel.app',
+      'Contents',
+      'Resources',
+    );
+    await mkdir(join(normalResources, 'bin'), { recursive: true });
+    await writeFile(join(normalResources, 'bin', 'ziegel'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    const execTranslocated = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath: normalResources,
+      execPath:
+        '/private/var/folders/xx/yy/T/AppTranslocation/ABCD/d/Ziegel.app/Contents/MacOS/Ziegel',
+      platform: 'darwin',
+      homeDir,
+      systemBinDirs: [systemDir],
+    });
+    expect(execTranslocated.installed).toEqual([]);
+    expect(execTranslocated.skipped).toEqual([
+      { path: normalResources, reason: 'app-translocation' },
+    ]);
+
+    // Normal /Applications-style install still installs cleanly.
+    const normalRes = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath: normalResources,
+      execPath: join(
+        scratch,
+        'Applications',
+        'Ziegel.app',
+        'Contents',
+        'MacOS',
+        'Ziegel',
+      ),
+      platform: 'darwin',
+      homeDir,
+      systemBinDirs: [systemDir],
+    });
+    expect(normalRes.installed).toEqual([
+      join(homeDir, '.local', 'bin', 'ziegel'),
+      join(systemDir, 'ziegel'),
+    ]);
+  });
+
+  test('on Linux .deb removes stale managed AppImage shim in ~/.local/bin but preserves unmanaged files', async () => {
+    const homeDir = join(scratch, 'home');
+    const userBinDir = join(homeDir, '.local', 'bin');
+    const userBin = join(userBinDir, 'ziegel');
+    await mkdir(userBinDir, { recursive: true });
+
+    const resourcesPath = join(scratch, 'opt/Ziegel/resources');
+    const shimPath = join(resourcesPath, 'bin', 'ziegel');
+    await mkdir(join(resourcesPath, 'bin'), { recursive: true });
+    await writeFile(shimPath, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+
+    const fakeDebBin = join(scratch, 'usr-bin-ziegel');
+    await writeFile(fakeDebBin, '#!/bin/sh\n', { mode: 0o755 });
+
+    // Seed a managed AppImage shim that would shadow /usr/bin/ziegel.
+    await writeFile(
+      userBin,
+      buildAppImageCliShim('/home/user/Ziegel-0.1.0.AppImage'),
+      { mode: 0o755 },
+    );
+
+    const debRes = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath,
+      platform: 'linux',
+      homeDir,
+      linuxSystemBin: fakeDebBin,
+    });
+    expect(debRes.installed).toEqual([fakeDebBin]);
+    expect(debRes.removed).toEqual([userBin]);
+    await expect(lstat(userBin)).rejects.toThrow();
+
+    // Unmanaged user file in ~/.local/bin/ziegel must never be removed.
+    await writeFile(userBin, '#!/bin/sh\necho custom-user-script\n', {
+      mode: 0o755,
+    });
+    const debResUnmanaged = await ensureBundledCliOnPath({
+      isPackaged: true,
+      resourcesPath,
+      platform: 'linux',
+      homeDir,
+      linuxSystemBin: fakeDebBin,
+    });
+    expect(debResUnmanaged.installed).toEqual([fakeDebBin]);
+    expect(debResUnmanaged.removed).toEqual([]);
+    expect(await readFile(userBin, 'utf8')).toContain('custom-user-script');
+  });
+
   test('buildAppImageCliShim quotes paths safely and forwards GUI deep links', () => {
     const shim = buildAppImageCliShim('/home/user/My Apps/Ziegel.AppImage');
     expect(shim).toContain("APPIMAGE_BIN='/home/user/My Apps/Ziegel.AppImage'");

@@ -25,6 +25,9 @@ export const NOSCO_VERSION = 'v0.4.1';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.ziegel-toolchain.json';
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 
 type ArchiveFormat = 'tar.gz' | 'zip';
 
@@ -49,6 +52,9 @@ interface NoscoInstallerOptions {
   fetchImpl?: typeof fetch;
   onProgress?: (event: NoscoInstallProgressEvent) => void;
   manifest?: NoscoManifest;
+  connectTimeoutMs?: number;
+  idleTimeoutMs?: number;
+  downloadTimeoutMs?: number;
 }
 
 interface VerificationMarker {
@@ -218,6 +224,9 @@ export class NoscoInstaller {
   private readonly fetchImpl: typeof fetch;
   private readonly onProgress?: (event: NoscoInstallProgressEvent) => void;
   private readonly manifest: NoscoManifest;
+  private readonly connectTimeoutMs: number;
+  private readonly idleTimeoutMs: number;
+  private readonly downloadTimeoutMs: number;
   private inFlight?: Promise<void>;
   private selection?: Promise<{ binary: string; models: string }>;
 
@@ -228,6 +237,11 @@ export class NoscoInstaller {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.onProgress = options.onProgress;
     this.manifest = options.manifest ?? DEFAULT_NOSCO_MANIFEST;
+    this.connectTimeoutMs =
+      options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.downloadTimeoutMs =
+      options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
   }
 
   getToolsDir(): string {
@@ -269,27 +283,67 @@ export class NoscoInstaller {
     return selection;
   }
 
+  private async isCurrentInstallVerified(): Promise<boolean> {
+    const asset = this.manifest.nosco[`${this.platform}/${this.arch}`];
+    if (!asset) return false;
+    if (!(await this.getInstalledBinary())) return false;
+    const [binaryVerified, modelsVerified] = await Promise.all([
+      this.hasVerifiedMarker(this.getDir(), this.manifest.noscoVersion, asset),
+      this.hasVerifiedMarker(
+        this.getModelsDir(),
+        this.manifest.noscoModelsVersion,
+        this.manifest.noscoModels,
+      ),
+    ]);
+    return binaryVerified && modelsVerified;
+  }
+
+  private async hasAnyInstallation(): Promise<boolean> {
+    return (
+      (await this.getInstalledBinary()) !== undefined ||
+      (await this.getOlderBinary()) !== undefined
+    );
+  }
+
   private async resolveSelection() {
     const binary = this.getBinaryPath();
     const models = this.getModelsDir();
-    const asset = this.manifest.nosco[`${this.platform}/${this.arch}`];
-    const ready =
-      asset &&
-      (await this.getInstalledBinary()) &&
-      (await this.hasVerifiedMarker(
-        this.getDir(),
-        this.manifest.noscoVersion,
-        asset,
-      )) &&
-      (await this.hasVerifiedMarker(
-        models,
-        this.manifest.noscoModelsVersion,
-        this.manifest.noscoModels,
-      ));
+    if (await this.isCurrentInstallVerified()) {
+      return { binary, models };
+    }
     return {
-      binary: ready ? binary : ((await this.getOlderBinary()) ?? binary),
-      models,
+      binary: (await this.getOlderBinary()) ?? binary,
+      models: (await this.getOlderModelsDir()) ?? models,
     };
+  }
+
+  private async getOlderModelsDir(): Promise<string | undefined> {
+    const root = join(this.toolsDir, 'nosco', 'models');
+    const entries = await readdir(root, { withFileTypes: true }).catch(
+      (error) => {
+        if (isMissing(error)) return [];
+        throw error;
+      },
+    );
+    const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
+    const candidates = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          !entry.name.startsWith('.') &&
+          entry.name !== this.manifest.noscoModelsVersion,
+      )
+      .map(({ name }) => name)
+      .sort((a, b) => compareVersions(b, a));
+    for (const version of candidates) {
+      const dir = join(root, version);
+      if (
+        (await isRegularFile(join(dir, 'header.gcrf'))) ||
+        (await isRegularFile(join(dir, MARKER_FILE)))
+      ) {
+        return dir;
+      }
+    }
   }
 
   private async getOlderBinary() {
@@ -317,8 +371,8 @@ export class NoscoInstaller {
   }
 
   async updateInstalled(): Promise<boolean> {
-    const { binary } = await this.getSelection();
-    if (binary === this.getBinaryPath()) return false;
+    if (await this.isCurrentInstallVerified()) return false;
+    if (!(await this.hasAnyInstallation())) return false;
     await this.install();
     return true;
   }
@@ -533,51 +587,92 @@ export class NoscoInstaller {
       message: `Downloading ${label}…`,
     });
 
-    const response = await this.fetchImpl(targetAsset.url, {
-      redirect: 'follow',
+    const controller = new AbortController();
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
+    let stepTimer: ReturnType<typeof setTimeout> | undefined;
+    let rejectAbort: ((error: Error) => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      rejectAbort = reject;
     });
-    if (!response.ok) {
-      throw new Error(
-        `Failed to download ${targetAsset.filename} (HTTP ${response.status}).`,
+    // Prevent unhandled rejections if a timer fires during teardown.
+    abortPromise.catch(() => undefined);
+
+    const failTimeout = (reason: string) => {
+      const error = new Error(
+        `Timed out downloading ${targetAsset.filename} (${reason}).`,
       );
-    }
-
-    const contentLengthHeader = response.headers.get('content-length');
-    const parsedLength = contentLengthHeader
-      ? Number.parseInt(contentLengthHeader, 10)
-      : Number.NaN;
-    const totalBytes =
-      Number.isFinite(parsedLength) && parsedLength > 0
-        ? parsedLength
-        : undefined;
-
-    const hash = createHash('sha256');
-    const file = await open(archivePath, 'wx');
-    let receivedBytes = 0;
-    let lastEmit = 0;
-
-    const writeAll = async (chunk: Uint8Array) => {
-      let offset = 0;
-      while (offset < chunk.byteLength) {
-        const { bytesWritten } = await file.write(
-          chunk,
-          offset,
-          chunk.byteLength - offset,
-        );
-        if (bytesWritten <= 0) {
-          throw new Error(
-            `Failed to write downloaded bytes for ${targetAsset.filename}.`,
-          );
-        }
-        offset += bytesWritten;
-      }
+      controller.abort(error);
+      rejectAbort?.(error);
     };
 
+    const resetStepTimer = (ms: number, reason: string) => {
+      if (stepTimer !== undefined) clearTimeout(stepTimer);
+      stepTimer = setTimeout(() => failTimeout(reason), ms);
+    };
+
+    totalTimer = setTimeout(
+      () => failTimeout('download timeout'),
+      this.downloadTimeoutMs,
+    );
+    resetStepTimer(this.connectTimeoutMs, 'connection timeout');
+
+    let cancelReader: (() => Promise<void>) | undefined;
+    let file: Awaited<ReturnType<typeof open>> | undefined;
     try {
+      const response = await Promise.race([
+        this.fetchImpl(targetAsset.url, {
+          redirect: 'follow',
+          signal: controller.signal,
+        }),
+        abortPromise,
+      ]);
+      if (!response.ok) {
+        throw new Error(
+          `Failed to download ${targetAsset.filename} (HTTP ${response.status}).`,
+        );
+      }
+
+      const contentLengthHeader = response.headers.get('content-length');
+      const parsedLength = contentLengthHeader
+        ? Number.parseInt(contentLengthHeader, 10)
+        : Number.NaN;
+      const totalBytes =
+        Number.isFinite(parsedLength) && parsedLength > 0
+          ? parsedLength
+          : undefined;
+
+      const hash = createHash('sha256');
+      const handle = await open(archivePath, 'wx');
+      file = handle;
+      let receivedBytes = 0;
+      let lastEmit = 0;
+
+      const writeAll = async (chunk: Uint8Array) => {
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const { bytesWritten } = await handle.write(
+            chunk,
+            offset,
+            chunk.byteLength - offset,
+          );
+          if (bytesWritten <= 0) {
+            throw new Error(
+              `Failed to write downloaded bytes for ${targetAsset.filename}.`,
+            );
+          }
+          offset += bytesWritten;
+        }
+      };
+
       if (response.body) {
-        const reader = response.body.getReader();
+        const streamReader = response.body.getReader();
+        cancelReader = () => streamReader.cancel();
         while (true) {
-          const { done, value } = await reader.read();
+          resetStepTimer(this.idleTimeoutMs, 'stream stalled');
+          const { done, value } = await Promise.race([
+            streamReader.read(),
+            abortPromise,
+          ]);
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           await writeAll(value);
@@ -599,7 +694,10 @@ export class NoscoInstaller {
           }
         }
       } else {
-        const bytes = new Uint8Array(await response.arrayBuffer());
+        resetStepTimer(this.idleTimeoutMs, 'response body timeout');
+        const bytes = new Uint8Array(
+          await Promise.race([response.arrayBuffer(), abortPromise]),
+        );
         if (bytes.byteLength > 0) {
           await writeAll(bytes);
           hash.update(bytes);
@@ -613,11 +711,16 @@ export class NoscoInstaller {
         totalBytes: totalBytes ?? receivedBytes,
         message: `Downloading ${label}…`,
       });
-    } finally {
-      await file.close();
-    }
 
-    return hash.digest('hex');
+      return hash.digest('hex');
+    } finally {
+      if (stepTimer !== undefined) clearTimeout(stepTimer);
+      if (totalTimer !== undefined) clearTimeout(totalTimer);
+      if (controller.signal.aborted && cancelReader) {
+        await cancelReader().catch(() => undefined);
+      }
+      await file?.close();
+    }
   }
 
   private async extractArchive(

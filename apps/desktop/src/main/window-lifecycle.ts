@@ -119,3 +119,52 @@ export function finishDesktopShutdown(
     }
   }
 }
+
+export interface WillQuitHandlerOptions {
+  disposeAsync: () => Promise<void>;
+  finalize: () => void;
+  quit: () => void;
+  timeoutMs?: number;
+}
+
+// Electron's `will-quit` must eventually terminate via `app.quit()` (not
+// `app.exit(0)`) so Electron emits `quit` and macOS posts
+// `NSApplicationWillTerminateNotification` for Squirrel.Mac auto-updates.
+export function createWillQuitHandler({
+  disposeAsync,
+  finalize,
+  quit,
+  timeoutMs = 5_000,
+}: WillQuitHandlerOptions) {
+  let shutdownStarted = false;
+  let shutdownComplete = false;
+
+  return (event: { preventDefault(): void }) => {
+    if (shutdownComplete) return;
+    event.preventDefault();
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (shutdownComplete) return;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      try {
+        finalize();
+      } finally {
+        shutdownComplete = true;
+        quit();
+      }
+    };
+
+    timer = setTimeout(finish, timeoutMs);
+    void disposeAsync()
+      .catch((error) => {
+        console.warn('Ziegel shutdown:', error);
+      })
+      .finally(finish);
+  };
+}

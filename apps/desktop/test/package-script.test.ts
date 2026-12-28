@@ -205,6 +205,7 @@ test('configures macOS ad-hoc signing when --ad-hoc or --adhoc is passed', () =>
       '-c.mac.identity=-',
       '-c.mac.notarize=false',
       '-c.mac.timestamp=none',
+      '-c.mac.hardenedRuntime=false',
     ]);
     expect(result.env.PATH).toBe('/usr/bin');
     expect(result.env.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false');
@@ -236,6 +237,7 @@ test('respects compatible explicit mac overrides without duplicating them', () =
     '-c.mac.timestamp=http://timestamp.example.test',
     '--publish',
     'never',
+    '-c.mac.hardenedRuntime=false',
   ]);
 });
 
@@ -280,6 +282,7 @@ test('produces valid electron-builder CLI options for macOS ad-hoc signing', () 
     identity: '-',
     notarize: 'false',
     timestamp: 'none',
+    hardenedRuntime: 'false',
   });
 });
 
@@ -313,4 +316,99 @@ test('only signed release builds embed the GitHub update feed', async () => {
     owner: 'luishugoooo',
     repo: 'ziegel',
   });
+});
+
+test('bundles legal notices, tightens macOS entitlements, and preserves Windows REG_EXPAND_SZ PATH', async () => {
+  const projectDir = join(import.meta.dir, '..');
+  const local = new Packager({ projectDir });
+  await local.validateConfig();
+
+  const extraResources = (local.config.extraResources ?? []) as Array<{
+    from?: string;
+    to?: string;
+    filter?: string | string[];
+  }>;
+  const filters = extraResources.flatMap((entry) =>
+    Array.isArray(entry.filter)
+      ? entry.filter
+      : entry.filter
+        ? [entry.filter]
+        : [],
+  );
+  expect(filters).toContain('LICENSE');
+  expect(filters).toContain('THIRD_PARTY_NOTICES.md');
+  expect(filters).toContain('OFL-1.1.txt');
+  expect(filters).toContain('SOURCES.txt');
+
+  expect(local.config.mac?.entitlements).toBe('build/entitlements.mac.plist');
+  expect(local.config.mac?.entitlementsInherit).toBe(
+    'build/entitlements.mac.inherit.plist',
+  );
+  expect(local.config.mac?.sign).toBe('build/sign-mac.cjs');
+
+  const mainPlist = await Bun.file(
+    join(projectDir, 'build/entitlements.mac.plist'),
+  ).text();
+  expect(mainPlist).toContain('com.apple.security.cs.allow-jit');
+  expect(mainPlist).not.toContain(
+    'com.apple.security.cs.disable-library-validation',
+  );
+  expect(mainPlist).not.toContain(
+    'com.apple.security.cs.allow-unsigned-executable-memory',
+  );
+
+  const inheritPlist = await Bun.file(
+    join(projectDir, 'build/entitlements.mac.inherit.plist'),
+  ).text();
+  expect(inheritPlist).not.toContain('com.apple.security.cs.allow-jit');
+  expect(inheritPlist).not.toContain(
+    'com.apple.security.cs.disable-library-validation',
+  );
+  expect(inheritPlist).not.toContain(
+    'com.apple.security.cs.allow-unsigned-executable-memory',
+  );
+
+  const signMac = (await import('../build/sign-mac.cjs')) as {
+    entitlementsForMacBinary: (filePath: string, appPath: string) => string;
+    mainEntitlements: string;
+    inheritEntitlements: string;
+  };
+  const appPath = '/tmp/Ziegel.app';
+  expect(signMac.entitlementsForMacBinary(appPath, appPath)).toBe(
+    signMac.mainEntitlements,
+  );
+  expect(
+    signMac.entitlementsForMacBinary(
+      '/tmp/Ziegel.app/Contents/Frameworks/Ziegel Helper (Renderer).app',
+      appPath,
+    ),
+  ).toBe(signMac.mainEntitlements);
+  expect(
+    signMac.entitlementsForMacBinary(
+      '/tmp/Ziegel.app/Contents/Frameworks/Ziegel Helper (GPU).app',
+      appPath,
+    ),
+  ).toBe(signMac.mainEntitlements);
+  expect(
+    signMac.entitlementsForMacBinary(
+      '/tmp/Ziegel.app/Contents/Resources/tinymist/tinymist',
+      appPath,
+    ),
+  ).toBe(signMac.inheritEntitlements);
+  expect(
+    signMac.entitlementsForMacBinary(
+      '/tmp/Ziegel.app/Contents/Resources/proofreader/ziegel-proofreader',
+      appPath,
+    ),
+  ).toBe(signMac.inheritEntitlements);
+
+  const installerNsh = await Bun.file(
+    join(projectDir, 'build/installer.nsh'),
+  ).text();
+  expect(installerNsh).toContain('DoNotExpandEnvironmentNames');
+  expect(installerNsh).toContain('RegistryValueKind]::ExpandString');
+  expect(installerNsh).toContain('SendMessageTimeoutW');
+  expect(installerNsh).toContain('customPageAfterChangeDir');
+  expect(installerNsh).not.toContain('[Environment]::GetEnvironmentVariable');
+  expect(installerNsh).not.toContain('[Environment]::SetEnvironmentVariable');
 });

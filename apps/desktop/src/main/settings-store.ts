@@ -84,6 +84,10 @@ function parseSettings(raw: unknown): AppSettings {
       settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
     setupCompleted: settings?.setupCompleted === true ? true : undefined,
     connectorToken: text(settings?.connectorToken),
+    autoUpdateCheckEnabled:
+      typeof settings?.autoUpdateCheckEnabled === 'boolean'
+        ? settings.autoUpdateCheckEnabled
+        : undefined,
     spellcheckEnabled:
       typeof settings?.spellcheckEnabled === 'boolean'
         ? settings.spellcheckEnabled

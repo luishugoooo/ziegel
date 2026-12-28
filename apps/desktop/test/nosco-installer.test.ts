@@ -413,6 +413,157 @@ describe('NoscoInstaller', () => {
       /not supported on freebsd\/x64/,
     );
   });
+
+  test('detects models-only updates when the Nosco binary version is unchanged', async () => {
+    const key = `${process.platform}/${process.arch}`;
+    const noscoBinArchive = await createTarGz('nosco-same-bin', {
+      nosco: makeFakeNoscoScript('nosco 0.4.1'),
+    });
+    const modelsV1 = await createTarGz('nosco-models-grobid-0.9.1', {
+      'header.gcrf': 'header-v1',
+      'fulltext.gcrf': 'fulltext-v1',
+    });
+    const modelsV2 = await createTarGz('nosco-models-grobid-0.9.2', {
+      'header.gcrf': 'header-v2',
+      'fulltext.gcrf': 'fulltext-v2',
+    });
+
+    const binAsset = {
+      filename: 'nosco-same-bin.tar.gz',
+      url: 'https://example.test/nosco-same-bin.tar.gz',
+      sha256: noscoBinArchive.digest,
+      format: 'tar.gz' as const,
+    };
+
+    const manifestV1: NoscoManifest = {
+      noscoVersion: NOSCO_VERSION,
+      noscoModelsVersion: 'grobid-0.9.1',
+      nosco: { [key]: binAsset },
+      noscoModels: {
+        filename: 'nosco-models-grobid-0.9.1.tar.gz',
+        url: 'https://example.test/nosco-models-v1.tar.gz',
+        sha256: modelsV1.digest,
+        format: 'tar.gz',
+      },
+    };
+    const installerV1 = new NoscoInstaller(userDataDir, {
+      manifest: manifestV1,
+      fetchImpl: (async (url: string | URL | Request) => {
+        if (String(url).includes('models'))
+          return streamedResponse(modelsV1.bytes);
+        return streamedResponse(noscoBinArchive.bytes);
+      }) as typeof fetch,
+    });
+    await installerV1.install();
+    expect(await installerV1.updateInstalled()).toBe(false);
+
+    // Upgrade manifest to models v2 with the exact same binary version.
+    const requests: string[] = [];
+    const manifestV2: NoscoManifest = {
+      noscoVersion: NOSCO_VERSION,
+      noscoModelsVersion: 'grobid-0.9.2',
+      nosco: { [key]: binAsset },
+      noscoModels: {
+        filename: 'nosco-models-grobid-0.9.2.tar.gz',
+        url: 'https://example.test/nosco-models-v2.tar.gz',
+        sha256: modelsV2.digest,
+        format: 'tar.gz',
+      },
+    };
+    const installerV2 = new NoscoInstaller(userDataDir, {
+      manifest: manifestV2,
+      fetchImpl: (async (url: string | URL | Request) => {
+        requests.push(String(url));
+        return streamedResponse(modelsV2.bytes);
+      }) as typeof fetch,
+    });
+
+    // While un-upgraded, selection keeps pointing at the existing models dir.
+    expect((await installerV2.getSelection()).models).toBe(
+      installerV1.getModelsDir(),
+    );
+
+    // updateInstalled detects the models-only change and downloads ONLY models.
+    expect(await installerV2.updateInstalled()).toBe(true);
+    expect(requests).toEqual(['https://example.test/nosco-models-v2.tar.gz']);
+    expect((await installerV2.getSelection()).models).toBe(
+      installerV2.getModelsDir(),
+    );
+    expect(
+      await readFile(join(installerV2.getModelsDir(), 'header.gcrf'), 'utf8'),
+    ).toBe('header-v2');
+    expect(await installerV2.updateInstalled()).toBe(false);
+  });
+
+  test('aborts stalled fetch or stream downloads on timeout without wedging inFlight', async () => {
+    const key = `${process.platform}/${process.arch}`;
+    const noscoArchive = await createTarGz('nosco-timeout', {
+      nosco: makeFakeNoscoScript('nosco 0.4.1'),
+    });
+    const modelsArchive = await createFullNoscoModelsArchive();
+    const manifest: NoscoManifest = {
+      ...DEFAULT_NOSCO_MANIFEST,
+      nosco: {
+        [key]: {
+          filename: 'nosco-timeout.tar.gz',
+          url: 'https://example.test/nosco-timeout.tar.gz',
+          sha256: noscoArchive.digest,
+          format: 'tar.gz',
+        },
+      },
+      noscoModels: {
+        filename: 'nosco-models.tar.gz',
+        url: 'https://example.test/nosco-models.tar.gz',
+        sha256: modelsArchive.digest,
+        format: 'tar.gz',
+      },
+    };
+
+    let attempt = 0;
+    let sawAbortSignal = false;
+    const manager = new NoscoInstaller(userDataDir, {
+      manifest,
+      connectTimeoutMs: 30,
+      idleTimeoutMs: 30,
+      downloadTimeoutMs: 200,
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('models')) {
+          return streamedResponse(modelsArchive.bytes);
+        }
+        attempt++;
+        if (attempt === 1) {
+          // Stall before response headers arrive.
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              sawAbortSignal = true;
+              reject(init.signal?.reason ?? new Error('aborted'));
+            });
+          });
+        }
+        if (attempt === 2) {
+          // Return headers immediately, then stall mid-stream without closing.
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1, 2, 3]));
+            },
+          });
+          return new Response(stream, { status: 200 });
+        }
+        return streamedResponse(noscoArchive.bytes);
+      }) as typeof fetch,
+    });
+
+    await expect(manager.install()).rejects.toThrow(/Timed out downloading/);
+    expect(sawAbortSignal).toBe(true);
+
+    // Second attempt stalls mid-stream and also rejects cleanly.
+    await expect(manager.install()).rejects.toThrow(/Timed out downloading/);
+
+    // Third attempt succeeds, proving inFlight was not wedged.
+    await manager.install();
+    expect(await manager.getInstalledBinary()).toBe(manager.getBinaryPath());
+  });
 });
 
 test('Nosco keeps managed and external binaries and models independent', async () => {

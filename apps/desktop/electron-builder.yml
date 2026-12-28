@@ -26,6 +26,15 @@ asar: true
 # PDF.js uses a prebuilt Node-API canvas binary.
 npmRebuild: false
 extraResources:
+  - from: ../..
+    to: .
+    filter:
+      - LICENSE
+      - THIRD_PARTY_NOTICES.md
+  - from: src/renderer/src/assets/fonts
+    to: .
+    filter:
+      - OFL-1.1.txt
   - from: build/bin
     to: bin
     filter:
@@ -43,6 +52,7 @@ extraResources:
     filter:
       - ziegel-proofreader
       - ziegel-proofreader.exe
+      - SOURCES.txt
       - data/**
       - notices/**
       - '!data/sources/**'
@@ -64,7 +74,8 @@ mac:
   signIgnore: '\.lproj/locale\.pak$'
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
-  entitlementsInherit: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  sign: build/sign-mac.cjs
   # Official builds enable notarization in electron-builder.release.yml.
   # For local macOS ad-hoc signing, pass --ad-hoc to the desktop package script.
   notarize: false

@@ -21,6 +21,15 @@ const noticesSourceDir = join(proofreaderDir, 'notices');
 const RUNTIME_LOCALES = ['en', 'en-gb', 'de', 'fr'] as const;
 const RUNTIME_EXTENSIONS = ['.dic', '.aff', '.zlex.gz'] as const;
 export const PROOFREADER_MARKER = '.ziegel-proofreader.json';
+const DEFAULT_SOURCES_NOTICE = `Corresponding source archives for the GPL/LGPL/MPL-licensed proofreader
+language data (dictionaries and compiled morphological lexicons) are published
+alongside each official Ziegel release as proofreader-sources.tar.gz (with
+SHA256SUMS):
+
+  https://github.com/luishugoooo/ziegel/releases
+
+See notices/README.md for full provenance, upstream URLs, and license texts.
+`;
 
 export type ProofreaderTarget =
   | 'darwin/arm64'
@@ -115,6 +124,14 @@ async function computeBundleFingerprint(
       await addFile(`notices/${entry}`, full);
     }
   }
+  const sourcesNoticePath = join(dataDir, 'SOURCES.txt');
+  const sourcesNotice = (await isNonEmptyFile(sourcesNoticePath))
+    ? await readFile(sourcesNoticePath)
+    : Buffer.from(DEFAULT_SOURCES_NOTICE, 'utf8');
+  hash.update('SOURCES.txt');
+  hash.update('\0');
+  hash.update(sourcesNotice);
+  hash.update('\0');
   return hash.digest('hex');
 }
 
@@ -136,6 +153,7 @@ export async function isProofreaderInstalled(
     );
     if (!binaryOk) return false;
     if (!(await hasRuntimeData(join(directory, 'data')))) return false;
+    if (!(await isNonEmptyFile(join(directory, 'SOURCES.txt')))) return false;
     return await isNonEmptyFile(join(directory, 'notices/README.md'));
   } catch {
     return false;
@@ -225,6 +243,12 @@ export async function setupProofreader(
     }
     await copyRuntimeData(dataSourceDir, join(bundle, 'data'));
     await copyNotices(noticesSourceDir, join(bundle, 'notices'));
+    const sourcesNoticePath = join(dataSourceDir, 'SOURCES.txt');
+    if (await isNonEmptyFile(sourcesNoticePath)) {
+      await copyFile(sourcesNoticePath, join(bundle, 'SOURCES.txt'));
+    } else {
+      await Bun.write(join(bundle, 'SOURCES.txt'), DEFAULT_SOURCES_NOTICE);
+    }
     await Bun.write(
       join(bundle, PROOFREADER_MARKER),
       `${JSON.stringify({ target, sha256 }, null, 2)}\n`,

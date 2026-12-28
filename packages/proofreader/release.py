@@ -95,7 +95,8 @@ tarballs under `inputs/`. The remaining inputs are the upstream archives.
         for file in files:
             shutil.copyfile(build / "data" / lang / file, data / lang / file)
     (data / "SOURCES.txt").write_text(
-        f"The matching {sources.name} is available alongside this release.\n"
+        f"The matching {sources.name} is available alongside this release at:\n"
+        "https://github.com/luishugoooo/ziegel/releases\n"
         f"SHA-256 {sha(sources)}\nSee notices/README.md for language data credits.\n"
     )
     runtime = artifacts / "proofreader-data.tar.gz"
