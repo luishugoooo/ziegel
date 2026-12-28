@@ -435,10 +435,12 @@ export class TypstWorkspace {
         );
     }
     const movedPaths = [source, destination];
-    if (isDir) {
-      await collectMovedTreeFilePaths(source, destination, movedPaths);
-    }
-    const rewrittenFiles = await planMovedTypstFiles(project, path, newPath);
+    const rewrittenFiles = await planMovedTypstFiles(
+      project,
+      path,
+      newPath,
+      movedPaths,
+    );
     const preMoveChanges: FileChange[] = await Promise.all(
       rewrittenFiles.map(async (file) => ({
         path: await projectPath(project.path, file.oldPath, 'typst'),
@@ -474,29 +476,25 @@ export class TypstWorkspace {
           } else {
             await rename(source, destination);
           }
-          if (rewrittenFiles.length) {
-            const postMoveChanges: FileChange[] = await Promise.all(
+          try {
+            const changes = await Promise.all(
               rewrittenFiles.map(async (file) => ({
                 path: await projectPath(project.path, file.path, 'typst'),
                 content: file.content,
               })),
             );
-            await commitFiles(project.path, postMoveChanges);
+            await commitFiles(project.path, changes);
+          } catch (error) {
+            // commitFiles rolls back the rewritten files. Undo the move as well.
+            await rename(destination, source);
+            throw error;
           }
         },
       },
     );
-    const absoluteRewritten = rewrittenFiles.length
-      ? await Promise.all(
-          rewrittenFiles.map((file) =>
-            projectPath(project.path, file.path, 'typst'),
-          ),
-        )
-      : [];
-    const invalidatedPaths = [
-      ...new Set([...movedPaths, ...absoluteRewritten]),
-    ];
-    this.commands.typstFilesCreated(project, invalidatedPaths);
+    for (const file of rewrittenFiles)
+      movedPaths.push(join(project.path, file.path));
+    this.commands.typstFilesCreated(project, [...new Set(movedPaths)]);
     return { path: newPath, kind: entryKind };
   }
 
@@ -636,33 +634,11 @@ export class TypstWorkspace {
   }
 }
 
-async function collectMovedTreeFilePaths(
-  sourceDir: string,
-  destinationDir: string,
-  out: string[],
-): Promise<void> {
-  const entries = await readdir(sourceDir, { withFileTypes: true }).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (isMissing(error) || error.code === 'ENOTDIR') return [];
-      throw error;
-    },
-  );
-  for (const entry of entries) {
-    if (entry.name.startsWith('.ziegel-')) continue;
-    const from = join(sourceDir, entry.name);
-    const to = join(destinationDir, entry.name);
-    if (entry.isDirectory()) {
-      await collectMovedTreeFilePaths(from, to, out);
-    } else if (entry.isFile()) {
-      out.push(from, to);
-    }
-  }
-}
-
 async function planMovedTypstFiles(
   project: OpenProject,
   fromPath: string,
   toPath: string,
+  movedPaths: string[],
 ): Promise<Array<{ oldPath: string; path: string; content: string }>> {
   if (fromPath === toPath) return [];
   if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
@@ -680,6 +656,12 @@ async function planMovedTypstFiles(
       const { name } = entry;
       if (name.startsWith('.ziegel-')) continue;
       const relativePath = `${prefix}/${name}`;
+      if (entry.isFile() && relativePath.startsWith(`${fromPath}/`)) {
+        movedPaths.push(
+          join(absolute, name),
+          join(project.path, toPath, relativePath.slice(fromPath.length + 1)),
+        );
+      }
       if (entry.isDirectory()) {
         await walk(relativePath);
       } else if (
