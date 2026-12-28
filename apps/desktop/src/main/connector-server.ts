@@ -33,9 +33,9 @@ import type {
   SourceUpdateFields,
 } from '../shared/ipc';
 import { createPdfStreamValidator, maxPdfBytes } from './pdf-header';
-import { atomicWrite } from './project-files';
-import type { ProjectManager } from './project-manager';
 import { MAX_SNAPSHOT_BYTES } from './publications';
+import { atomicWrite } from './workspace-files';
+import type { WorkspaceManager } from './workspace-manager';
 
 const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
@@ -86,7 +86,7 @@ function isNonEmptyStringArray(value: unknown): value is string[] {
 
 function validateCliBulkAction(
   action: unknown,
-): Parameters<ProjectManager['bulkSources']>[1] {
+): Parameters<WorkspaceManager['bulkSources']>[1] {
   if (!record(action) || typeof action.kind !== 'string') {
     throw new RequestError(400, 'A bulk library action is required.');
   }
@@ -196,7 +196,7 @@ function validImport(value: unknown): value is ConnectorImportPayload {
     !record(value) ||
     !record(value.source) ||
     !optionalStrings(value, [
-      'projectId',
+      'workspaceId',
       'collectionId',
       'targetSourceId',
       'pendingJobId',
@@ -247,7 +247,7 @@ function validMatch(value: unknown): value is ConnectorMatchRequest {
   if (
     !record(value) ||
     !record(value.source) ||
-    !optionalStrings(value, ['projectId', 'pageUrl'])
+    !optionalStrings(value, ['workspaceId', 'pageUrl'])
   )
     return false;
   return isValidConnectorSource(value.source);
@@ -340,7 +340,7 @@ export class ConnectorServer {
   private readonly incomingUploads = new Set<string>();
 
   constructor(
-    private readonly manager: ProjectManager,
+    private readonly manager: WorkspaceManager,
     private readonly options: ConnectorServerOptions,
   ) {
     this.cliTokenValue =
@@ -629,21 +629,23 @@ export class ConnectorServer {
     }
   }
 
-  private async requireActiveCliProject(projectId: unknown): Promise<string> {
-    if (typeof projectId !== 'string' || !projectId.trim()) {
-      throw new RequestError(400, 'A projectId is required.');
+  private async requireActiveCliWorkspace(
+    workspaceId: unknown,
+  ): Promise<string> {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+      throw new RequestError(400, 'A workspaceId is required.');
     }
-    const active = await this.manager.getActiveProjectReadonly();
+    const active = await this.manager.getActiveWorkspaceReadonly();
     if (!active) {
-      throw new RequestError(409, 'No project is currently open in Ziegel.');
+      throw new RequestError(409, 'No workspace is currently open in Ziegel.');
     }
-    if (active.projectId !== projectId) {
+    if (active.workspaceId !== workspaceId) {
       throw new RequestError(
         409,
-        'The active project in Ziegel does not match the requested project.',
+        'The active workspace in Ziegel does not match the requested workspace.',
       );
     }
-    return active.projectId;
+    return active.workspaceId;
   }
 
   private async runCliAction<T>(action: () => Promise<T>): Promise<T> {
@@ -653,9 +655,9 @@ export class ConnectorServer {
       if (error instanceof RequestError) throw error;
       if (
         error instanceof Error &&
-        (error.message === 'The active project has changed.' ||
-          error.message === 'The active project changed.' ||
-          error.message === 'Open a project first.')
+        (error.message === 'The active workspace has changed.' ||
+          error.message === 'The active workspace changed.' ||
+          error.message === 'Open a workspace first.')
       ) {
         throw new RequestError(409, error.message);
       }
@@ -681,14 +683,16 @@ export class ConnectorServer {
     }
     this.requireCliAuthorized(request);
 
-    if (method === 'GET' && pathname === '/api/cli/project') {
-      const project = await this.manager.getActiveProject();
-      const readActor = project ? await this.resolveSnapshotReadActor() : null;
+    if (method === 'GET' && pathname === '/api/cli/workspace') {
+      const workspace = await this.manager.getActiveWorkspace();
+      const readActor = workspace
+        ? await this.resolveSnapshotReadActor()
+        : null;
       send(response, 200, {
         ok: true,
         app: 'ziegel',
         version: this.options.version,
-        project: project ? { ...project, readActor } : null,
+        workspace: workspace ? { ...workspace, readActor } : null,
       });
       return true;
     }
@@ -709,7 +713,9 @@ export class ConnectorServer {
       pathname === '/api/cli/sources/add' ||
       pathname === '/api/cli/sources/attach'
     ) {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       const upload =
         typeof body.uploadId === 'string'
           ? this.uploads.get(body.uploadId)
@@ -737,7 +743,7 @@ export class ConnectorServer {
           if (!upload || typeof id !== 'string')
             throw new RequestError(400, 'Provide a sourceId and PDF upload.');
           const source = await this.runCliAction(() =>
-            this.manager.attachFiles(id, [upload.path], projectId, pdfName),
+            this.manager.attachFiles(id, [upload.path], workspaceId, pdfName),
           );
           send(response, 201, { ok: true, source });
         } else {
@@ -760,7 +766,7 @@ export class ConnectorServer {
           >;
           const sources = await this.runCliAction(() =>
             this.manager.addCliSources(
-              projectId,
+              workspaceId,
               inputs,
               upload?.path,
               pdfName,
@@ -776,7 +782,9 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/sources/update') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (typeof body.sourceId !== 'string' || !body.sourceId.trim()) {
         throw new RequestError(400, 'A sourceId is required.');
       }
@@ -796,7 +804,7 @@ export class ConnectorServer {
         const readerKey =
           read !== undefined ? await this.resolveReadActor() : LOCAL_READ_KEY;
         return this.manager.updateSource(sourceId, changes ?? {}, {
-          projectId,
+          workspaceId,
           read,
           readerKey,
         });
@@ -806,19 +814,23 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/sources/bulk') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       const action = validateCliBulkAction(body.action);
       const updated = await this.runCliAction(async () => {
         const reader =
           action.kind === 'read' ? await this.resolveReadActor() : undefined;
-        return this.manager.bulkSources(projectId, action, reader);
+        return this.manager.bulkSources(workspaceId, action, reader);
       });
       send(response, 200, { ok: true, updated });
       return true;
     }
 
     if (pathname === '/api/cli/highlights/add') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -835,14 +847,21 @@ export class ConnectorServer {
         const author = await this.options.getHighlightAuthor?.();
         const { author: _ignored, ...rest } = rawInput;
         const input: HighlightInput = author ? { ...rest, author } : rest;
-        return this.manager.addHighlight(sourceId, input, undefined, projectId);
+        return this.manager.addHighlight(
+          sourceId,
+          input,
+          undefined,
+          workspaceId,
+        );
       });
       send(response, 201, { ok: true, highlight });
       return true;
     }
 
     if (pathname === '/api/cli/highlights/update') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -863,7 +882,7 @@ export class ConnectorServer {
           sourceId,
           highlightId,
           body.changes as unknown as HighlightUpdateFields,
-          projectId,
+          workspaceId,
         ),
       );
       send(response, 200, { ok: true, highlight });
@@ -871,7 +890,9 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/highlights/delete') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (
         typeof body.sourceId !== 'string' ||
         !body.sourceId.trim() ||
@@ -883,14 +904,16 @@ export class ConnectorServer {
       const sourceId = body.sourceId;
       const highlightId = body.highlightId;
       await this.runCliAction(() =>
-        this.manager.deleteHighlight(sourceId, highlightId, projectId),
+        this.manager.deleteHighlight(sourceId, highlightId, workspaceId),
       );
       send(response, 200, { ok: true });
       return true;
     }
 
     if (/^\/api\/cli\/collections\/(create|update|delete)$/.test(pathname)) {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       const notes = body.notes === true;
       const id = body.id;
       const name = body.name;
@@ -904,8 +927,8 @@ export class ConnectorServer {
           throw new RequestError(400, 'A collection name is required.');
         const collection = await this.runCliAction(() =>
           notes
-            ? this.manager.addNoteCollection({ name, parentId }, projectId)
-            : this.manager.addCollection({ name, parentId }, projectId),
+            ? this.manager.addNoteCollection({ name, parentId }, workspaceId)
+            : this.manager.addCollection({ name, parentId }, workspaceId),
         );
         send(response, 201, { ok: true, collection });
       } else {
@@ -914,8 +937,8 @@ export class ConnectorServer {
         if (pathname.endsWith('/delete')) {
           await this.runCliAction(() =>
             notes
-              ? this.manager.deleteNoteCollection(id, projectId)
-              : this.manager.deleteCollection(id, projectId),
+              ? this.manager.deleteNoteCollection(id, workspaceId)
+              : this.manager.deleteCollection(id, workspaceId),
           );
           send(response, 200, { ok: true });
         } else {
@@ -924,12 +947,12 @@ export class ConnectorServer {
               ? this.manager.updateNoteCollection(
                   id,
                   { name, parentId },
-                  projectId,
+                  workspaceId,
                 )
               : this.manager.updateCollection(
                   id,
                   { name, parentId },
-                  projectId,
+                  workspaceId,
                 ),
           );
           send(response, 200, { ok: true, collection });
@@ -939,7 +962,9 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/notes/collections') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       const { path, collectionIds } = body;
       if (
         typeof path !== 'string' ||
@@ -948,27 +973,31 @@ export class ConnectorServer {
       )
         throw new RequestError(400, 'Provide a note path and collection IDs.');
       const note = await this.runCliAction(() =>
-        this.manager.updateNoteCollections(path, collectionIds, projectId),
+        this.manager.updateNoteCollections(path, collectionIds, workspaceId),
       );
       send(response, 200, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/notes/read') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (typeof body.path !== 'string' || !body.path.trim()) {
         throw new RequestError(400, 'A note path is required.');
       }
       const notePath = body.path;
       const content = await this.runCliAction(() =>
-        this.manager.readNote(notePath, projectId),
+        this.manager.readNote(notePath, workspaceId),
       );
       send(response, 200, { ok: true, path: notePath, content });
       return true;
     }
 
     if (pathname === '/api/cli/notes/create') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (typeof body.path !== 'string' || !body.path.trim()) {
         throw new RequestError(400, 'A note path is required.');
       }
@@ -977,14 +1006,16 @@ export class ConnectorServer {
       const collectionId =
         typeof body.collectionId === 'string' ? body.collectionId : undefined;
       const note = await this.runCliAction(() =>
-        this.manager.createNote(notePath, content, collectionId, projectId),
+        this.manager.createNote(notePath, content, collectionId, workspaceId),
       );
       send(response, 201, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/notes/write') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (
         typeof body.path !== 'string' ||
         !body.path.trim() ||
@@ -995,14 +1026,16 @@ export class ConnectorServer {
       const notePath = body.path;
       const content = body.content;
       const note = await this.runCliAction(() =>
-        this.manager.writeNote(notePath, content, projectId),
+        this.manager.writeNote(notePath, content, workspaceId),
       );
       send(response, 200, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/notes/append') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       if (
         typeof body.path !== 'string' ||
         !body.path.trim() ||
@@ -1017,16 +1050,18 @@ export class ConnectorServer {
       const notePath = body.path;
       const content = body.content;
       const note = await this.runCliAction(() =>
-        this.manager.appendNote(notePath, content, projectId),
+        this.manager.appendNote(notePath, content, workspaceId),
       );
       send(response, 200, { ok: true, note });
       return true;
     }
 
     if (pathname === '/api/cli/bib') {
-      const projectId = await this.requireActiveCliProject(body.projectId);
+      const workspaceId = await this.requireActiveCliWorkspace(
+        body.workspaceId,
+      );
       const bibtex = await this.runCliAction(() =>
-        this.manager.deriveBibliography(projectId),
+        this.manager.deriveBibliography(workspaceId),
       );
       send(response, 200, { ok: true, bibtex });
       return true;
@@ -1079,7 +1114,7 @@ export class ConnectorServer {
           app: 'ziegel',
           version: this.options.version,
           authenticated: false,
-          projects: [],
+          workspaces: [],
         } satisfies ConnectorStatusResponse);
       } else {
         send(response, 200, {
@@ -1094,7 +1129,7 @@ export class ConnectorServer {
         record(payload) && typeof payload.url === 'string'
           ? parseZiegelUrl(payload.url)
           : null;
-      if (!source?.projectId)
+      if (!source?.workspaceId)
         throw new RequestError(400, 'Invalid source link.');
       if (!this.options.onOpenSource)
         throw new RequestError(404, 'Opening sources is unavailable.');

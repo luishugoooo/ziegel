@@ -8,9 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CitationEnrichmentService } from '../main/citation-enrichment-service';
 import { createAppHandlers } from '../main/ipc-handlers';
 import { LibraryImportService } from '../main/library-import-service';
-import { ProjectIndexService } from '../main/project-index-service';
-import { ProjectManager } from '../main/project-manager';
 import { SettingsStore } from '../main/settings-store';
+import { WorkspaceIndexService } from '../main/workspace-index-service';
+import { WorkspaceManager } from '../main/workspace-manager';
 import * as IPC from '../shared/ipc';
 import {
   ipcDescriptor,
@@ -54,10 +54,8 @@ async function createWorkspace(
   emit: (push: HarnessPush) => void,
 ) {
   const seed = createScenarioSeed(scenario);
-  const { projectsDir, registryDir, samples, zoteroDir } = await seedWorkspace(
-    root,
-    seed,
-  );
+  const { workspacesDir, registryDir, samples, zoteroDir } =
+    await seedWorkspace(root, seed);
   const publish = (channel: string, payload: unknown) =>
     emit({ channel, payload });
   const externalLinks = new AsyncLocalStorage<string[]>();
@@ -68,7 +66,7 @@ async function createWorkspace(
     noscoSource: 'managed',
   });
   const nosco = new FixtureNosco(settings, root, seed);
-  let projectRevision = 0;
+  let workspaceRevision = 0;
   const background = new Set<Promise<unknown>>();
   function track<T>(operation: Promise<T>): Promise<T> {
     background.add(operation);
@@ -76,52 +74,52 @@ async function createWorkspace(
     void operation.then(done, done);
     return operation;
   }
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir,
-    getProjectsDir: async () =>
-      (await settings.get()).projectsDir ?? projectsDir,
+    getWorkspacesDir: async () =>
+      (await settings.get()).workspacesDir ?? workspacesDir,
     nosco,
     fetchImpl,
-    onProjectChange(event) {
-      projectRevision++;
-      publish(IPC.PROJECT_UPDATED, event);
+    onWorkspaceChange(event) {
+      workspaceRevision++;
+      publish(IPC.WORKSPACE_UPDATED, event);
     },
     onNoteUpdated: (event) => publish(IPC.NOTE_UPDATED, event),
     onSourceUpgraded: (event) => publish(IPC.SOURCE_UPGRADED, event),
     onPdfFetchStatus: (event) => publish(IPC.PDF_FETCH_STATUS, event),
-    onPdfAttached: (projectId, sourceId) => {
-      void track(projectIndex.indexSource(sourceId, { projectId })).catch(
+    onPdfAttached: (workspaceId, sourceId) => {
+      void track(workspaceIndex.indexSource(sourceId, { workspaceId })).catch(
         console.warn,
       );
     },
     // Fixture HTTP responses never reach a real network. Avoid host DNS too.
     dnsLookup: async () => [{ address: '192.0.2.1', family: 4 }],
   });
-  const projectIndex = new ProjectIndexService(projects, nosco, (event) =>
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco, (event) =>
     publish(IPC.PDF_INDEX_UPDATED, event),
   );
   const indexInBackground = () =>
-    track(projectIndex.indexProjectInBackground());
+    track(workspaceIndex.indexWorkspaceInBackground());
   const citationEnrichment = new CitationEnrichmentService({
-    projects,
+    workspaces,
     nosco,
-    projectIndex,
+    workspaceIndex,
     fetchImpl,
     onStatusUpdated: (event) => publish(IPC.CITATION_ENRICHMENT_UPDATED, event),
   });
   const libraryImport = new LibraryImportService(
-    projects,
+    workspaces,
     (event) => publish(IPC.IMPORT_PROGRESS, event),
     () => void indexInBackground().catch(console.warn),
   );
   const spellcheck = fixtureSpellcheck(settings, publish);
-  projects.addMutationObserver(spellcheck);
+  workspaces.addMutationObserver(spellcheck);
 
   const handlerTable = createAppHandlers({
-    projects,
+    workspaces,
     settings,
     nosco,
-    defaultProjectsDir: projectsDir,
+    defaultWorkspacesDir: workspacesDir,
     citationEnrichment,
     spellcheck,
     libraryImport: {
@@ -137,37 +135,41 @@ async function createWorkspace(
         return { installations: [inspection.installation], inspection };
       },
     },
-    projectIndex: {
-      getIndex: projectIndex.getIndex.bind(projectIndex),
-      reindex: projectIndex.reindex.bind(projectIndex),
-      getCitationGraph: projectIndex.getCitationGraph.bind(projectIndex),
+    workspaceIndex: {
+      getIndex: workspaceIndex.getIndex.bind(workspaceIndex),
+      reindex: workspaceIndex.reindex.bind(workspaceIndex),
+      getCitationGraph: workspaceIndex.getCitationGraph.bind(workspaceIndex),
       getVisualCitationGraph:
-        projectIndex.getVisualCitationGraph.bind(projectIndex),
-      getCitationContexts: projectIndex.getCitationContexts.bind(projectIndex),
+        workspaceIndex.getVisualCitationGraph.bind(workspaceIndex),
+      getCitationContexts:
+        workspaceIndex.getCitationContexts.bind(workspaceIndex),
       isFullNoscoAvailable:
-        projectIndex.isFullNoscoAvailable.bind(projectIndex),
-      search: projectIndex.search.bind(projectIndex),
-      indexProjectInBackground: indexInBackground,
+        workspaceIndex.isFullNoscoAvailable.bind(workspaceIndex),
+      search: workspaceIndex.search.bind(workspaceIndex),
+      indexWorkspaceInBackground: indexInBackground,
     },
     noscoInstaller: fixtureNoscoInstaller(nosco, publish),
     onNoscoAvailabilityUpdated: (event) =>
       publish(IPC.NOSCO_AVAILABILITY_UPDATED, event),
-    connector: { status: () => projects.getConnectorStatus(version, false) },
+    connector: { status: () => workspaces.getConnectorStatus(version, false) },
     typst: fixtureTypst(),
-    lsp: fixtureLsp(projects, publish),
+    lsp: fixtureLsp(workspaces, publish),
     sync: fixtureSync(publish),
     platform: {
       dialog: {
         async showOpenDialog({ title }) {
           const selected: Record<string, string[]> = {
-            'Open a Ziegel project folder': [
-              seed.projects[seed.activeProjectId ?? seed.recentProjects[0].id]
-                .path,
+            'Open a Ziegel workspace folder': [
+              seed.workspaces[
+                seed.activeWorkspaceId ?? seed.recentWorkspaces[0].id
+              ].path,
             ],
-            'Choose a folder for your project': [join(root, 'custom-project')],
-            'Choose the projects folder': [join(root, 'managed-projects')],
-            'Choose a folder for the synced project': [
-              join(root, 'custom-project'),
+            'Choose a folder for your workspace': [
+              join(root, 'custom-workspace'),
+            ],
+            'Choose the workspaces folder': [join(root, 'managed-workspaces')],
+            'Choose a folder for the synced workspace': [
+              join(root, 'custom-workspace'),
             ],
             'Choose the Nosco executable': [join(root, 'bin/nosco')],
             'Choose the Nosco models folder': [join(root, 'models')],
@@ -204,7 +206,7 @@ async function createWorkspace(
         showItemInFolder() {},
         async trashItem(path) {
           if (!inside(root, path) || path === root)
-            throw new Error('Project is outside the harness workspace.');
+            throw new Error('Workspace is outside the harness workspace.');
           await rm(path, { recursive: true, force: true });
         },
       },
@@ -223,21 +225,21 @@ async function createWorkspace(
     spellcheck.dispose();
     await libraryImport.dispose();
     await Promise.allSettled(background);
-    await projects.closeProject();
+    await workspaces.closeWorkspace();
     await rm(root, { force: true, recursive: true });
   };
 
   try {
     await spellcheck.initialize();
-    if (seed.activeProjectId)
-      await handlerTable.projects.openRecent(seed.activeProjectId);
+    if (seed.activeWorkspaceId)
+      await handlerTable.workspaces.openRecent(seed.activeWorkspaceId);
   } catch (error) {
     await dispose();
     throw error;
   }
 
   async function state(): Promise<ScenarioState> {
-    const snapshot = await projects.getActiveProject();
+    const snapshot = await workspaces.getActiveWorkspace();
     async function readEntries(
       entries: { path: string }[],
       read: (path: string) => Promise<string>,
@@ -261,7 +263,7 @@ async function createWorkspace(
     return {
       scenario,
       initialLayout: seed.initialLayout,
-      activeProjectId: snapshot?.project.meta.id ?? null,
+      activeWorkspaceId: snapshot?.workspace.meta.id ?? null,
       snapshot,
       notes,
       typst,
@@ -296,7 +298,7 @@ async function createWorkspace(
       const handler = handlers.get(channel);
       if (!handler) throw new Error('Unknown harness command.');
       const channels = ipcDescriptor.requests;
-      if (channel === channels.projects.setProjectsDir && args[0])
+      if (channel === channels.workspaces.setWorkspacesDir && args[0])
         await assertWorkspacePath(args[0], false);
       const importPaths =
         channel === channels.sources.attachPaths ||
@@ -339,12 +341,12 @@ async function createWorkspace(
           );
         }
         const links: string[] = [];
-        const before = projectRevision;
+        const before = workspaceRevision;
         const result = await externalLinks.run(links, () => handler(...args));
         return {
           result,
           links,
-          state: before === projectRevision ? undefined : await state(),
+          state: before === workspaceRevision ? undefined : await state(),
         };
       } finally {
         if (staging) await rm(staging, { recursive: true, force: true });

@@ -13,18 +13,18 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   isValidSourceHighlight,
-  PROJECT_AGENTS_MD,
-  PROJECT_FORMAT_VERSION,
-  type ProjectFileData,
   type SemanticPdfIndex,
   type SourceItem,
+  WORKSPACE_AGENTS_MD,
+  WORKSPACE_FORMAT_VERSION,
+  type WorkspaceFileData,
 } from '@ziegel/shared';
 import {
   computePdfHighlightAnchor,
   noscoBBoxToNormalizedRect,
-  PROJECT_LOCK_PATH,
-  readProjectFromDisk,
+  readWorkspaceFromDisk,
   runCli,
+  WORKSPACE_LOCK_PATH,
 } from '../src/index';
 
 function buildMinimalPdf(
@@ -59,7 +59,7 @@ function buildMinimalPdf(
 }
 
 let scratch: string;
-let projectDir: string;
+let workspaceDir: string;
 let pdfSha256: string;
 
 async function execCli(
@@ -75,7 +75,7 @@ async function execCli(
     stderr: (text) => {
       stderr += text;
     },
-    cwd: options.cwd ?? projectDir,
+    cwd: options.cwd ?? workspaceDir,
     env: options.env ?? {
       HOME: scratch,
       XDG_CONFIG_HOME: join(scratch, 'cfg'),
@@ -86,11 +86,11 @@ async function execCli(
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-cli-test-'));
-  projectDir = join(scratch, 'research-project');
-  await mkdir(join(projectDir, '.ziegel', 'sources'), { recursive: true });
-  await mkdir(join(projectDir, '.ziegel', 'cache'), { recursive: true });
-  await mkdir(join(projectDir, 'sources'), { recursive: true });
-  await mkdir(join(projectDir, 'notes'), { recursive: true });
+  workspaceDir = join(scratch, 'research-workspace');
+  await mkdir(join(workspaceDir, '.ziegel', 'sources'), { recursive: true });
+  await mkdir(join(workspaceDir, '.ziegel', 'cache'), { recursive: true });
+  await mkdir(join(workspaceDir, 'sources'), { recursive: true });
+  await mkdir(join(workspaceDir, 'notes'), { recursive: true });
 
   const pdfBytes = buildMinimalPdf([
     { width: 612, height: 792 },
@@ -98,7 +98,7 @@ beforeEach(async () => {
     { width: 612, height: 792 },
   ]);
   pdfSha256 = createHash('sha256').update(pdfBytes).digest('hex');
-  await writeFile(join(projectDir, 'sources', 'smith2024.pdf'), pdfBytes);
+  await writeFile(join(workspaceDir, 'sources', 'smith2024.pdf'), pdfBytes);
 
   const semanticIndex: SemanticPdfIndex = {
     version: 2,
@@ -166,17 +166,17 @@ beforeEach(async () => {
     },
   };
   await writeFile(
-    join(projectDir, '.ziegel', 'cache', `${pdfSha256}.json`),
+    join(workspaceDir, '.ziegel', 'cache', `${pdfSha256}.json`),
     JSON.stringify(semanticIndex, null, 2),
   );
 
-  const projectFile: ProjectFileData = {
+  const workspaceFile: WorkspaceFileData = {
     meta: {
       id: 'proj-test-1',
       name: 'Qualitative Synthesis',
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
-      version: PROJECT_FORMAT_VERSION,
+      version: WORKSPACE_FORMAT_VERSION,
     },
     collections: [
       {
@@ -189,8 +189,8 @@ beforeEach(async () => {
     noteCollectionIds: {},
   };
   await writeFile(
-    join(projectDir, '.ziegel', 'project.json'),
-    JSON.stringify(projectFile, null, 2),
+    join(workspaceDir, '.ziegel', 'workspace.json'),
+    JSON.stringify(workspaceFile, null, 2),
   );
 
   const sources: SourceItem[] = [
@@ -256,7 +256,7 @@ beforeEach(async () => {
   ];
   for (const source of sources) {
     await writeFile(
-      join(projectDir, '.ziegel', 'sources', `${source.id}.json`),
+      join(workspaceDir, '.ziegel', 'sources', `${source.id}.json`),
       JSON.stringify(source, null, 2),
     );
   }
@@ -266,7 +266,7 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
-describe('CLI parsing, help, and project discovery', () => {
+describe('CLI parsing, help, and workspace discovery', () => {
   test('renders root and subcommand help cleanly', async () => {
     const root = await execCli(['--help']);
     expect(root.exitCode).toBe(0);
@@ -279,15 +279,15 @@ describe('CLI parsing, help, and project discovery', () => {
     expect(sub.stdout).toContain('amber (default)');
   });
 
-  test('resolves nearest ancestor project from nested subdirectory and reports status', async () => {
-    const nested = join(projectDir, 'typst', 'chapters');
+  test('resolves nearest ancestor workspace from nested subdirectory and reports status', async () => {
+    const nested = join(workspaceDir, 'typst', 'chapters');
     await mkdir(nested, { recursive: true });
     const res = await execCli(['status', '--json'], { cwd: nested });
     expect(res.exitCode).toBe(0);
     const data = JSON.parse(res.stdout);
     expect(data).toMatchObject({
       mode: 'standalone',
-      project: {
+      workspace: {
         id: 'proj-test-1',
         name: 'Qualitative Synthesis',
       },
@@ -305,8 +305,8 @@ describe('CLI parsing, help, and project discovery', () => {
     const first = await execCli(['init', '--json']);
     expect(first.exitCode).toBe(0);
     expect(JSON.parse(first.stdout).status).toBe('created');
-    expect(await readFile(join(projectDir, 'AGENTS.md'), 'utf8')).toBe(
-      PROJECT_AGENTS_MD,
+    expect(await readFile(join(workspaceDir, 'AGENTS.md'), 'utf8')).toBe(
+      WORKSPACE_AGENTS_MD,
     );
 
     // Idempotent second run
@@ -314,13 +314,15 @@ describe('CLI parsing, help, and project discovery', () => {
     expect(second.exitCode).toBe(0);
     expect(JSON.parse(second.stdout).status).toBe('unchanged');
 
-    const custom = `${PROJECT_AGENTS_MD}\nUse British spelling.\n`;
-    await writeFile(join(projectDir, 'AGENTS.md'), custom);
+    const custom = `${WORKSPACE_AGENTS_MD}\nUse British spelling.\n`;
+    await writeFile(join(workspaceDir, 'AGENTS.md'), custom);
     expect((await execCli(['init'])).exitCode).toBe(1);
-    expect(await readFile(join(projectDir, 'AGENTS.md'), 'utf8')).toBe(custom);
+    expect(await readFile(join(workspaceDir, 'AGENTS.md'), 'utf8')).toBe(
+      custom,
+    );
 
     // Protect custom AGENTS.md
-    await writeFile(join(projectDir, 'AGENTS.md'), '# Custom Instructions\n');
+    await writeFile(join(workspaceDir, 'AGENTS.md'), '# Custom Instructions\n');
     const blocked = await execCli(['init', '--json']);
     expect(blocked.exitCode).toBe(1);
     expect(JSON.parse(blocked.stderr).code).toBe('AGENTS_MD_EXISTS');
@@ -328,8 +330,8 @@ describe('CLI parsing, help, and project discovery', () => {
     const forced = await execCli(['init', '--force', '--json']);
     expect(forced.exitCode).toBe(0);
     expect(JSON.parse(forced.stdout).status).toBe('updated');
-    expect(await readFile(join(projectDir, 'AGENTS.md'), 'utf8')).toBe(
-      PROJECT_AGENTS_MD,
+    expect(await readFile(join(workspaceDir, 'AGENTS.md'), 'utf8')).toBe(
+      WORKSPACE_AGENTS_MD,
     );
   });
 });
@@ -589,11 +591,14 @@ describe('Demo 2: batch tag qualitative papers and create/evaluate smart filter'
     expect(JSON.parse(srcUpd.stdout).source.collectionIds).toContain(colId);
 
     // Verify disk storage and references.bib
-    const onDisk = await readProjectFromDisk(projectDir);
+    const onDisk = await readWorkspaceFromDisk(workspaceDir);
     expect(onDisk.smartCollections).toHaveLength(1);
     const bibRes = await execCli(['bib', '--write', '--json']);
     expect(bibRes.exitCode).toBe(0);
-    const bibDisk = await readFile(join(projectDir, 'references.bib'), 'utf8');
+    const bibDisk = await readFile(
+      join(workspaceDir, 'references.bib'),
+      'utf8',
+    );
     expect(bibDisk).toContain('@article{smith2024');
     expect(bibDisk).toContain('@inproceedings{lee2023');
     expect(bibDisk).toContain('@article{patel2025');
@@ -606,7 +611,7 @@ describe('Demo 2: batch tag qualitative papers and create/evaluate smart filter'
       '--json',
     ]);
     expect(delSc.exitCode).toBe(0);
-    const afterDel = await readProjectFromDisk(projectDir);
+    const afterDel = await readWorkspaceFromDisk(workspaceDir);
     expect(afterDel.smartCollections ?? []).toHaveLength(0);
   });
 });
@@ -618,20 +623,20 @@ async function json(...args: string[]) {
   return JSON.parse(result.stdout);
 }
 
-test('creates a project at a relative path, preserves custom instructions and refuses to overwrite', async () => {
-  const root = join(projectDir, 'sub');
+test('creates a workspace at a relative path, preserves custom instructions and refuses to overwrite', async () => {
+  const root = join(workspaceDir, 'sub');
   await mkdir(root);
   await writeFile(join(root, 'AGENTS.md'), 'Custom');
   const result = await json('create', 'sub', '--name', 'Reading');
-  expect(result.project.path).toBe(root);
-  expect((await json('status', '--project', 'sub')).counts.sources).toBe(0);
+  expect(result.workspace.path).toBe(root);
+  expect((await json('status', '--workspace', 'sub')).counts.sources).toBe(0);
   expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe('Custom');
   expect((await execCli(['create', 'sub'])).exitCode).toBe(1);
-  expect(PROJECT_AGENTS_MD).toContain('directly');
-  expect(PROJECT_AGENTS_MD).toContain('pdftotext');
+  expect(WORKSPACE_AGENTS_MD).toContain('directly');
+  expect(WORKSPACE_AGENTS_MD).toContain('pdftotext');
 });
 
-test('concurrent creates have a single winner and preserve its project ID', async () => {
+test('concurrent creates have a single winner and preserve its workspace ID', async () => {
   const results = await Promise.all(
     ['One', 'Two'].map((name) =>
       execCli(['create', 'shared', '--name', name, '--json']),
@@ -640,10 +645,10 @@ test('concurrent creates have a single winner and preserve its project ID', asyn
   const [success, conflict] = results.sort((a, b) => a.exitCode - b.exitCode);
   expect(success.exitCode).toBe(0);
   expect(conflict.exitCode).toBe(1);
-  const winner = JSON.parse(success.stdout).project;
-  const data = await readProjectFromDisk(join(projectDir, 'shared'));
+  const winner = JSON.parse(success.stdout).workspace;
+  const data = await readWorkspaceFromDisk(join(workspaceDir, 'shared'));
   expect(data.meta).toMatchObject({ id: winner.id, name: winner.name });
-  expect(['PROJECT_BUSY', 'PROJECT_EXISTS']).toContain(
+  expect(['WORKSPACE_BUSY', 'WORKSPACE_EXISTS']).toContain(
     JSON.parse(conflict.stderr).code,
   );
 });
@@ -679,9 +684,9 @@ test('adds, edits, renames and safely deletes a reference and its citations', as
   expect(
     (await json('sources', 'list', '--type', 'book', '--year', '2026')).count,
   ).toBe(1);
-  await mkdir(join(projectDir, 'typst'));
-  const note = join(projectDir, 'notes', 'methods.md');
-  const typst = join(projectDir, 'typst', 'paper.typ');
+  await mkdir(join(workspaceDir, 'typst'));
+  const note = join(workspaceDir, 'notes', 'methods.md');
+  const typst = join(workspaceDir, 'typst', 'paper.typ');
   await writeFile(note, 'See [@jones2026]. `@jones2026`');
   await writeFile(typst, 'See @jones2026. // @jones2026');
   await json(
@@ -711,13 +716,13 @@ test('adds, edits, renames and safely deletes a reference and its citations', as
   ).toBe(2);
   await json('sources', 'delete', 'methods', '--yes');
   expect(
-    await readFile(join(projectDir, 'references.bib'), 'utf8'),
+    await readFile(join(workspaceDir, 'references.bib'), 'utf8'),
   ).not.toContain('@book{methods');
   expect(await readFile(note, 'utf8')).toContain('[@methods]');
 });
 
 test('imports bibliography metadata as a batch, rejects collisions and round trips RIS and CSL-JSON', async () => {
-  const path = join(projectDir, 'incoming.bib');
+  const path = join(workspaceDir, 'incoming.bib');
   await writeFile(
     path,
     '@book{a1,title={First},author={Jones, Ada},file={/private.pdf}}\n@article{smith2024,title={Second}}',
@@ -743,13 +748,13 @@ test('imports bibliography metadata as a batch, rejects collisions and round tri
     ['csl-json', 'json'],
   ]) {
     const exported = await json('bib', '--source', 'a1', '--format', format);
-    await writeFile(join(projectDir, `references.${ext}`), exported.content);
+    await writeFile(join(workspaceDir, `references.${ext}`), exported.content);
     await json('create', format);
     const result = await json(
       'sources',
       'import',
       `references.${ext}`,
-      '--project',
+      '--workspace',
       format,
     );
     expect(result.sources[0].title).toBe('First');
@@ -761,7 +766,7 @@ test('reads an unindexed secondary PDF, scopes search and anchors the selected p
     [{ width: 612, height: 792 }],
     'Daily notes increased recall by 32%.',
   );
-  await writeFile(join(projectDir, 'paper.pdf'), bytes);
+  await writeFile(join(workspaceDir, 'paper.pdf'), bytes);
   const { source } = await json('sources', 'attach', 'smith2024', 'paper.pdf');
   const hash = source.attachments[1].sha256;
   const text = await json(
@@ -804,7 +809,7 @@ test('reads an unindexed secondary PDF, scopes search and anchors the selected p
   expect(added.highlight.attachmentSha256).toBe(hash);
   expect(added.highlight.anchor.rects[0].x).toBeCloseTo(50 / 612);
   expect(added.embed).toBe(`![[hl:${added.highlight.id}]]`);
-  await writeFile(join(projectDir, 'notes', 'direct.md'), `${added.embed}\n`);
+  await writeFile(join(workspaceDir, 'notes', 'direct.md'), `${added.embed}\n`);
   expect((await json('highlights', 'show', added.highlight.id)).notes).toEqual([
     'notes/direct.md',
   ]);
@@ -908,7 +913,7 @@ test('bulk operations count changed sources, intersect filters and preserve save
 
 test('keeps note and source trees distinct, prevents cycles and preserves child collections', async () => {
   await json('collections', 'create', 'Methods', '--notes');
-  await writeFile(join(projectDir, 'notes', 'direct.md'), '# Direct edit');
+  await writeFile(join(workspaceDir, 'notes', 'direct.md'), '# Direct edit');
   await json('collections', 'add', 'Methods', 'direct', '--notes');
   expect((await json('notes', 'list', '--collection', 'Methods')).count).toBe(
     1,
@@ -935,13 +940,13 @@ test('keeps note and source trees distinct, prevents cycles and preserves child 
 });
 
 test('rejects unsafe paths, busy writes, invalid arguments and nonlocal bridge URLs', async () => {
-  await symlink(scratch, join(projectDir, 'notes', 'link'), 'dir');
+  await symlink(scratch, join(workspaceDir, 'notes', 'link'), 'dir');
   expect((await execCli(['notes', 'create', 'link/outside'])).exitCode).toBe(1);
   expect(await Bun.file(join(scratch, 'outside.md')).exists()).toBe(false);
   for (const args of [
     ['status', 'extra'],
     ['sources', 'list', '--limit', '-1'],
-    ['sources', 'show', '--project'],
+    ['sources', 'show', '--workspace'],
     ['sources', 'text', 'smith2024', '--page', '0'],
     ['sources', 'oops', '--help'],
     ['sources', 'list', '--constructor'],
@@ -954,7 +959,7 @@ test('rejects unsafe paths, busy writes, invalid arguments and nonlocal bridge U
     expect(res.stdout).toBe('');
   }
   await writeFile(
-    join(projectDir, PROJECT_LOCK_PATH),
+    join(workspaceDir, WORKSPACE_LOCK_PATH),
     JSON.stringify({
       pid: process.pid,
       hostname: hostname(),
@@ -972,14 +977,14 @@ test('rejects unsafe paths, busy writes, invalid arguments and nonlocal bridge U
       },
     },
   );
-  expect(JSON.parse(res.stderr).code).toBe('PROJECT_BUSY');
+  expect(JSON.parse(res.stderr).code).toBe('WORKSPACE_BUSY');
   expect((await json('sources', 'show', 'lee2023')).read).toBe(false);
 
   // Stale lock from a dead PID is recovered automatically.
   const dead = Bun.spawn([process.execPath, '--eval', 'process.exit(0)']);
   await dead.exited;
   await writeFile(
-    join(projectDir, PROJECT_LOCK_PATH),
+    join(workspaceDir, WORKSPACE_LOCK_PATH),
     JSON.stringify({
       pid: dead.pid,
       hostname: hostname(),
@@ -1010,9 +1015,9 @@ test('accepts dash-prefixed option values while still rejecting missing values a
     '--json',
   ]);
   expect(created.exitCode).toBe(0);
-  expect(await readFile(join(projectDir, 'notes/frontmatter.md'), 'utf8')).toBe(
-    `${frontmatter}\n`,
-  );
+  expect(
+    await readFile(join(workspaceDir, 'notes/frontmatter.md'), 'utf8'),
+  ).toBe(`${frontmatter}\n`);
 
   const appended = await execCli([
     'notes',
@@ -1024,7 +1029,7 @@ test('accepts dash-prefixed option values while still rejecting missing values a
   ]);
   expect(appended.exitCode).toBe(0);
   expect(
-    await readFile(join(projectDir, 'notes/frontmatter.md'), 'utf8'),
+    await readFile(join(workspaceDir, 'notes/frontmatter.md'), 'utf8'),
   ).toContain('- item two');
 
   // Dash-prefixed --bridge-token (e.g. base64url token starting with '-') is accepted by arg parser
@@ -1049,8 +1054,8 @@ test('accepts dash-prefixed option values while still rejecting missing values a
   }
 });
 
-test('refuses standalone CLI mutations on read-only or paused synced projects while allowing reads and writable synced projects', async () => {
-  const syncDir = join(projectDir, '.ziegel', 'sync');
+test('refuses standalone CLI mutations on read-only or paused synced workspaces while allowing reads and writable synced workspaces', async () => {
+  const syncDir = join(workspaceDir, '.ziegel', 'sync');
   await mkdir(syncDir, { recursive: true });
   const dbPath = join(syncDir, 'state.db');
 
@@ -1069,9 +1074,9 @@ test('refuses standalone CLI mutations on read-only or paused synced projects wh
     }
   }
 
-  // 1. Viewer (read-only) synced project blocks mutations even with --force, allows reads.
+  // 1. Viewer (read-only) synced workspace blocks mutations even with --force, allows reads.
   writeSyncLink({
-    remoteProjectId: 'rem-1',
+    remoteWorkspaceId: 'rem-1',
     endpointUrl: 'https://sync.example.com',
     role: 'viewer',
     blobPolicy: 'on-demand',
@@ -1088,15 +1093,15 @@ test('refuses standalone CLI mutations on read-only or paused synced projects wh
     '--json',
   ]);
   expect(viewerWrite.exitCode).toBe(1);
-  expect(JSON.parse(viewerWrite.stderr).code).toBe('PROJECT_READ_ONLY');
+  expect(JSON.parse(viewerWrite.stderr).code).toBe('WORKSPACE_READ_ONLY');
 
   const viewerInit = await execCli(['init', '--force', '--json']);
   expect(viewerInit.exitCode).toBe(1);
-  expect(JSON.parse(viewerInit.stderr).code).toBe('PROJECT_READ_ONLY');
+  expect(JSON.parse(viewerInit.stderr).code).toBe('WORKSPACE_READ_ONLY');
 
-  // 2. Paused synced project blocks mutations with SYNC_PAUSED.
+  // 2. Paused synced workspace blocks mutations with SYNC_PAUSED.
   writeSyncLink({
-    remoteProjectId: 'rem-1',
+    remoteWorkspaceId: 'rem-1',
     endpointUrl: 'https://sync.example.com',
     role: 'owner',
     blobPolicy: 'all',
@@ -1115,9 +1120,9 @@ test('refuses standalone CLI mutations on read-only or paused synced projects wh
   expect(JSON.parse(pausedWrite.stderr).code).toBe('SYNC_PAUSED');
   expect(JSON.parse(pausedWrite.stderr).error).toContain('git-branch-switched');
 
-  // 3. updateRequired fenced synced project blocks mutations with PROJECT_READ_ONLY.
+  // 3. updateRequired fenced synced workspace blocks mutations with WORKSPACE_READ_ONLY.
   writeSyncLink({
-    remoteProjectId: 'rem-1',
+    remoteWorkspaceId: 'rem-1',
     endpointUrl: 'https://sync.example.com',
     role: 'owner',
     blobPolicy: 'all',
@@ -1131,11 +1136,11 @@ test('refuses standalone CLI mutations on read-only or paused synced projects wh
     '--json',
   ]);
   expect(fencedWrite.exitCode).toBe(1);
-  expect(JSON.parse(fencedWrite.stderr).code).toBe('PROJECT_READ_ONLY');
+  expect(JSON.parse(fencedWrite.stderr).code).toBe('WORKSPACE_READ_ONLY');
 
-  // 4. Writable (editor, not paused) synced project allows standalone mutation when Desktop is closed.
+  // 4. Writable (editor, not paused) synced workspace allows standalone mutation when Desktop is closed.
   writeSyncLink({
-    remoteProjectId: 'rem-1',
+    remoteWorkspaceId: 'rem-1',
     endpointUrl: 'https://sync.example.com',
     role: 'editor',
     blobPolicy: 'all',
@@ -1167,7 +1172,7 @@ test('refuses standalone CLI mutations on read-only or paused synced projects wh
   expect(JSON.parse(billingPaused.stderr).code).toBe('SYNC_PAUSED');
 });
 
-test('lookup previews a BibTeX entry outside a project and add preserves explicit overrides', async () => {
+test('lookup previews a BibTeX entry outside a workspace and add preserves explicit overrides', async () => {
   const entry =
     '@book{key,title={Source title},author={Jones, Ada},year={2025}}';
   const preview = await execCli(['sources', 'lookup', entry, '--json'], {

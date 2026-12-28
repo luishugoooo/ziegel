@@ -8,16 +8,16 @@ import {
   type BlobMeta,
   type CreateInviteRequest,
   type CreateInviteResponse,
-  type CreateProjectResponse,
+  type CreateWorkspaceResponse,
   EMAIL_OTP_PATTERN,
   type EmailChangeRequestResponse,
   type EmailChangeVerifyResponse,
-  type GetProjectResponse,
+  type GetWorkspaceResponse,
   INVITE_LINK_TOKEN_PATTERN,
   type InvitePreviewResponse,
   type ListInvitesResponse,
   type ListMembersResponse,
-  type ListProjectsResponse,
+  type ListWorkspacesResponse,
   type MemberRole,
   type MeResponse,
   normalizeInviteCode,
@@ -27,7 +27,7 @@ import {
   type PasskeyHandoffResponse,
   type PatchMemberResponse,
   type PatchMeResponse,
-  type PatchProjectResponse,
+  type PatchWorkspaceResponse,
   type PutBlobResponse,
   type RedeemInviteResponse,
   routes,
@@ -379,33 +379,35 @@ export class SyncHttpClient {
   logout() {
     return this.json<void>('POST', routes.logout);
   }
-  mintWsTicket(projectId: string, signal?: AbortSignal) {
+  mintWsTicket(workspaceId: string, signal?: AbortSignal) {
     return this.json<WsTicketResponse>(
       'POST',
       routes.wsTicket,
-      { projectId },
+      { workspaceId },
       signal,
     );
   }
 
-  listProjects() {
-    return this.json<ListProjectsResponse>('GET', routes.projects);
+  listWorkspaces() {
+    return this.json<ListWorkspacesResponse>('GET', routes.workspaces);
   }
-  createProject(name: string) {
-    return this.json<CreateProjectResponse>('POST', routes.projects, { name });
-  }
-
-  getProject(id: string) {
-    return this.json<GetProjectResponse>('GET', routes.project(id));
-  }
-  patchProject(id: string, name: string) {
-    return this.json<PatchProjectResponse>('PATCH', routes.project(id), {
+  createWorkspace(name: string) {
+    return this.json<CreateWorkspaceResponse>('POST', routes.workspaces, {
       name,
     });
   }
 
-  deleteProject(id: string) {
-    return this.json<void>('DELETE', routes.project(id));
+  getWorkspace(id: string) {
+    return this.json<GetWorkspaceResponse>('GET', routes.workspace(id));
+  }
+  patchWorkspace(id: string, name: string) {
+    return this.json<PatchWorkspaceResponse>('PATCH', routes.workspace(id), {
+      name,
+    });
+  }
+
+  deleteWorkspace(id: string) {
+    return this.json<void>('DELETE', routes.workspace(id));
   }
   listMembers(id: string) {
     return this.json<ListMembersResponse>('GET', routes.members(id));
@@ -420,7 +422,7 @@ export class SyncHttpClient {
     return this.json<void>('DELETE', routes.member(id, userId));
   }
 
-  leaveProject(id: string) {
+  leaveWorkspace(id: string) {
     return this.json<void>('POST', routes.leave(id));
   }
   async createInvite(
@@ -478,13 +480,13 @@ export class HttpBlobTransferAdapter implements BlobTransferAdapter {
   constructor(private readonly http: SyncHttpClient) {}
 
   async head(
-    projectId: string,
+    workspaceId: string,
     blobId: string,
     signal?: AbortSignal,
   ): Promise<BlobMeta | undefined> {
     try {
       const { headers } = await this.http.request(
-        routes.blob(projectId, blobId),
+        routes.blob(workspaceId, blobId),
         { method: 'HEAD', signal },
       );
       return {
@@ -499,7 +501,7 @@ export class HttpBlobTransferAdapter implements BlobTransferAdapter {
   }
 
   async upload(
-    projectId: string,
+    workspaceId: string,
     blob: BlobMeta,
     body: ReadableStream<Uint8Array>,
     signal?: AbortSignal,
@@ -515,16 +517,16 @@ export class HttpBlobTransferAdapter implements BlobTransferAdapter {
       },
     };
     const response = await this.http.request(
-      routes.blob(projectId, blob.blobId),
+      routes.blob(workspaceId, blob.blobId),
       init,
       300_000,
     );
     return response.json() as Promise<PutBlobResponse>;
   }
 
-  async download(projectId: string, blobId: string, signal?: AbortSignal) {
+  async download(workspaceId: string, blobId: string, signal?: AbortSignal) {
     const response = await this.http.downloadBlob(
-      routes.blob(projectId, blobId),
+      routes.blob(workspaceId, blobId),
       signal,
       300_000,
     );

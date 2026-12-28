@@ -17,7 +17,7 @@ const DEFAULT_STATE: SpellcheckState = {
   activeLanguages: [],
   availableLanguages: [],
   english: 'en-US',
-  projects: {},
+  workspaces: {},
   words: [],
 };
 
@@ -133,14 +133,14 @@ class SpellcheckStore {
       ignoredWords: new Set(ignored),
       backend,
       onAddWord: addWord({}),
-      onAddProjectWord: addWord({ projectId: scope.projectId }),
+      onAddWorkspaceWord: addWord({ workspaceId: scope.workspaceId }),
       onIgnoreWord: addWord(scope),
     };
   }
 }
 
 export function documentId(scope: DocumentScope) {
-  return `${scope.projectId}\0${scope.path}`;
+  return `${scope.workspaceId}\0${scope.path}`;
 }
 
 export const spellcheck = new SpellcheckStore();

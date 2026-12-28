@@ -28,9 +28,9 @@ To group papers by topic, click *New collection…*. A single paper can live in 
 
 In the library table, click a row to select it or double-click to open it. Shift-click selects a range, Ctrl-click (⌘-click on Mac) toggles individual rows, and Ctrl+A (⌘A on Mac) selects every matching source, including rows below the fold. Press Escape to clear the selection.
 
-Click the selection count to add or remove tags, update collections, mark sources as read or unread, [cite or export](/docs/citations), or delete them. Removing a source from a collection keeps it in the project, while deleting it removes its highlights and any files only used by that source.
+Click the selection count to add or remove tags, update collections, mark sources as read or unread, [cite or export](/docs/citations), or delete them. Removing a source from a collection keeps it in the workspace, while deleting it removes its highlights and any files only used by that source.
 
-Use *Choose columns* to show fields like tags, venue or citation key. Click a column heading to sort, or drag its right edge to resize. Ziegel remembers your table layout per project on each device.
+Use *Choose columns* to show fields like tags, venue or citation key. Click a column heading to sort, or drag its right edge to resize. Ziegel remembers your table layout per workspace on each device.
 
 ## Save a smart collection
 
@@ -40,6 +40,6 @@ Give it a name and click *Save smart collection* to add it to the Sources sideba
 
 ## Edit tags and metadata
 
-Click *Manage tags* in the library toolbar to rename a tag across the project, merge it into an existing tag by typing that name, or remove it with *Remove everywhere*.
+Click *Manage tags* in the library toolbar to rename a tag across the workspace, merge it into an existing tag by typing that name, or remove it with *Remove everywhere*.
 
 To change a source’s type or edit its fields, choose *Edit metadata* on its row. Ziegel shows the most relevant fields first (such as a software version or patent number) and puts the rest under *More fields*. Separate contributors with semicolons, tags with commas, and enter full dates as `YYYY-MM-DD`.

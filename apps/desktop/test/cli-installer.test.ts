@@ -354,12 +354,12 @@ describe('ensureBundledCliOnPath', () => {
 
     const output = execFileSync(
       pathLink,
-      ['status', '--json', '--project', '/tmp/a b'],
+      ['status', '--json', '--workspace', '/tmp/a b'],
       { encoding: 'utf8' },
     );
     expect(JSON.parse(output)).toEqual({
       ok: true,
-      argv: ['status', '--json', '--project', '/tmp/a b'],
+      argv: ['status', '--json', '--workspace', '/tmp/a b'],
       runAsNode: '1',
     });
   });

@@ -1879,7 +1879,7 @@ describe('markdown layout stability and highlight comment sync', () => {
     draft = 'foo';
     session.onInput();
 
-    // Save #1's project:changed echo arrives with "foo bar" — must NOT restore deleted text
+    // Save #1's workspace:changed echo arrives with "foo bar" — must NOT restore deleted text
     session.onExternalUpdate('foo bar');
     expect(draft).toBe('foo');
 

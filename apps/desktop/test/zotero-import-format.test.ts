@@ -12,7 +12,7 @@ import {
 } from '../src/main/zotero/annotation-geometry';
 import { zoteroHtmlToMarkdown } from '../src/main/zotero/note-markdown';
 
-test('Zotero color mapping uses the project highlight palette', () => {
+test('Zotero color mapping uses the workspace highlight palette', () => {
   expect(mapZoteroColor('#ffd400')).toBe('amber');
   expect(mapZoteroColor('#ff6666')).toBe('ziegel');
   expect(mapZoteroColor('#5fb236')).toBe('sage');

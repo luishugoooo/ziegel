@@ -38,8 +38,8 @@ import type {
   BulkImportResult,
   BulkImportSourceInput,
   BulkImportStandaloneNoteInput,
-  ProjectManager,
-} from './project-manager';
+  WorkspaceManager,
+} from './workspace-manager';
 import { convertZoteroAnnotations } from './zotero/annotation-anchoring';
 import { zoteroHtmlToMarkdown } from './zotero/note-markdown';
 import {
@@ -73,17 +73,17 @@ export type {
 
 export type InternalZoteroImportRequest = ZoteroImportRequest & {
   baseAttachmentPath?: string;
-  openResultProject?: boolean;
+  openResultWorkspace?: boolean;
 };
 
 export type InternalReferenceFileImportRequest = ReferenceFileImportRequest & {
   allowExternalAttachments?: boolean;
 };
 
-interface PlannedProjectBatch {
+interface PlannedWorkspaceBatch {
   mode: 'create' | 'existing';
-  targetProjectId?: string;
-  projectName: string;
+  targetWorkspaceId?: string;
+  workspaceName: string;
   collections: BulkImportCollectionInput[];
   items: ZoteroReadItem[];
   standaloneNotes: ZoteroRawNote[];
@@ -320,14 +320,17 @@ function planCombinedLibraryCollections(libraries: ZoteroReadLibrary[]) {
 function planZoteroBatches(
   libraries: ZoteroReadLibrary[],
   request: ZoteroImportRequest,
-  activeProjectId?: string,
-): PlannedProjectBatch[] {
+  activeWorkspaceId?: string,
+): PlannedWorkspaceBatch[] {
   const usedNames = new Set<string>();
 
-  if (request.mode === 'current-project' || request.mode === 'monoproject') {
-    if (request.mode === 'current-project' && !activeProjectId) {
+  if (
+    request.mode === 'current-workspace' ||
+    request.mode === 'monoworkspace'
+  ) {
+    if (request.mode === 'current-workspace' && !activeWorkspaceId) {
       throw new Error(
-        'Open a project first to import into the current project.',
+        'Open a workspace first to import into the current workspace.',
       );
     }
     const combined = planCombinedLibraryCollections(libraries);
@@ -339,17 +342,17 @@ function planZoteroBatches(
       return [];
     }
     const monoName =
-      request.monoprojectName?.trim() ||
+      request.monoworkspaceName?.trim() ||
       (libraries.length === 1 ? libraries[0].name : 'Zotero Library');
     return [
       {
-        mode: request.mode === 'current-project' ? 'existing' : 'create',
-        ...(request.mode === 'current-project'
-          ? { targetProjectId: activeProjectId }
+        mode: request.mode === 'current-workspace' ? 'existing' : 'create',
+        ...(request.mode === 'current-workspace'
+          ? { targetWorkspaceId: activeWorkspaceId }
           : {}),
-        projectName:
-          request.mode === 'current-project'
-            ? 'Current project'
+        workspaceName:
+          request.mode === 'current-workspace'
+            ? 'Current workspace'
             : makeUniqueName(monoName, usedNames),
         ...combined,
       },
@@ -361,7 +364,7 @@ function planZoteroBatches(
       .filter((lib) => lib.items.length > 0 || lib.standaloneNotes.length > 0)
       .map((lib) => ({
         mode: 'create' as const,
-        projectName: makeUniqueName(lib.name, usedNames),
+        workspaceName: makeUniqueName(lib.name, usedNames),
         ...buildCollectionInputs(lib.collections, (col) =>
           col.parentCollectionId !== null
             ? `col:${col.parentCollectionId}`
@@ -374,7 +377,7 @@ function planZoteroBatches(
 
   const granularity: ZoteroCollectionGranularity =
     request.collectionGranularity ?? 'top-level';
-  const batches: PlannedProjectBatch[] = [];
+  const batches: PlannedWorkspaceBatch[] = [];
   const multiLibrary = libraries.length > 1;
 
   for (const lib of libraries) {
@@ -428,7 +431,7 @@ function planZoteroBatches(
           : [];
       batches.push({
         mode: 'create',
-        projectName: makeUniqueName(
+        workspaceName: makeUniqueName(
           multiLibrary ? `${rootCol.name} (${lib.name})` : rootCol.name,
           usedNames,
         ),
@@ -454,7 +457,7 @@ function planZoteroBatches(
       if (unfiledItems.length || unfiledNotes.length) {
         batches.push({
           mode: 'create',
-          projectName: makeUniqueName(
+          workspaceName: makeUniqueName(
             multiLibrary ? `${lib.name} (Unfiled)` : 'Unfiled Items',
             usedNames,
           ),
@@ -595,9 +598,9 @@ export class LibraryImportService {
   private disposed = false;
 
   constructor(
-    private readonly projects: ProjectManager,
+    private readonly workspaces: WorkspaceManager,
     private readonly onProgress?: (event: ImportProgressEvent) => void,
-    private readonly onAfterOpenProject?: () => void,
+    private readonly onAfterOpenWorkspace?: () => void,
   ) {}
 
   private serializeInspection<T>(work: () => Promise<T>): Promise<T> {
@@ -743,7 +746,7 @@ export class LibraryImportService {
       this.onProgress?.({ jobId, ...event });
     };
     let snapshot: ZoteroSnapshot | undefined;
-    const committedProjects: ZoteroImportSummary['projects'] = [];
+    const committedWorkspaces: ZoteroImportSummary['workspaces'] = [];
 
     try {
       if (request.sessionId) {
@@ -754,20 +757,20 @@ export class LibraryImportService {
           );
       }
       const initialActiveContext =
-        request.mode === 'current-project'
-          ? await this.projects.getActiveProjectContext()
+        request.mode === 'current-workspace'
+          ? await this.workspaces.getActiveWorkspaceContext()
           : undefined;
-      if (request.mode === 'current-project' && !initialActiveContext) {
+      if (request.mode === 'current-workspace' && !initialActiveContext) {
         throw new Error(
-          'Open a project first to import into the current project.',
+          'Open a workspace first to import into the current workspace.',
         );
       }
       if (
-        request.mode === 'current-project' &&
-        request.targetProjectId &&
-        initialActiveContext?.projectId !== request.targetProjectId
+        request.mode === 'current-workspace' &&
+        request.targetWorkspaceId &&
+        initialActiveContext?.workspaceId !== request.targetWorkspaceId
       ) {
-        throw new Error('Active project changed before import started.');
+        throw new Error('Active workspace changed before import started.');
       }
 
       emit(
@@ -809,7 +812,7 @@ export class LibraryImportService {
       const batches = planZoteroBatches(
         read.libraries,
         request,
-        initialActiveContext?.projectId,
+        initialActiveContext?.workspaceId,
       );
       if (!batches.length)
         throw new Error('No Zotero items matched the current selection.');
@@ -818,7 +821,7 @@ export class LibraryImportService {
       const duplicatePolicy: BulkImportDuplicatePolicy =
         request.duplicatePolicy ?? 'skip';
       const totals: ZoteroImportSummary['totals'] = {
-        projectsCreated: 0,
+        workspacesCreated: 0,
         collectionsCreated: 0,
         importedSources: 0,
         mergedSources: 0,
@@ -837,8 +840,8 @@ export class LibraryImportService {
 
       for (const [index, batch] of batches.entries()) {
         if (controller.signal.aborted) throw new Error('Import cancelled.');
-        let targetProjectId = batch.targetProjectId;
-        let createdProject: { id: string; path: string } | undefined;
+        let targetWorkspaceId = batch.targetWorkspaceId;
+        let createdWorkspace: { id: string; path: string } | undefined;
 
         if (batch.mode === 'create') {
           emit(
@@ -846,17 +849,17 @@ export class LibraryImportService {
               stage: 'creating',
               current: completed,
               total: totalItems,
-              projectIndex: index + 1,
-              projectCount: batches.length,
-              projectName: batch.projectName,
-              message: `Creating ${batch.projectName}…`,
+              workspaceIndex: index + 1,
+              workspaceCount: batches.length,
+              workspaceName: batch.workspaceName,
+              message: `Creating ${batch.workspaceName}…`,
             },
             true,
           );
-          createdProject = await this.projects.stageManagedImportProject(
-            batch.projectName,
+          createdWorkspace = await this.workspaces.stageManagedImportWorkspace(
+            batch.workspaceName,
           );
-          targetProjectId = createdProject.id;
+          targetWorkspaceId = createdWorkspace.id;
         }
 
         const bulkInput: BulkImportBatchInput = {
@@ -871,8 +874,8 @@ export class LibraryImportService {
         const batchOffset = completed;
         let result: BulkImportResult;
         try {
-          result = await this.projects.bulkImportIntoProject(
-            targetProjectId as string,
+          result = await this.workspaces.bulkImportIntoWorkspace(
+            targetWorkspaceId as string,
             bulkInput,
             {
               requireActive: batch.mode === 'existing',
@@ -884,9 +887,9 @@ export class LibraryImportService {
                     stage: 'importing',
                     current: overall,
                     total: totalItems,
-                    projectIndex: index + 1,
-                    projectCount: batches.length,
-                    projectName: batch.projectName,
+                    workspaceIndex: index + 1,
+                    workspaceCount: batches.length,
+                    workspaceName: batch.workspaceName,
                     label,
                   },
                   overall === 1 || overall === totalItems,
@@ -895,14 +898,14 @@ export class LibraryImportService {
             },
           );
         } catch (error) {
-          if (createdProject) {
+          if (createdWorkspace) {
             try {
-              await this.projects.discardManagedImportProject(
-                createdProject.id,
+              await this.workspaces.discardManagedImportWorkspace(
+                createdWorkspace.id,
               );
             } catch (cleanupError) {
               throw new Error(
-                'Import failed and the unfinished project could not be removed.',
+                'Import failed and the unfinished workspace could not be removed.',
                 {
                   cause: new AggregateError([error, cleanupError]),
                 },
@@ -912,16 +915,16 @@ export class LibraryImportService {
           throw error;
         }
 
-        if (createdProject) totals.projectsCreated++;
+        if (createdWorkspace) totals.workspacesCreated++;
         totals.missingAttachments += batch.items.reduce(
           (total, item) => total + item.missingAttachmentCount,
           0,
         );
         completed += batch.items.length + batch.standaloneNotes.length;
-        committedProjects.push({
-          id: result.projectId,
-          name: result.projectName,
-          path: result.projectPath,
+        committedWorkspaces.push({
+          id: result.workspaceId,
+          name: result.workspaceName,
+          path: result.workspacePath,
           importedSources: result.importedSources,
           mergedSources: result.mergedSources,
           skippedDuplicates: result.skippedDuplicates,
@@ -939,18 +942,18 @@ export class LibraryImportService {
         totals.notesImported += result.notesImported;
       }
 
-      let openedProjectId: string | undefined;
+      let openedWorkspaceId: string | undefined;
       if (
         !controller.signal.aborted &&
-        request.mode !== 'current-project' &&
-        (request.openResultProject ?? true) &&
-        committedProjects.length > 0
+        request.mode !== 'current-workspace' &&
+        (request.openResultWorkspace ?? true) &&
+        committedWorkspaces.length > 0
       ) {
-        openedProjectId = committedProjects[0].id;
-        await this.projects.openProject(committedProjects[0].path);
-        this.onAfterOpenProject?.();
-      } else if (request.mode === 'current-project') {
-        openedProjectId = initialActiveContext?.projectId;
+        openedWorkspaceId = committedWorkspaces[0].id;
+        await this.workspaces.openWorkspace(committedWorkspaces[0].path);
+        this.onAfterOpenWorkspace?.();
+      } else if (request.mode === 'current-workspace') {
+        openedWorkspaceId = initialActiveContext?.workspaceId;
       }
 
       emit(
@@ -958,23 +961,23 @@ export class LibraryImportService {
           stage: 'done',
           current: totalItems,
           total: totalItems,
-          projectCount: batches.length,
+          workspaceCount: batches.length,
         },
         true,
       );
       return {
         jobId,
         mode: request.mode,
-        projects: committedProjects,
+        workspaces: committedWorkspaces,
         totals,
-        openedProjectId,
+        openedWorkspaceId,
       };
     } catch (error) {
       const baseMessage =
         error instanceof Error ? error.message : 'Zotero import failed.';
       const partialNote =
-        committedProjects.length > 0
-          ? ` (${committedProjects.length} earlier ${committedProjects.length === 1 ? 'project' : 'projects'} already imported)`
+        committedWorkspaces.length > 0
+          ? ` (${committedWorkspaces.length} earlier ${committedWorkspaces.length === 1 ? 'workspace' : 'workspaces'} already imported)`
           : '';
       const message = `${baseMessage}${partialNote}`;
       emit(
@@ -1005,13 +1008,13 @@ export class LibraryImportService {
     const { jobId, controller } = this.registerJob(request.jobId);
 
     try {
-      const active = await this.projects.getActiveProjectContext();
-      if (!active) throw new Error('Open a project first.');
+      const active = await this.workspaces.getActiveWorkspaceContext();
+      if (!active) throw new Error('Open a workspace first.');
       if (
-        request.targetProjectId &&
-        active.projectId !== request.targetProjectId
+        request.targetWorkspaceId &&
+        active.workspaceId !== request.targetWorkspaceId
       ) {
-        throw new Error('Active project changed before import started.');
+        throw new Error('Active workspace changed before import started.');
       }
 
       const parsedBatches: Array<{
@@ -1106,8 +1109,8 @@ export class LibraryImportService {
       if (!sources.length)
         throw new Error('No valid reference entries with titles were found.');
 
-      const result = await this.projects.bulkImportIntoProject(
-        active.projectId,
+      const result = await this.workspaces.bulkImportIntoWorkspace(
+        active.workspaceId,
         {
           collections: [...collectionsMap.values()],
           sources,

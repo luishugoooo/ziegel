@@ -23,7 +23,6 @@ import {
   summarizeTypstFileWords,
   writingExtensions,
 } from '@ziegel/editor/writing';
-import { ProjectManager } from '../src/main/project-manager';
 import {
   ProofreaderClient,
   type ProofreaderRunner,
@@ -34,6 +33,7 @@ import {
   resolveSpellcheckLanguage,
   SpellcheckService,
 } from '../src/main/spellcheck-service';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import { SpellcheckDocumentPool } from '../src/renderer/src/lib/stores/spellcheck-lifecycle';
 import {
   declaredLanguage,
@@ -179,7 +179,7 @@ describe('prose extraction and Typst multi-file word count', () => {
     }
   });
 
-  test('resolves multi-file Typst #include / #import graphs (with comments, math guard, project-root paths) and per-file tooltips', () => {
+  test('resolves multi-file Typst #include / #import graphs (with comments, math guard, workspace-root paths) and per-file tooltips', () => {
     const files = new Map<string, string>([
       [
         'typst/main.typ',
@@ -326,7 +326,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       '#set page(paper: "a4", header: align(right)[Running Header], footer: "Draft Footer")',
       '#set heading(numbering: "1.1", supplement: [Ch.])',
       '#show heading: it => [Chapter #it.body]',
-      '#show: project.with(title: [Paper Title], abstract: [Abstract body.])',
+      '#show: workspace.with(title: [Paper Title], abstract: [Abstract body.])',
       '= Introduction <sec-intro>',
       '#heading(level: 2)[Second Heading]',
       'Pure body text citing @habermas1981[p. 42] and #cite(<hl1971>, form: "prose").',
@@ -696,17 +696,17 @@ describe('SpellcheckService', () => {
         defaultLocale: 'de-DE',
       });
     const service = create();
-    const project = { projectId: 'alpha' };
-    const note = { ...project, path: 'notes/test.md' };
-    const chapter = { ...project, path: 'typst/chapters/one.typ' };
-    const base = { ...project, projectPath: dir };
+    const workspace = { workspaceId: 'alpha' };
+    const note = { ...workspace, path: 'notes/test.md' };
+    const chapter = { ...workspace, path: 'typst/chapters/one.typ' };
+    const base = { ...workspace, workspacePath: dir };
     await Promise.all([
       service.update({
         kind: 'words',
-        scope: project,
+        scope: workspace,
         add: ['Fichte', 'Hegel', 'hegel'],
       }),
-      service.update({ kind: 'words', scope: project, add: ['Kant'] }),
+      service.update({ kind: 'words', scope: workspace, add: ['Kant'] }),
       service.update({
         kind: 'words',
         scope: note,
@@ -726,29 +726,29 @@ describe('SpellcheckService', () => {
       words: ['Fichte', 'Hegel', 'Kant'],
     });
     expect(
-      documentProofreading(state, { ...note, projectId: 'beta' }),
+      documentProofreading(state, { ...note, workspaceId: 'beta' }),
     ).toMatchObject({ selection: 'auto', ignored: [], words: [] });
     expect(documentProofreading(state, chapter, 'de')).toMatchObject({
       language: 'fr-FR',
       ignored: [],
       words: ['Fichte', 'Hegel', 'Kant'],
     });
-    await reopened.onProjectMutation({
+    await reopened.onWorkspaceMutation({
       ...base,
       type: 'note:moved',
       path: note.path,
       newPath: 'notes/renamed.md',
       content: '',
     });
-    await reopened.onProjectMutation({
+    await reopened.onWorkspaceMutation({
       ...base,
       type: 'typst:entryMoved',
       path: 'typst/chapters',
       newPath: 'typst/parts',
       kind: 'folder',
     });
-    const moved = { ...project, path: 'typst/parts/one.typ' };
-    const renamed = { ...project, path: 'notes/renamed.md' };
+    const moved = { ...workspace, path: 'typst/parts/one.typ' };
+    const renamed = { ...workspace, path: 'notes/renamed.md' };
     const after = await reopened.getState();
     expect(documentProofreading(after, note).ignored).toEqual([]);
     expect(documentProofreading(after, renamed)).toMatchObject({
@@ -764,19 +764,19 @@ describe('SpellcheckService', () => {
     expect(documentProofreading(reset, moved, 'en').language).toBe('en-GB');
     expect(documentProofreading(reset, moved, 'en-US').language).toBe('en-US');
     expect(documentProofreading(reset, moved).language).toBeUndefined();
-    await reopened.onProjectMutation({
+    await reopened.onWorkspaceMutation({
       ...base,
       type: 'note:deleted',
       path: renamed.path,
     });
     const edited = await reopened.update({
       kind: 'words',
-      scope: project,
+      scope: workspace,
       remove: ['Kant'],
       add: ['Schelling'],
     });
-    expect(edited.projects.alpha.documents).toBeUndefined();
-    expect(edited.projects.alpha.words).toEqual([
+    expect(edited.workspaces.alpha.documents).toBeUndefined();
+    expect(edited.workspaces.alpha.words).toEqual([
       'Fichte',
       'Hegel',
       'Schelling',
@@ -927,7 +927,7 @@ describe('SpellcheckService', () => {
     service.dispose();
   });
 
-  test('keeps project/document/academic allowlists when personal dictionary is at the 20k cap', async () => {
+  test('keeps workspace/document/academic allowlists when personal dictionary is at the 20k cap', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ziegel-vocab-cap-'));
     tempDirs.push(dir);
     const settings = new SettingsStore(dir);
@@ -958,11 +958,11 @@ describe('SpellcheckService', () => {
         docId: 'proj\0notes/a.md',
         text: 'Hello world.',
         spans: [[0, 12]],
-        vocabulary: ['docignoredterm', 'projectterm', 'habermas'],
+        vocabulary: ['docignoredterm', 'workspaceterm', 'habermas'],
       });
       expect(captured?.vocabulary).toEqual([
         'docignoredterm',
-        'projectterm',
+        'workspaceterm',
         'habermas',
       ]);
       expect(captured?.globalVocabulary).toHaveLength(20_000);
@@ -971,55 +971,57 @@ describe('SpellcheckService', () => {
     }
   });
 
-  test('prunes project dictionary entries from settings.json when a project is deleted', async () => {
+  test('prunes workspace dictionary entries from settings.json when a workspace is deleted', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ziegel-prune-delete-'));
     tempDirs.push(dir);
-    const projectsDir = join(dir, 'projects');
+    const workspacesDir = join(dir, 'workspaces');
     const settings = new SettingsStore(dir);
-    const manager = new ProjectManager({ registryDir: join(dir, 'registry') });
+    const manager = new WorkspaceManager({
+      registryDir: join(dir, 'registry'),
+    });
     const service = new SpellcheckService({ settings });
     manager.addMutationObserver(service);
 
     try {
-      const alpha = await manager.createProject(
-        join(projectsDir, 'alpha'),
+      const alpha = await manager.createWorkspace(
+        join(workspacesDir, 'alpha'),
         'Alpha',
       );
-      const beta = await manager.createProject(
-        join(projectsDir, 'beta'),
+      const beta = await manager.createWorkspace(
+        join(workspacesDir, 'beta'),
         'Beta',
       );
-      const alphaId = alpha.project.meta.id;
-      const betaId = beta.project.meta.id;
+      const alphaId = alpha.workspace.meta.id;
+      const betaId = beta.workspace.meta.id;
 
       await service.update({
         kind: 'words',
-        scope: { projectId: alphaId },
+        scope: { workspaceId: alphaId },
         add: ['AlphaTerm'],
       });
       await service.update({
         kind: 'language',
-        document: { projectId: alphaId, path: 'notes/a.md' },
+        document: { workspaceId: alphaId, path: 'notes/a.md' },
         value: 'de-DE',
       });
       await service.update({
         kind: 'words',
-        scope: { projectId: betaId },
+        scope: { workspaceId: betaId },
         add: ['BetaTerm'],
       });
 
-      await manager.deleteProject(alphaId, async (projectPath) => {
-        await rm(projectPath, { recursive: true, force: true });
+      await manager.deleteWorkspace(alphaId, async (workspacePath) => {
+        await rm(workspacePath, { recursive: true, force: true });
         return true;
       });
 
       const after = await service.getState();
-      expect(after.projects[alphaId]).toBeUndefined();
-      expect(after.projects[betaId]?.words).toEqual(['BetaTerm']);
+      expect(after.workspaces[alphaId]).toBeUndefined();
+      expect(after.workspaces[betaId]?.words).toEqual(['BetaTerm']);
 
       const persisted = await new SettingsStore(dir).get();
-      expect(persisted.spellcheckProjects?.[alphaId]).toBeUndefined();
-      expect(persisted.spellcheckProjects?.[betaId]?.words).toEqual([
+      expect(persisted.spellcheckWorkspaces?.[alphaId]).toBeUndefined();
+      expect(persisted.spellcheckWorkspaces?.[betaId]?.words).toEqual([
         'BetaTerm',
       ]);
     } finally {
@@ -1032,9 +1034,9 @@ describe('unsupported explicit Typst language suppression', () => {
   const baseState = {
     english: 'en-US' as const,
     activeLanguages: ['en-US', 'de-DE', 'fr-FR'],
-    projects: {},
+    workspaces: {},
   };
-  const scope = { projectId: 'p1', path: 'typst/main.typ' };
+  const scope = { workspaceId: 'p1', path: 'typst/main.typ' };
 
   test('resolves supported explicit language tags and respects English preference', () => {
     expect(declaredLanguage('en', 'en-US')).toBe('en-US');
@@ -1082,7 +1084,7 @@ describe('unsupported explicit Typst language suppression', () => {
       const overridden = documentProofreading(
         {
           ...baseState,
-          projects: {
+          workspaces: {
             p1: {
               documents: {
                 'typst/main.typ': { language: 'de-DE' },

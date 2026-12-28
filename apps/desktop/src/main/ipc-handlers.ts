@@ -37,15 +37,15 @@ import {
 } from './native-drag';
 import type { NoscoInstaller } from './nosco-installer';
 import type { NoscoService } from './nosco-service';
-import { atomicWrite } from './project-files';
-import type { ProjectIndexService } from './project-index-service';
-import type { ProjectManager } from './project-manager';
 import type { SettingsStore } from './settings-store';
 import { resolveFirstRunSetupState } from './setup-state';
 import type { SpellcheckService } from './spellcheck-service';
 import type { SyncService } from './sync/sync-service';
 import type { TinymistLspService } from './tinymist-lsp';
 import type { TypstService } from './typst-service';
+import { atomicWrite } from './workspace-files';
+import type { WorkspaceIndexService } from './workspace-index-service';
+import type { WorkspaceManager } from './workspace-manager';
 
 const pdfFilters = [{ name: 'PDF documents', extensions: ['pdf'] }];
 const attachmentFilters = [
@@ -64,8 +64,8 @@ const referenceFilters = [
 const validImportModes = new Set<ZoteroImportMode>([
   'per-library',
   'per-collection',
-  'monoproject',
-  'current-project',
+  'monoworkspace',
+  'current-workspace',
 ]);
 const validGranularities = new Set<ZoteroCollectionGranularity>([
   'top-level',
@@ -171,23 +171,26 @@ function sanitizeZoteroImportRequest(raw: unknown): ZoteroImportRequest {
   );
   if (!mode) throw new Error('Unsupported Zotero import mode.');
   if (
-    input.monoprojectName !== undefined &&
-    typeof input.monoprojectName !== 'string'
+    input.monoworkspaceName !== undefined &&
+    typeof input.monoworkspaceName !== 'string'
   ) {
-    throw new Error('Project name must be a string.');
+    throw new Error('Workspace name must be a string.');
   }
   return {
     jobId: optNonEmptyStr(input.jobId, 'import job ID', 128),
     sessionId: optNonEmptyStr(input.sessionId, 'Zotero inspection ID', 128),
     dataDir: requireAbsolutePath(input.dataDir, 'Zotero data folder'),
     mode,
-    targetProjectId: optNonEmptyStr(input.targetProjectId, 'targetProjectId'),
+    targetWorkspaceId: optNonEmptyStr(
+      input.targetWorkspaceId,
+      'targetWorkspaceId',
+    ),
     collectionGranularity: optEnum(
       input.collectionGranularity,
       validGranularities,
       'Invalid collection granularity.',
     ),
-    monoprojectName: input.monoprojectName,
+    monoworkspaceName: input.monoworkspaceName,
     libraryIds: optPosIntArray(input.libraryIds, 'libraryIds'),
     collectionIdsByLibrary: parseCollectionIdsByLibrary(
       input.collectionIdsByLibrary,
@@ -270,7 +273,10 @@ function sanitizeReferenceFileImportRequest(
 
   return {
     jobId: optNonEmptyStr(input.jobId, 'import job ID', 128),
-    targetProjectId: optNonEmptyStr(input.targetProjectId, 'targetProjectId'),
+    targetWorkspaceId: optNonEmptyStr(
+      input.targetWorkspaceId,
+      'targetWorkspaceId',
+    ),
     filePaths,
     inline,
     targetCollectionId: optNonEmptyStr(
@@ -316,9 +322,9 @@ interface AppPlatform {
 
 export interface AppHandlerDependencies {
   platform: AppPlatform;
-  projects: ProjectManager;
+  workspaces: WorkspaceManager;
   settings: SettingsStore;
-  defaultProjectsDir: string;
+  defaultWorkspacesDir: string;
   typst: Pick<TypstService, 'exportPdf'>;
   lsp: Pick<
     TinymistLspService,
@@ -341,13 +347,13 @@ export interface AppHandlerDependencies {
     NoscoService,
     'checkAvailability' | 'invalidateCapabilities' | 'refreshCapabilities'
   >;
-  projectIndex: Pick<
-    ProjectIndexService,
+  workspaceIndex: Pick<
+    WorkspaceIndexService,
     | 'getCitationContexts'
     | 'getCitationGraph'
     | 'getIndex'
     | 'getVisualCitationGraph'
-    | 'indexProjectInBackground'
+    | 'indexWorkspaceInBackground'
     | 'isFullNoscoAvailable'
     | 'reindex'
     | 'search'
@@ -368,21 +374,21 @@ export interface AppHandlerDependencies {
     | 'closeMirror'
     | 'completePasskeySignIn'
     | 'createInvite'
-    | 'deleteActiveProject'
-    | 'deleteRemoteProject'
+    | 'deleteActiveWorkspace'
+    | 'deleteRemoteWorkspace'
     | 'getAccount'
     | 'getHighlightAuthor'
     | 'getReadActor'
     | 'getStatus'
-    | 'joinProject'
-    | 'leaveActiveProject'
+    | 'joinWorkspace'
+    | 'leaveActiveWorkspace'
     | 'listFileHistory'
     | 'listInvites'
     | 'listMembers'
-    | 'listRemoteProjects'
+    | 'listRemoteWorkspaces'
     | 'notify'
     | 'openMirror'
-    | 'openRemoteProject'
+    | 'openRemoteWorkspace'
     | 'previewFileRevision'
     | 'previewInvite'
     | 'refreshAccount'
@@ -394,10 +400,10 @@ export interface AppHandlerDependencies {
     | 'revokeInvite'
     | 'sendEphemeral'
     | 'setBlobPolicy'
-    | 'shareActiveProject'
+    | 'shareActiveWorkspace'
     | 'signOut'
     | 'startPasskeySignIn'
-    | 'unlinkActiveProject'
+    | 'unlinkActiveWorkspace'
     | 'updateMemberRole'
     | 'updateNickname'
     | 'verifyEmailChange'
@@ -429,14 +435,14 @@ export interface AppHandlerDependencies {
 
 export function createAppHandlers({
   platform,
-  projects,
+  workspaces,
   settings,
-  defaultProjectsDir,
+  defaultWorkspacesDir,
   typst,
   lsp,
   connector,
   nosco,
-  projectIndex,
+  workspaceIndex,
   noscoInstaller,
   citationEnrichment,
   sync,
@@ -483,15 +489,15 @@ export function createAppHandlers({
     }
     return { realDataDir, ...entry };
   };
-  const requireProjectId = async () => {
-    const project = await projects.getActiveProjectLocation();
-    if (!project) throw new Error('Open a project first.');
-    return project.projectId;
+  const requireWorkspaceId = async () => {
+    const workspace = await workspaces.getActiveWorkspaceLocation();
+    if (!workspace) throw new Error('Open a workspace first.');
+    return workspace.workspaceId;
   };
   const importPaths = async (
     paths: string[],
     options: ImportAttachmentOptions | undefined,
-    projectId: string,
+    workspaceId: string,
   ) => {
     const results = [];
     if (
@@ -501,16 +507,16 @@ export function createAppHandlers({
       throw new Error('Choose a single file when replacing a source.');
     for (const path of paths)
       results.push(
-        await projects.importAttachmentFromPath(path, options, projectId),
+        await workspaces.importAttachmentFromPath(path, options, workspaceId),
       );
     return results;
   };
   const startIndexing = () =>
-    void projectIndex.indexProjectInBackground().catch(console.warn);
-  const projectsDirInfo = (custom?: string) => ({
-    current: custom ?? defaultProjectsDir,
+    void workspaceIndex.indexWorkspaceInBackground().catch(console.warn);
+  const workspacesDirInfo = (custom?: string) => ({
+    current: custom ?? defaultWorkspacesDir,
     custom,
-    defaultDir: defaultProjectsDir,
+    defaultDir: defaultWorkspacesDir,
   });
 
   const handlers: ZiegelRequests = {
@@ -529,49 +535,52 @@ export function createAppHandlers({
       requestEmailChange: async (...args) => sync.requestEmailChange(...args),
       verifyEmailChange: async (...args) => sync.verifyEmailChange(...args),
       getStatus: async (...args) => sync.getStatus(...args),
-      listRemoteProjects: async () => sync.listRemoteProjects(),
-      openRemoteProject: async (input) => {
-        const project = await sync.openRemoteProject(input);
+      listRemoteWorkspaces: async () => sync.listRemoteWorkspaces(),
+      openRemoteWorkspace: async (input) => {
+        const workspace = await sync.openRemoteWorkspace(input);
         startIndexing();
-        return project;
+        return workspace;
       },
-      shareActiveProject: async (...args) => sync.shareActiveProject(...args),
+      shareActiveWorkspace: async (...args) =>
+        sync.shareActiveWorkspace(...args),
       previewInvite: async (...args) => sync.previewInvite(...args),
-      joinProject: async (input) => {
-        const project = await sync.joinProject(input);
+      joinWorkspace: async (input) => {
+        const workspace = await sync.joinWorkspace(input);
         startIndexing();
-        return project;
+        return workspace;
       },
-      leaveActiveProject: async (...args) => sync.leaveActiveProject(...args),
-      unlinkActiveProject: async (...args) => sync.unlinkActiveProject(...args),
-      async deleteActiveProject() {
+      leaveActiveWorkspace: async (...args) =>
+        sync.leaveActiveWorkspace(...args),
+      unlinkActiveWorkspace: async (...args) =>
+        sync.unlinkActiveWorkspace(...args),
+      async deleteActiveWorkspace() {
         const confirmation = await dialog.showMessageBox({
           type: 'warning',
-          message: 'Delete this synced project from the server?',
+          message: 'Delete this synced workspace from the server?',
           detail:
-            'This permanently deletes the synced copy for all members. Your local project folder will remain on disk.',
-          buttons: ['Cancel', 'Delete Synced Project'],
+            'This permanently deletes the synced copy for all members. Your local workspace folder will remain on disk.',
+          buttons: ['Cancel', 'Delete Synced Workspace'],
           defaultId: 0,
           cancelId: 0,
         });
         if (confirmation.response === 0) return false;
-        await sync.deleteActiveProject();
+        await sync.deleteActiveWorkspace();
         return true;
       },
-      async deleteRemoteProject(remoteProjectId, name) {
+      async deleteRemoteWorkspace(remoteWorkspaceId, name) {
         const confirmation = await dialog.showMessageBox({
           type: 'warning',
           message: name
             ? `Delete "${name}" from the sync server?`
-            : 'Delete this synced project from the server?',
+            : 'Delete this synced workspace from the server?',
           detail:
-            'This permanently deletes the synced project for all members.',
-          buttons: ['Cancel', 'Delete Synced Project'],
+            'This permanently deletes the synced workspace for all members.',
+          buttons: ['Cancel', 'Delete Synced Workspace'],
           defaultId: 0,
           cancelId: 0,
         });
         if (confirmation.response === 0) return false;
-        await sync.deleteRemoteProject(remoteProjectId);
+        await sync.deleteRemoteWorkspace(remoteWorkspaceId);
         return true;
       },
       listMembers: async (...args) => sync.listMembers(...args),
@@ -604,42 +613,42 @@ export function createAppHandlers({
         sync.restoreFileRevision(path, frontiers),
       async pickJoinFolder() {
         const { filePaths } = await dialog.showOpenDialog({
-          title: 'Choose a folder for the synced project',
+          title: 'Choose a folder for the synced workspace',
           properties: ['openDirectory', 'createDirectory'],
         });
         return filePaths[0] ?? null;
       },
       consumePendingDeepLinks: async () => consumePendingDeepLinks?.() ?? [],
     },
-    projects: {
-      search: (query, zones) => projectIndex.search(query, zones),
+    workspaces: {
+      search: (query, zones) => workspaceIndex.search(query, zones),
       async create(name, options) {
         const folder = options?.customFolder
           ? (
               await dialog.showOpenDialog({
-                title: 'Choose a folder for your project',
+                title: 'Choose a folder for your workspace',
                 properties: ['openDirectory', 'createDirectory'],
               })
             ).filePaths[0]
           : undefined;
         if (options?.customFolder && !folder) return null;
-        const project = folder
-          ? await projects.createProject(folder, name)
-          : await projects.createManagedProject(name);
+        const workspace = folder
+          ? await workspaces.createWorkspace(folder, name)
+          : await workspaces.createManagedWorkspace(name);
         startIndexing();
         if (options?.sync) {
           try {
-            await sync.shareActiveProject();
+            await sync.shareActiveWorkspace();
           } catch (error) {
             const detail =
               error instanceof Error ? error.message : String(error);
             sync.notify(
-              `Project created locally, but sync could not be enabled: ${detail}`,
+              `Workspace created locally, but sync could not be enabled: ${detail}`,
               'error',
             );
           }
         }
-        return project;
+        return workspace;
       },
       async getStartupBehavior() {
         return (await settings.get()).startupBehavior ?? 'reopen';
@@ -652,53 +661,53 @@ export function createAppHandlers({
           'reopen'
         );
       },
-      async getProjectsDir() {
-        return projectsDirInfo((await settings.get()).projectsDir);
+      async getWorkspacesDir() {
+        return workspacesDirInfo((await settings.get()).workspacesDir);
       },
-      async pickProjectsDir() {
+      async pickWorkspacesDir() {
         const { filePaths } = await dialog.showOpenDialog({
-          title: 'Choose the projects folder',
+          title: 'Choose the workspaces folder',
           properties: ['openDirectory', 'createDirectory'],
         });
         return filePaths[0] ?? null;
       },
-      async setProjectsDir(dir) {
+      async setWorkspacesDir(dir) {
         const path = dir?.trim();
         if (path && !isAbsolute(path))
           throw new Error('Choose an absolute folder path.');
-        const projectsDir = path ? resolve(path) : undefined;
-        if (projectsDir) await mkdir(projectsDir, { recursive: true });
-        return projectsDirInfo(
-          (await settings.update({ projectsDir })).projectsDir,
+        const workspacesDir = path ? resolve(path) : undefined;
+        if (workspacesDir) await mkdir(workspacesDir, { recursive: true });
+        return workspacesDirInfo(
+          (await settings.update({ workspacesDir })).workspacesDir,
         );
       },
-      listSources: (id) => projects.listProjectSources(id),
+      listSources: (id) => workspaces.listWorkspaceSources(id),
       async open() {
         const result = await dialog.showOpenDialog({
-          title: 'Open a Ziegel project folder',
+          title: 'Open a Ziegel workspace folder',
           properties: ['openDirectory'],
         });
         if (result.canceled) return null;
-        const project = await projects.openProject(result.filePaths[0]);
+        const workspace = await workspaces.openWorkspace(result.filePaths[0]);
         startIndexing();
-        return project;
+        return workspace;
       },
       async openRecent(id) {
-        const project = await projects.openRecent(id);
+        const workspace = await workspaces.openRecent(id);
         startIndexing();
-        return project;
+        return workspace;
       },
-      getActive: () => projects.getActiveProject(),
-      listRecent: () => projects.listRecentProjects(),
-      rename: (name) => projects.renameProject(name),
-      close: () => projects.closeProject(),
-      forget: (id) => projects.forgetProject(id),
+      getActive: () => workspaces.getActiveWorkspace(),
+      listRecent: () => workspaces.listRecentWorkspaces(),
+      rename: (name) => workspaces.renameWorkspace(name),
+      close: () => workspaces.closeWorkspace(),
+      forget: (id) => workspaces.forgetWorkspace(id),
       async delete(id) {
         let deleted = false;
-        await projects.deleteProject(id, async (path) => {
+        await workspaces.deleteWorkspace(id, async (path) => {
           const confirmation = await dialog.showMessageBox({
             type: 'warning',
-            message: 'Move this project folder to the trash?',
+            message: 'Move this workspace folder to the trash?',
             detail: path,
             buttons: ['Cancel', 'Move to Trash'],
             defaultId: 0,
@@ -713,27 +722,27 @@ export function createAppHandlers({
       },
     },
     collections: {
-      create: (input) => projects.addCollection(input),
-      update: (id, changes) => projects.updateCollection(id, changes),
-      delete: (id) => projects.deleteCollection(id),
+      create: (input) => workspaces.addCollection(input),
+      update: (id, changes) => workspaces.updateCollection(id, changes),
+      delete: (id) => workspaces.deleteCollection(id),
     },
     noteCollections: {
-      create: (input) => projects.addNoteCollection(input),
-      update: (id, changes) => projects.updateNoteCollection(id, changes),
-      delete: (id) => projects.deleteNoteCollection(id),
+      create: (input) => workspaces.addNoteCollection(input),
+      update: (id, changes) => workspaces.updateNoteCollection(id, changes),
+      delete: (id) => workspaces.deleteNoteCollection(id),
     },
     sources: {
-      async bulk(projectId, action) {
-        return projects.bulkSources(
-          projectId,
+      async bulk(workspaceId, action) {
+        return workspaces.bulkSources(
+          workspaceId,
           action,
           action.kind === 'read' ? await sync.getReadActor() : undefined,
         );
       },
-      async exportBibliography(projectId, ids, format) {
-        const active = await projects.getActiveProjectReadonly();
-        if (!active || active.projectId !== projectId)
-          throw new Error('The active project changed.');
+      async exportBibliography(workspaceId, ids, format) {
+        const active = await workspaces.getActiveWorkspaceReadonly();
+        if (!active || active.workspaceId !== workspaceId)
+          throw new Error('The active workspace changed.');
         const formats = { bib: 'BibTeX', ris: 'RIS', json: 'CSL-JSON' };
         if (!Object.hasOwn(formats, format))
           throw new Error('Unknown export format.');
@@ -762,64 +771,75 @@ export function createAppHandlers({
         return true;
       },
       merge: (targetId, duplicateId) =>
-        projects.mergeSources(targetId, duplicateId),
-      findDuplicates: () => projects.findDuplicates(),
-      copyFromProject: (input) => projects.copySourcesFromProject(input),
+        workspaces.mergeSources(targetId, duplicateId),
+      findDuplicates: () => workspaces.findDuplicates(),
+      copyFromWorkspace: (input) => workspaces.copySourcesFromWorkspace(input),
       add: (input) =>
-        projects.addSource({ ...input, localFilePath: undefined }),
+        workspaces.addSource({ ...input, localFilePath: undefined }),
       addReference: (input) =>
-        projects.addReferenceSource({ ...input, localFilePath: undefined }),
-      findPdf: (id, projectId) => projects.findPdfForSource(id, projectId),
-      async openInBrowser(id, projectId) {
-        const prepared = await projects.prepareBrowserPdfFetch(id, projectId);
+        workspaces.addReferenceSource({ ...input, localFilePath: undefined }),
+      findPdf: (id, workspaceId) =>
+        workspaces.findPdfForSource(id, workspaceId),
+      async openInBrowser(id, workspaceId) {
+        const prepared = await workspaces.prepareBrowserPdfFetch(
+          id,
+          workspaceId,
+        );
         if (!prepared) return null;
         await shell.openExternal(prepared.url);
         return prepared;
       },
-      update: (id, changes) => projects.updateSource(id, changes),
+      update: (id, changes) => workspaces.updateSource(id, changes),
       async setRead(id, read) {
         if (typeof read !== 'boolean')
           throw new Error('Read state must be a boolean.');
         const actor = await sync.getReadActor();
-        return projects.setSourceRead(id, read, actor);
+        return workspaces.setSourceRead(id, read, actor);
       },
-      delete: (id) => projects.deleteSource(id),
-      lookup: (input) => projects.lookupMetadata(input),
+      delete: (id) => workspaces.deleteSource(id),
+      lookup: (input) => workspaces.lookupMetadata(input),
       async importFiles(collectionId) {
-        const projectId = await requireProjectId();
+        const workspaceId = await requireWorkspaceId();
         const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose PDFs, EPUBs, or HTML snapshots',
           properties: ['openFile', 'multiSelections'],
           filters: attachmentFilters,
         });
-        return importPaths(filePaths, { collectionId }, projectId);
+        return importPaths(filePaths, { collectionId }, workspaceId);
       },
       async importFilePaths(paths, options) {
-        return importPaths(paths, options, await requireProjectId());
+        return importPaths(paths, options, await requireWorkspaceId());
       },
-      consolidate: (id) => projects.consolidateSource(id),
+      consolidate: (id) => workspaces.consolidateSource(id),
       async attachFile(id) {
-        const projectId = await requireProjectId();
+        const workspaceId = await requireWorkspaceId();
         const paths = await selectAttachment();
-        return paths.length ? projects.attachFiles(id, paths, projectId) : null;
+        return paths.length
+          ? workspaces.attachFiles(id, paths, workspaceId)
+          : null;
       },
-      attachPaths: (paths, id) => projects.attachFiles(id, paths),
+      attachPaths: (paths, id) => workspaces.attachFiles(id, paths),
       changeAttachment: (id, hash, action, name) =>
-        projects.changeAttachment(id, hash, action, name),
-      detachAttachment: (id, hash) => projects.detachAttachment(id, hash),
-      readPdf: (id, hash) => projects.readPdf(id, hash),
-      getReaderManifest: (id, hash) => projects.getReaderManifest(id, hash),
+        workspaces.changeAttachment(id, hash, action, name),
+      detachAttachment: (id, hash) => workspaces.detachAttachment(id, hash),
+      readPdf: (id, hash) => workspaces.readPdf(id, hash),
+      getReaderManifest: (id, hash) => workspaces.getReaderManifest(id, hash),
       readReaderSection: (id, sectionIndex, expectedSha256) =>
-        projects.readReaderSection(id, sectionIndex, expectedSha256),
+        workspaces.readReaderSection(id, sectionIndex, expectedSha256),
       searchReaderDocument: (id, query, expectedSha256) =>
-        projects.searchReaderDocument(id, query, expectedSha256),
+        workspaces.searchReaderDocument(id, query, expectedSha256),
       async openAttachmentExternal(id, hash) {
-        const filePath = await projects.prepareExternalAttachmentPath(id, hash);
+        const filePath = await workspaces.prepareExternalAttachmentPath(
+          id,
+          hash,
+        );
         const error = await shell.openPath(filePath);
         if (error) throw new Error(error);
       },
       async revealAttachment(id, hash) {
-        shell.showItemInFolder(await projects.resolveAttachmentPath(id, hash));
+        shell.showItemInFolder(
+          await workspaces.resolveAttachmentPath(id, hash),
+        );
       },
     },
     files: {
@@ -901,18 +921,18 @@ export function createAppHandlers({
         });
         return filePaths[0] ?? null;
       },
-      getIndex: (sourceId, hash) => projectIndex.getIndex(sourceId, hash),
-      reindex: (sourceId) => projectIndex.reindex(sourceId),
-      getCitationGraph: () => projectIndex.getCitationGraph(),
+      getIndex: (sourceId, hash) => workspaceIndex.getIndex(sourceId, hash),
+      reindex: (sourceId) => workspaceIndex.reindex(sourceId),
+      getCitationGraph: () => workspaceIndex.getCitationGraph(),
       async getVisualCitationGraph() {
-        if (!(await projectIndex.isFullNoscoAvailable())) return null;
+        if (!(await workspaceIndex.isFullNoscoAvailable())) return null;
         const cache = await citationEnrichment.readActiveCache();
-        return projectIndex.getVisualCitationGraph(cache);
+        return workspaceIndex.getVisualCitationGraph(cache);
       },
       async getCitationContexts(fromSourceIds, targetNodeId) {
-        if (!(await projectIndex.isFullNoscoAvailable())) return {};
+        if (!(await workspaceIndex.isFullNoscoAvailable())) return {};
         const cache = await citationEnrichment.readActiveCache();
-        return projectIndex.getCitationContexts(
+        return workspaceIndex.getCitationContexts(
           fromSourceIds,
           targetNodeId,
           cache,
@@ -921,35 +941,35 @@ export function createAppHandlers({
       enrichCitationGraph: (options) => citationEnrichment.enrich(options),
       cancelCitationEnrichment: () => citationEnrichment.cancel(),
       async promoteGraphNode(input) {
-        if (!(await projectIndex.isFullNoscoAvailable())) {
+        if (!(await workspaceIndex.isFullNoscoAvailable())) {
           throw new Error(
             'Citation graph requires Nosco with fulltext models installed.',
           );
         }
-        return projects.promoteGraphSource(input);
+        return workspaces.promoteGraphSource(input);
       },
     },
     highlights: {
       async add(sourceId, input, restore) {
         const author = input.author ?? (await sync.getHighlightAuthor());
-        return projects.addHighlight(
+        return workspaces.addHighlight(
           sourceId,
           author ? { ...input, author } : input,
           restore,
         );
       },
       update: (sourceId, id, changes) =>
-        projects.updateHighlight(sourceId, id, changes),
-      delete: (sourceId, id) => projects.deleteHighlight(sourceId, id),
+        workspaces.updateHighlight(sourceId, id, changes),
+      delete: (sourceId, id) => workspaces.deleteHighlight(sourceId, id),
     },
     notes: {
-      list: () => projects.listNotes(),
-      read: (path) => projects.readNote(path),
-      async exportMarkdown(projectId, path) {
-        const active = await projects.getActiveProjectReadonly();
-        if (!active || active.projectId !== projectId)
-          throw new Error('The active project changed.');
-        const content = await projects.readNote(path);
+      list: () => workspaces.listNotes(),
+      read: (path) => workspaces.readNote(path),
+      async exportMarkdown(workspaceId, path) {
+        const active = await workspaces.getActiveWorkspaceReadonly();
+        if (!active || active.workspaceId !== workspaceId)
+          throw new Error('The active workspace changed.');
+        const content = await workspaces.readNote(path);
         const sources = new Map(
           active.sources.map((source) => [source.id, source]),
         );
@@ -983,73 +1003,74 @@ export function createAppHandlers({
         await atomicWrite(filePath, markdown);
         return true;
       },
-      readImage: (path) => projects.readNoteImage(path),
+      readImage: (path) => workspaces.readNoteImage(path),
       importImage: (notePath, name, png) =>
-        projects.importNoteImage(notePath, name, png),
+        workspaces.importNoteImage(notePath, name, png),
       create: (path, content, collectionId) =>
-        projects.createNote(path, content, collectionId),
-      write: (path, content) => projects.writeNote(path, content),
+        workspaces.createNote(path, content, collectionId),
+      write: (path, content) => workspaces.writeNote(path, content),
       updateCollections: (path, collectionIds) =>
-        projects.updateNoteCollections(path, collectionIds),
-      rename: (path, newPath) => projects.renameNote(path, newPath),
-      delete: (path) => projects.deleteNote(path),
+        workspaces.updateNoteCollections(path, collectionIds),
+      rename: (path, newPath) => workspaces.renameNote(path, newPath),
+      delete: (path) => workspaces.deleteNote(path),
       async reveal(path) {
-        shell.showItemInFolder(await projects.resolveNotePath(path));
+        shell.showItemInFolder(await workspaces.resolveNotePath(path));
       },
     },
     typst: {
-      bibliography: () => projects.deriveBibliography(),
-      list: () => projects.listTypstFiles(),
-      read: (path) => projects.readTypstFile(path),
-      readAsset: (path) => projects.readTypstAsset(path),
-      importImage: (filePath, png) => projects.importTypstImage(filePath, png),
-      createFolder: (path) => projects.createTypstFolder(path),
+      bibliography: () => workspaces.deriveBibliography(),
+      list: () => workspaces.listTypstFiles(),
+      read: (path) => workspaces.readTypstFile(path),
+      readAsset: (path) => workspaces.readTypstAsset(path),
+      importImage: (filePath, png) =>
+        workspaces.importTypstImage(filePath, png),
+      createFolder: (path) => workspaces.createTypstFolder(path),
       create: (path, content, components) =>
-        projects.createTypstFile(path, content, components),
-      write: (path, content) => projects.writeTypstFile(path, content),
-      rename: (path, newPath) => projects.renameTypstFile(path, newPath),
-      move: (path, newPath) => projects.moveTypstEntry(path, newPath),
-      delete: (path) => projects.deleteTypstFile(path),
+        workspaces.createTypstFile(path, content, components),
+      write: (path, content) => workspaces.writeTypstFile(path, content),
+      rename: (path, newPath) => workspaces.renameTypstFile(path, newPath),
+      move: (path, newPath) => workspaces.moveTypstEntry(path, newPath),
+      delete: (path) => workspaces.deleteTypstFile(path),
       async importFiles(targetFolder) {
         const { filePaths } = await dialog.showOpenDialog({
           title: 'Import files into Typst',
           properties: ['openFile', 'multiSelections'],
         });
         return filePaths.length
-          ? projects.importTypstFiles(filePaths, targetFolder)
+          ? workspaces.importTypstFiles(filePaths, targetFolder)
           : [];
       },
       importPaths: (paths, targetFolder) =>
-        projects.importTypstFiles(paths, targetFolder),
+        workspaces.importTypstFiles(paths, targetFolder),
       async openExternal(path) {
-        const filePath = await projects.resolveTypstPath(path);
+        const filePath = await workspaces.resolveTypstPath(path);
         const error = await shell.openPath(filePath);
         if (error) throw new Error(error);
       },
       async reveal(path) {
-        shell.showItemInFolder(await projects.resolveTypstPath(path));
+        shell.showItemInFolder(await workspaces.resolveTypstPath(path));
       },
       async lspOpen(path, text, version) {
-        const id = await requireProjectId();
-        await projects.deriveBibliography(id, true);
+        const id = await requireWorkspaceId();
+        await workspaces.deriveBibliography(id, true);
         return lsp.openDocument(path, text, version);
       },
       lspChange(path, text, version) {
-        if (projects.isBibliographyStale()) {
-          void projects.deriveBibliography(undefined, true).catch(() => {});
+        if (workspaces.isBibliographyStale()) {
+          void workspaces.deriveBibliography(undefined, true).catch(() => {});
         }
         return lsp.changeDocument(path, text, version);
       },
       async lspSave(path, text) {
-        const id = await requireProjectId();
-        await projects.deriveBibliography(id, true);
+        const id = await requireWorkspaceId();
+        await workspaces.deriveBibliography(id, true);
         return lsp.saveDocument(path, text);
       },
       lspClose: (path) => lsp.closeDocument(path),
       async lspFocus(path) {
         if (path) {
-          const id = await requireProjectId();
-          await projects.deriveBibliography(id, true);
+          const id = await requireWorkspaceId();
+          await workspaces.deriveBibliography(id, true);
         }
         return lsp.focusDocument(path);
       },
@@ -1061,24 +1082,24 @@ export function createAppHandlers({
       lspDefinition: (path, position) => lsp.definition(path, position),
       lspFormat: (path) => lsp.format(path),
       async previewStart(path) {
-        const id = await requireProjectId();
-        await projects.deriveBibliography(id, true);
+        const id = await requireWorkspaceId();
+        await workspaces.deriveBibliography(id, true);
         return lsp.startPreview(path);
       },
       previewKill: (path) => lsp.killPreview(path),
       previewScroll: (source, position, preview) =>
         lsp.scrollPreview(source, position, preview),
       async exportPdf(path) {
-        const id = await requireProjectId();
-        const projectPath = await projects.getActivePath();
+        const id = await requireWorkspaceId();
+        const workspacePath = await workspaces.getActivePath();
         const target = await dialog.showSaveDialog({
           title: 'Export Typst as PDF',
           defaultPath: `${basename(path, extname(path))}.pdf`,
           filters: pdfFilters,
         });
         if (target.canceled || !target.filePath) return null;
-        await projects.deriveBibliography(id);
-        return typst.exportPdf(projectPath, path, target.filePath);
+        await workspaces.deriveBibliography(id);
+        return typst.exportPdf(workspacePath, path, target.filePath);
       },
     },
     setup: {
@@ -1108,8 +1129,8 @@ export function createAppHandlers({
         await shell.openExternal(url.href);
       },
       setWindowTheme: async (dark) => platform.setWindowTheme(dark === true),
-      async revealProject() {
-        shell.showItemInFolder(await projects.getActivePath());
+      async revealWorkspace() {
+        shell.showItemInFolder(await workspaces.getActivePath());
       },
       getAppInfo: async () => platform.getAppInfo(),
     },
@@ -1257,8 +1278,8 @@ export function createAppHandlers({
             ...sanitized,
             dataDir: authorized.dataDir,
             baseAttachmentPath: authorized.baseAttachmentPath,
-            // Renderer routes project activation through workbench.changeProject so unsaved edits flush safely.
-            openResultProject: false,
+            // Renderer routes workspace activation through workbench.changeWorkspace so unsaved edits flush safely.
+            openResultWorkspace: false,
           });
           if (pendingJobId) {
             pendingImportJobIds.delete(pendingJobId);
@@ -1328,15 +1349,15 @@ export function createAppHandlers({
 
 export function registerIpcHandlers(
   getWindow: () => BrowserWindow | undefined,
-  projects: ProjectManager,
+  workspaces: WorkspaceManager,
   typst: TypstService,
   lsp: TinymistLspService,
   connector: ConnectorServer,
   settings: SettingsStore,
   nosco: NoscoService,
-  projectIndex: ProjectIndexService,
+  workspaceIndex: WorkspaceIndexService,
   noscoInstaller: NoscoInstaller,
-  defaultProjectsDir: string,
+  defaultWorkspacesDir: string,
   citationEnrichment: CitationEnrichmentService,
   sync: SyncService,
   spellcheck: SpellcheckService,
@@ -1362,15 +1383,15 @@ export function registerIpcHandlers(
     },
   );
   const handlers = createAppHandlers({
-    projects,
+    workspaces,
     typst,
     lsp,
     connector,
     settings,
     nosco,
-    projectIndex,
+    workspaceIndex,
     noscoInstaller,
-    defaultProjectsDir,
+    defaultWorkspacesDir,
     citationEnrichment,
     sync,
     spellcheck,
@@ -1386,7 +1407,7 @@ export function registerIpcHandlers(
       },
       shell,
       async startDrag(target) {
-        const filePath = await resolveDragFilePath(projects, target);
+        const filePath = await resolveDragFilePath(workspaces, target);
         const icon = await resolveDragIcon(filePath);
         window().webContents.startDrag({ file: filePath, icon });
       },

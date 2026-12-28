@@ -25,7 +25,6 @@ import {
   noscoHeaderToSourceFields,
   noscoPersonToSourceAuthor,
   noteSearchChunk,
-  ProjectSearchIndex,
   reconcileSelectionText,
   resolveDataCite,
   resolveDoi,
@@ -41,6 +40,7 @@ import {
   titleSimilarity,
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
+  WorkspaceSearchIndex,
   zoneWeights,
 } from '../src/index.js';
 import { mockHttp, pdfIndex, source } from './fixtures';
@@ -618,9 +618,9 @@ test('citation graph normalizes each source identifier once across 500 sources w
   }
 });
 
-type SearchOptions = NonNullable<Parameters<ProjectSearchIndex['search']>[1]>;
+type SearchOptions = NonNullable<Parameters<WorkspaceSearchIndex['search']>[1]>;
 
-function scanProject(
+function scanWorkspace(
   query: string,
   sources: SourceItem[],
   indicesBySourceId: Record<string, SemanticPdfIndex>,
@@ -714,7 +714,7 @@ function searchHighlight(
   };
 }
 
-test('project search weights zones, filters, centers snippets and returns jump info', () => {
+test('workspace search weights zones, filters, centers snippets and returns jump info', () => {
   const highlight = searchHighlight('paper', {
     id: 'h',
     section: 'Design',
@@ -748,7 +748,7 @@ test('project search weights zones, filters, centers snippets and returns jump i
   const notes = [
     { path: 'notes/paper.md', title: 'Note', content: 'Semantic PDF' },
   ];
-  const hits = scanProject('Semantic pdf', [paper], indices, {
+  const hits = scanWorkspace('Semantic pdf', [paper], indices, {
     notes,
   });
   expect(hits.map(({ zone }) => zone)).toEqual([
@@ -783,24 +783,24 @@ test('project search weights zones, filters, centers snippets and returns jump i
       },
     ],
   });
-  const fallbackHits = scanProject('Fallback semantic', [paper], {
+  const fallbackHits = scanWorkspace('Fallback semantic', [paper], {
     paper: fallbackIndex,
   });
   expect(fallbackHits[0]).toMatchObject({ page: 4 });
   expect(fallbackHits[0].bboxes).toBeUndefined();
   expect(hits[1].snippet).toMatch(/^….{50,90}semantic PDF.{50,90}…$/);
   expect(
-    scanProject('PDF', [paper], indices, {
+    scanWorkspace('PDF', [paper], indices, {
       zones: ['highlight', 'note'],
       notes,
       limit: 1,
     }),
   ).toMatchObject([{ zone: 'highlight', highlightId: 'h', page: 2 }]);
-  expect(scanProject('??', [paper], indices)).toEqual([]);
+  expect(scanWorkspace('??', [paper], indices)).toEqual([]);
 });
 
-test('project search index matches scan results through incremental changes', () => {
-  const searchIndex = new ProjectSearchIndex();
+test('workspace search index matches scan results through incremental changes', () => {
+  const searchIndex = new WorkspaceSearchIndex();
   let paper = source('paper', {
     abstract: 'Café theory metadata',
     highlights: [
@@ -891,7 +891,7 @@ test('project search index matches scan results through incremental changes', ()
       ];
       for (const options of cases) {
         expect(searchIndex.search(query, options)).toEqual(
-          scanProject(query, sources, indices, { ...options, notes }),
+          scanWorkspace(query, sources, indices, { ...options, notes }),
         );
       }
     }
@@ -1235,8 +1235,8 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
   expect(consolidated.pdfUrl).toBe('https://www.nber.org/chapters/c8024.pdf');
 });
 
-test('project search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
-  const searchIndex = new ProjectSearchIndex();
+test('workspace search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
+  const searchIndex = new WorkspaceSearchIndex();
   const sources = [];
   const indices: Record<string, SemanticPdfIndex> = {};
   // Create enough chunks containing common words to trigger posting-list skipping (limit=5).
@@ -1269,7 +1269,7 @@ test('project search weights rare query terms above stopwords, anchors snippets 
 
   const query = 'how the attention matryoshka quantization works';
   const indexHits = searchIndex.search(query, { limit: 5 });
-  const scanHits = scanProject(query, sources, indices, { limit: 5 });
+  const scanHits = scanWorkspace(query, sources, indices, { limit: 5 });
   expect(indexHits).toEqual(scanHits);
   // The out-of-order match earns the caption weight without a phrase bonus.
   expect(indexHits[0].zone).toBe('caption');
@@ -1281,13 +1281,13 @@ test('project search weights rare query terms above stopwords, anchors snippets 
   expect(indexHits[1].snippet).toContain('matryoshka');
   // NaN limit normalizes to zero hits like slice(0, NaN) and scan.
   expect(searchIndex.search(query, { limit: Number.NaN })).toEqual([]);
-  expect(scanProject(query, sources, indices, { limit: Number.NaN })).toEqual(
+  expect(scanWorkspace(query, sources, indices, { limit: Number.NaN })).toEqual(
     [],
   );
 });
 
-test('project search maintains exact floating-point score parity independent of document word order', () => {
-  const searchIndex = new ProjectSearchIndex();
+test('workspace search maintains exact floating-point score parity independent of document word order', () => {
+  const searchIndex = new WorkspaceSearchIndex();
   const notes = [
     { path: 'notes/1.md', title: '1', content: 'a b c' },
     { path: 'notes/2.md', title: '2', content: 'c b a' },
@@ -1300,7 +1300,7 @@ test('project search maintains exact floating-point score parity independent of 
 
   for (const limit of [1, 2, 10]) {
     const indexHits = searchIndex.search('a b c missing', { limit });
-    const scanHits = scanProject(
+    const scanHits = scanWorkspace(
       'a b c missing',
       [],
       {},

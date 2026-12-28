@@ -24,7 +24,7 @@
       workbench.layout.activeTab.notePath === note.path,
   );
   let menuOpen = $state(false);
-  let noteCollections = $derived(workbench.project.noteCollections);
+  let noteCollections = $derived(workbench.workspace.noteCollections);
   let availableNoteCollections = $derived.by(() => {
     if (!menuOpen) return [];
     const memberships = new Set(note.collectionIds);
@@ -35,20 +35,20 @@
   });
 
   function exportMarkdown() {
-    const projectId = workbench.project.snapshot?.project.meta.id;
+    const workspaceId = workbench.workspace.snapshot?.workspace.meta.id;
     const path = note.path;
-    if (!projectId) return;
-    void workbench.project.run(async () => {
+    if (!workspaceId) return;
+    void workbench.workspace.run(async () => {
       const tabs = workbench.layout.allTabs.filter(tab => tab.kind === 'note' && tab.notePath === path);
       if ((await workbench.layout.flushTabSaves(tabs))?.includes(false))
         throw new Error('Save the note before exporting it.');
-      await window.ziegel.notes.exportMarkdown(projectId, path);
+      await window.ziegel.notes.exportMarkdown(workspaceId, path);
     });
   }
 
   function addToCollection(targetId: string) {
     if (note.collectionIds.includes(targetId)) return;
-    void workbench.project.run(() =>
+    void workbench.workspace.run(() =>
       window.ziegel.notes.updateCollections(note.path, [
         ...note.collectionIds,
         targetId,
@@ -59,7 +59,7 @@
   function removeFromCollection() {
     if (!collectionId) return;
     const target = collectionId;
-    void workbench.project.run(() =>
+    void workbench.workspace.run(() =>
       window.ziegel.notes.updateCollections(
         note.path,
         note.collectionIds.filter((id) => id !== target),
@@ -97,7 +97,7 @@
             event.dataTransfer.setData('application/x-ziegel-note', note.path);
           }
           startNativeFileDrag(event, { kind: 'note', path: note.path }, {
-            onError: (error) => workbench.project.notify(errorMessage(error), 'error'),
+            onError: (error) => workbench.workspace.notify(errorMessage(error), 'error'),
           });
         }}
       >
@@ -157,7 +157,7 @@
         <ContextMenu.Item
           class={menuItem}
           onSelect={() =>
-            void workbench.project.run(() => window.ziegel.notes.reveal(note.path))}
+            void workbench.workspace.run(() => window.ziegel.notes.reveal(note.path))}
         >
           Reveal in folder
         </ContextMenu.Item>

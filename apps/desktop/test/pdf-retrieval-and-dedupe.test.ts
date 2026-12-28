@@ -11,8 +11,8 @@ import {
   fetchSafeRemotePdf,
 } from '../src/main/pdf-download';
 import { createPdfStreamValidator } from '../src/main/pdf-header';
-import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import type { PdfFetchStatusEvent } from '../src/shared/ipc';
 
 import { noscoInspection } from './fixtures/nosco-v2';
@@ -186,8 +186,8 @@ test('listOpenAccessPdfCandidates queries each provider once, deduplicates URLs,
   expect(calls.filter((u) => u.includes('europepmc'))).toHaveLength(1);
 });
 
-test('addReferenceSource attaches OA PDF to original project even after switching projects, and fires onPdfAttached once', async () => {
-  const attached: Array<{ projectId: string; sourceId: string }> = [];
+test('addReferenceSource attaches OA PDF to original workspace even after switching workspaces, and fires onPdfAttached once', async () => {
+  const attached: Array<{ workspaceId: string; sourceId: string }> = [];
   const statuses: PdfFetchStatusEvent[] = [];
   let releaseDownload!: () => void;
   const downloadGate = new Promise<void>((resolve) => {
@@ -200,7 +200,7 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     if (url.startsWith('https://api.crossref.org/works/')) {
       return Response.json({
         message: {
-          title: ['Project Switch Paper'],
+          title: ['Workspace Switch Paper'],
           DOI: '10.1234/switch-paper',
           author: [{ family: 'Ada', given: 'Lovelace' }],
           link: [
@@ -221,26 +221,26 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     return new Response(null, { status: 404 });
   });
 
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl,
-    onPdfAttached: (projectId, sourceId) =>
-      attached.push({ projectId, sourceId }),
+    onPdfAttached: (workspaceId, sourceId) =>
+      attached.push({ workspaceId, sourceId }),
     onPdfFetchStatus: (event) => statuses.push(event),
   });
 
-  const projectA = await manager.createProject(
+  const workspaceA = await manager.createWorkspace(
     join(scratch, 'proj-a'),
-    'Project A',
+    'Workspace A',
   );
   const added = await manager.addReferenceSource({
-    title: 'Project Switch Paper',
+    title: 'Workspace Switch Paper',
     doi: '10.1234/switch-paper',
   });
   expect(added.attachments).toEqual([]);
 
-  // Switch to Project B while the OA PDF is still downloading
-  await manager.createProject(join(scratch, 'proj-b'), 'Project B');
+  // Switch to Workspace B while the OA PDF is still downloading
+  await manager.createWorkspace(join(scratch, 'proj-b'), 'Workspace B');
   releaseDownload();
 
   // Wait for status 'attached'
@@ -253,9 +253,11 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
   }
 
   expect(attached).toEqual([
-    { projectId: projectA.project.meta.id, sourceId: added.id },
+    { workspaceId: workspaceA.workspace.meta.id, sourceId: added.id },
   ]);
-  const sourcesA = await manager.listProjectSources(projectA.project.meta.id);
+  const sourcesA = await manager.listWorkspaceSources(
+    workspaceA.workspace.meta.id,
+  );
   const pdfPath = sourcesA[0]?.attachments[0]?.path;
   expect(pdfPath).toBeTruthy();
   if (!pdfPath) throw new Error('expected attached pdfPath');
@@ -319,13 +321,13 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
       });
     }
   }
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     nosco: new IdentityNosco(),
     registryDir: join(scratch, 'registry'),
     fetchImpl,
     onPdfFetchStatus: (event) => statuses.push(event),
   });
-  await manager.createProject(join(scratch, 'proj'), 'Project');
+  await manager.createWorkspace(join(scratch, 'proj'), 'Workspace');
 
   // 1) Tag edit survives and concurrent findPdfForSource calls coalesce
   const s1 = await manager.addSource({
@@ -340,7 +342,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   expect(r1.status).toBe('attached');
   expect(r1Dup.status).toBe('attached');
   expect(goodPdfFetches).toBe(1);
-  const afterS1 = (await manager.getActiveProject())?.project.sources.find(
+  const afterS1 = (await manager.getActiveWorkspace())?.workspace.sources.find(
     (s) => s.id === s1.id,
   );
   expect(afterS1?.attachments[0]?.path).toBeTruthy();
@@ -358,7 +360,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   await manager.updateSource(s2.id, { doi: '10.1234/other-paper' });
   releaseDownload();
   expect((await p2).status).toBe('not_found');
-  const afterS2 = (await manager.getActiveProject())?.project.sources.find(
+  const afterS2 = (await manager.getActiveWorkspace())?.workspace.sources.find(
     (s) => s.id === s2.id,
   );
   expect(afterS2?.attachments).toEqual([]);
@@ -378,9 +380,9 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   await manager.detachAttachment(sManual.id);
   releaseDownload();
   expect((await pManual).status).toBe('not_found');
-  const afterManual = (await manager.getActiveProject())?.project.sources.find(
-    (s) => s.id === sManual.id,
-  );
+  const afterManual = (
+    await manager.getActiveWorkspace()
+  )?.workspace.sources.find((s) => s.id === sManual.id);
   expect(afterManual?.attachments).toEqual([]);
 
   // 4) Conflicting-DOI PDF is rejected
@@ -389,13 +391,13 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
     doi: '10.1234/wrong-target',
   });
   expect((await manager.findPdfForSource(s3.id)).status).toBe('not_found');
-  const afterS3 = (await manager.getActiveProject())?.project.sources.find(
+  const afterS3 = (await manager.getActiveWorkspace())?.workspace.sources.find(
     (s) => s.id === s3.id,
   );
   expect(afterS3?.attachments).toEqual([]);
 });
 
-test('dragging a PDF onto a project auto-consolidates with a matching metadata-only source', async () => {
+test('dragging a PDF onto a workspace auto-consolidates with a matching metadata-only source', async () => {
   class AttentionNosco extends NoscoService {
     async inspectPdf() {
       return noscoInspection({
@@ -407,12 +409,12 @@ test('dragging a PDF onto a project auto-consolidates with a matching metadata-o
       });
     }
   }
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     nosco: new AttentionNosco(),
     registryDir: join(scratch, 'registry'),
     fetchImpl: mockFetch(async () => new Response(null, { status: 404 })),
   });
-  await manager.createProject(join(scratch, 'proj'), 'Project');
+  await manager.createWorkspace(join(scratch, 'proj'), 'Workspace');
   const collection = await manager.addCollection({ name: 'Reading' });
   const existing = await manager.addSource({
     title: 'Attention Is All You Need',
@@ -437,11 +439,13 @@ test('dragging a PDF onto a project auto-consolidates with a matching metadata-o
   expect(imported.source.tags).toEqual(['transformers']);
   expect(imported.source.collectionIds).toEqual([collection.id]);
   expect(imported.source.attachments[0]?.path).toBeTruthy();
-  expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toHaveLength(
+    1,
+  );
 });
 
 test('ConnectorServer enforces pairing token, detects duplicates, upgrades metadata-only sources, and handles idempotent job attachment', async () => {
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl: mockFetch(async () => new Response(null, { status: 404 })),
   });
@@ -460,20 +464,20 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
   };
 
   try {
-    const project = await manager.createProject(
+    const workspace = await manager.createWorkspace(
       join(scratch, 'proj'),
-      'Project',
+      'Workspace',
     );
     const col = await manager.addCollection({ name: 'Saved' });
 
-    // Unauthenticated status hides projects; mutating endpoints return 401
+    // Unauthenticated status hides workspaces; mutating endpoints return 401
     const unauthStatus = await (
       await fetch(url('/api/status'), { headers: { Origin: origin } })
     ).json();
     expect(unauthStatus).toMatchObject({
       ok: true,
       authenticated: false,
-      projects: [],
+      workspaces: [],
     });
     const unauthMatch = await fetch(url('/api/match'), {
       method: 'POST',
@@ -496,7 +500,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
       method: 'POST',
       headers: { ...authed, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        projectId: project.project.meta.id,
+        workspaceId: workspace.workspace.meta.id,
         source: { title: 'Paywalled Paper', doi: '10.1234/paywalled' },
       }),
     });
@@ -522,7 +526,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
         method: 'POST',
         headers: { ...authed, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectId: project.project.meta.id,
+          workspaceId: workspace.workspace.meta.id,
           pendingJobId: prepared.jobId,
           attachmentUploadId: uploadId,
           attachmentKind: 'pdf',
@@ -534,7 +538,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attach1.status).toBe(201);
     expect(await attach1.json()).toMatchObject({
       ok: true,
-      projectId: project.project.meta.id,
+      workspaceId: workspace.workspace.meta.id,
       attachedKind: 'pdf',
       status: 'upgraded',
       source: { id: metaOnly.id, citekey: metaOnly.citekey, tags: ['keep-me'] },
@@ -544,7 +548,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attachRetry.status).toBe(201);
     expect(await attachRetry.json()).toMatchObject({
       ok: true,
-      projectId: project.project.meta.id,
+      workspaceId: workspace.workspace.meta.id,
       attachedKind: 'pdf',
       status: 'upgraded',
     });
@@ -555,7 +559,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
         method: 'POST',
         headers: { ...authed, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectId: project.project.meta.id,
+          workspaceId: workspace.workspace.meta.id,
           source: { title: 'Paywalled Paper', doi: '10.1234/paywalled' },
         }),
       })
@@ -571,7 +575,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
       method: 'POST',
       headers: { ...authed, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        projectId: project.project.meta.id,
+        workspaceId: workspace.workspace.meta.id,
         collectionId: col.id,
         source: { title: 'Paywalled Paper', doi: '10.1234/paywalled' },
       }),
@@ -579,23 +583,25 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(dupImport.status).toBe(201);
     expect(await dupImport.json()).toMatchObject({
       ok: true,
-      projectId: project.project.meta.id,
+      workspaceId: workspace.workspace.meta.id,
       status: 'duplicate',
       attachedKind: 'pdf',
       source: { id: metaOnly.id, collectionIds: [col.id] },
     });
-    expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+    expect(
+      (await manager.getActiveWorkspace())?.workspace.sources,
+    ).toHaveLength(1);
   } finally {
     await connector.stop();
   }
 });
 
 test('connector leaves ambiguous matches separate and rejects stale upgrade requests', async () => {
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl: mockFetch(async () => new Response(null, { status: 404 })),
   });
-  await manager.createProject(join(scratch, 'project'), 'Project');
+  await manager.createWorkspace(join(scratch, 'workspace'), 'Workspace');
   const fields = {
     title: 'Two documents with similar titles',
     authors: [{ kind: 'person', last: 'Hayes' }],
@@ -726,12 +732,12 @@ test('discoverPdfUrlFromLandingPage extracts citation_pdf_url and addReferenceSo
   ).toBeUndefined();
 
   const statuses: PdfFetchStatusEvent[] = [];
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl,
     onPdfFetchStatus: (event) => statuses.push(event),
   });
-  await manager.createProject(join(scratch, 'project'), 'Project');
+  await manager.createWorkspace(join(scratch, 'workspace'), 'Workspace');
   const added = await manager.addReferenceSource({
     title: 'Open Repository Working Paper',
     url: 'https://repo.example/papers/c8024',
@@ -743,7 +749,7 @@ test('discoverPdfUrlFromLandingPage extracts citation_pdf_url and addReferenceSo
   ) {
     await new Promise((r) => setTimeout(r, 20));
   }
-  const active = await manager.getActiveProject();
-  const updated = active?.project.sources.find((s) => s.id === added.id);
+  const active = await manager.getActiveWorkspace();
+  const updated = active?.workspace.sources.find((s) => s.id === added.id);
   expect(updated?.attachments[0]?.path).toBeTruthy();
 });

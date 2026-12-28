@@ -1,4 +1,4 @@
-export interface ProjectMeta {
+export interface WorkspaceMeta {
   id: string;
   name: string;
   createdAt: string;
@@ -6,7 +6,7 @@ export interface ProjectMeta {
   version: number;
 }
 
-export interface ProjectRegistryEntry {
+export interface WorkspaceRegistryEntry {
   id: string;
   name: string;
   path: string;
@@ -87,7 +87,7 @@ export type AttachmentKind = 'pdf' | 'epub' | 'snapshot';
 export interface SourceAttachment {
   name?: string;
   kind: AttachmentKind;
-  /** Relative to the project root, e.g. sources/foo.pdf, sources/book.epub, sources/page.html. */
+  /** Relative to the workspace root, e.g. sources/foo.pdf, sources/book.epub, sources/page.html. */
   path: string;
   /** Lowercase 64-char hex SHA-256 of the stored attachment bytes. */
   sha256: string;
@@ -197,16 +197,16 @@ export interface SourceItem extends BibliographicFields {
   updatedAt: string;
 }
 
-export interface ProjectFileData {
+export interface WorkspaceFileData {
   smartCollections?: import('./library.js').SmartCollection[];
-  meta: ProjectMeta;
+  meta: WorkspaceMeta;
   collections: Collection[];
   noteCollections: Collection[];
   /** Relative note path (e.g. notes/ideas.md) -> explicit note collection IDs. */
   noteCollectionIds: Record<string, string[]>;
 }
 
-export interface ProjectData extends ProjectFileData {
+export interface WorkspaceData extends WorkspaceFileData {
   sources: SourceItem[];
 }
 
@@ -217,7 +217,7 @@ export interface NoteLinkReference {
 }
 
 export interface NoteSummary {
-  /** Relative to the project root. */
+  /** Relative to the workspace root. */
   path: string;
   name: string;
   title: string;
@@ -245,14 +245,14 @@ export interface TypstFileSummary {
   words: number;
   /** Words in non-body elements (headings, captions, footnotes, tables, titles, headers/footers). */
   otherWords: number;
-  /** Citation/reference candidates for resolution against project sources and document labels. */
+  /** Citation/reference candidates for resolution against workspace sources and document labels. */
   citations: TypstCitationRef[];
   /** Markup `<label>` definitions in this file (distinguishes internal cross-references from citations). */
   labels: string[];
   includes: string[];
   imports: string[];
   language?: string;
-  /** Relative to the project root. */
+  /** Relative to the workspace root. */
   path: string;
   name: string;
   updatedAt: string;
@@ -261,7 +261,7 @@ export interface TypstFileSummary {
 export type TypstEntryKind = 'typst' | 'asset' | 'folder';
 
 export interface TypstAssetSummary {
-  /** Relative to the project root, e.g. typst/figures/plot.png. */
+  /** Relative to the workspace root, e.g. typst/figures/plot.png. */
   path: string;
   /** Basename including extension, e.g. plot.png. */
   name: string;
@@ -272,7 +272,7 @@ export interface TypstAssetSummary {
 }
 
 export interface TypstFolderSummary {
-  /** Relative to the project root, e.g. typst/chapters. */
+  /** Relative to the workspace root, e.g. typst/chapters. */
   path: string;
   /** Folder basename, e.g. chapters. */
   name: string;
@@ -306,13 +306,13 @@ export interface OpenAccessPdfCandidate {
 export interface ConnectorPendingJob {
   jobId: string;
   sourceId: string;
-  projectId: string;
+  workspaceId: string;
   title: string;
   expiresAt: string;
 }
 
 export interface ConnectorMatchRequest {
-  projectId?: string;
+  workspaceId?: string;
   source: BibliographicFields;
   pageUrl?: string;
 }
@@ -327,7 +327,7 @@ export interface ConnectorMatchResponse {
 }
 
 export interface ConnectorImportPayload {
-  projectId?: string;
+  workspaceId?: string;
   collectionId?: string;
   targetSourceId?: string;
   pendingJobId?: string;
@@ -349,7 +349,7 @@ export interface ConnectorAttachmentUploadResponse {
 
 export interface ConnectorImportResponse {
   ok: true;
-  projectId: string;
+  workspaceId: string;
   source: SourceItem;
   attachedKind: AttachmentKind | null;
   status?: 'imported' | 'upgraded' | 'duplicate';
@@ -362,8 +362,8 @@ export interface ConnectorStatusResponse {
   app: 'ziegel';
   version: string;
   authenticated: boolean;
-  activeProjectId?: string;
-  projects: Array<{
+  activeWorkspaceId?: string;
+  workspaces: Array<{
     id: string;
     name: string;
     path: string;

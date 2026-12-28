@@ -12,7 +12,7 @@
 
   let exact = $derived(conflict?.match.reason === 'Identical attachment content');
   let preprint = $derived(conflict?.match.kind === 'preprint-upgrade');
-  let title = $derived(exact ? 'Already in project' : preprint ? 'Update preprint?' : 'Possible duplicate');
+  let title = $derived(exact ? 'Already in workspace' : preprint ? 'Update preprint?' : 'Possible duplicate');
 </script>
 
 {#if conflict}

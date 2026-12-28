@@ -11,45 +11,45 @@ import {
   sourceAttachments,
 } from '@ziegel/shared';
 import type {
-  CopySourcesFromProjectInput,
-  CopySourcesFromProjectResult,
+  CopySourcesFromWorkspaceInput,
+  CopySourcesFromWorkspaceResult,
   SkippedCopySource,
 } from '../../shared/ipc';
-import { type FileChange, fileInfo, projectPath } from '../project-files';
+import { type FileChange, fileInfo, workspacePath } from '../workspace-files';
 import { stageAttachment } from './attachment-store';
+import { availableCitekey, sourceFields } from './source-service';
 import {
   availableCaseInsensitiveCopyPath,
   findById,
   now,
-  type OpenProject,
-  type ProjectCommands,
-  ProjectDraft,
+  type OpenWorkspace,
   readIfPresent,
-} from './project-store';
-import { availableCitekey, sourceFields } from './source-service';
+  type WorkspaceCommands,
+  WorkspaceDraft,
+} from './workspace-store';
 
-export function copySourcesFromProject(
-  commands: ProjectCommands,
+export function copySourcesFromWorkspace(
+  commands: WorkspaceCommands,
   options: {
-    resolve(id: string): Promise<OpenProject>;
+    resolve(id: string): Promise<OpenWorkspace>;
     ensureAvailable?(
-      projectPath: string,
+      workspacePath: string,
       attachmentPath: string,
     ): Promise<void>;
-    pdfAttached(projectId: string, sourceId: string): void;
+    pdfAttached(workspaceId: string, sourceId: string): void;
   },
-  input: CopySourcesFromProjectInput,
-): Promise<CopySourcesFromProjectResult> {
+  input: CopySourcesFromWorkspaceInput,
+): Promise<CopySourcesFromWorkspaceResult> {
   return commands.run(async () => {
     const destination = commands.active();
     commands.assertWritable(destination);
-    if (input.fromProjectId === destination.data.meta.id)
-      throw new Error('Choose a different source project.');
-    const fromProject = await options.resolve(input.fromProjectId);
+    if (input.fromWorkspaceId === destination.data.meta.id)
+      throw new Error('Choose a different source workspace.');
+    const fromWorkspace = await options.resolve(input.fromWorkspaceId);
     const { targetCollectionId } = input;
     const includeHighlights = input.includeHighlights ?? true;
     const forceDuplicate = input.forceDuplicate ?? false;
-    const draft = new ProjectDraft(destination);
+    const draft = new WorkspaceDraft(destination);
     const { data } = draft;
     if (targetCollectionId !== undefined)
       findById(data.collections, targetCollectionId, 'Collection');
@@ -59,7 +59,7 @@ export function copySourcesFromProject(
     const copied: SourceItem[] = [];
     const keys = new Map<string, string>();
     const skipped: SkippedCopySource[] = [];
-    const directory = await projectPath(
+    const directory = await workspacePath(
       destination.path,
       'sources',
       undefined,
@@ -74,7 +74,7 @@ export function copySourcesFromProject(
       for (const file of sourceAttachments(existing)) {
         usedPaths.add(
           (
-            await projectPath(destination.path, file.path, 'sources')
+            await workspacePath(destination.path, file.path, 'sources')
           ).toLowerCase(),
         );
       }
@@ -92,7 +92,11 @@ export function copySourcesFromProject(
 
     try {
       for (const sourceId of new Set(input.sourceIds)) {
-        const original = findById(fromProject.data.sources, sourceId, 'Source');
+        const original = findById(
+          fromWorkspace.data.sources,
+          sourceId,
+          'Source',
+        );
         if (duplicates) {
           const exact = sourceAttachments(original)
             .map((file) => sourceByHash.get(file.sha256))
@@ -143,20 +147,20 @@ export function copySourcesFromProject(
         const copiedAttachments: SourceAttachment[] = [];
         for (const originalAttachment of sourceAttachments(original)) {
           const originalHash = originalAttachment.sha256;
-          const attachmentFile = await projectPath(
-            fromProject.path,
+          const attachmentFile = await workspacePath(
+            fromWorkspace.path,
             originalAttachment.path,
             'sources',
           );
           if (!(await fileInfo(attachmentFile))) {
             await options.ensureAvailable?.(
-              fromProject.path,
+              fromWorkspace.path,
               originalAttachment.path,
             );
           }
           if (!(await fileInfo(attachmentFile))) {
             throw new Error(
-              `Source attachment is not downloaded locally: ${originalAttachment.path}. Open the source project to download it before copying.`,
+              `Source attachment is not downloaded locally: ${originalAttachment.path}. Open the source workspace to download it before copying.`,
             );
           }
           const ext = attachmentExtensionForKind(originalAttachment.kind);
@@ -194,7 +198,7 @@ export function copySourcesFromProject(
           if (originalAttachment.kind === 'pdf') {
             const relative = `.ziegel/cache/${staged.sha256}.json`;
             const cached = await readIfPresent(
-              await projectPath(fromProject.path, relative, 'cache'),
+              await workspacePath(fromWorkspace.path, relative, 'cache'),
             ).catch((error) => {
               if (
                 (error as NodeJS.ErrnoException).code !== 'EACCES' &&
@@ -206,12 +210,12 @@ export function copySourcesFromProject(
             if (cached === undefined) {
               copiedPdfSourceIdsWithoutCache.push(source.id);
             } else {
-              const cache = await projectPath(
+              const cache = await workspacePath(
                 destination.path,
                 relative,
                 'cache',
               );
-              const ignore = await projectPath(
+              const ignore = await workspacePath(
                 destination.path,
                 '.ziegel/cache/.gitignore',
               );
@@ -254,7 +258,7 @@ export function copySourcesFromProject(
       if (copied.length) {
         // Resolve forward references only after all destination keys have been allocated.
         const sources = new Map(
-          fromProject.data.sources.map((source) => [source.citekey, source]),
+          fromWorkspace.data.sources.map((source) => [source.citekey, source]),
         );
         const destinationKeys = new Set(
           data.sources.map((source) => source.citekey),

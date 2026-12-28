@@ -14,34 +14,39 @@ import {
 } from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
-  ProjectChangeEvent,
+  WorkspaceChangeEvent,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
-import { atomicWrite, fileInfo, isMissing, projectPath } from './project-files';
-import type { ProjectIndexService } from './project-index-service';
-import type { ProjectManager } from './project-manager';
+import {
+  atomicWrite,
+  fileInfo,
+  isMissing,
+  workspacePath,
+} from './workspace-files';
+import type { WorkspaceIndexService } from './workspace-index-service';
+import type { WorkspaceManager } from './workspace-manager';
 
 type Fetch = typeof globalThis.fetch;
 
 const MAX_EXTERNAL_REF_DOI_FETCH = 80;
 const MAX_EXTERNAL_REF_METADATA_LOOKUPS = 15;
 const MAX_REFERENCED_WORK_FACTS = 100;
-const PROJECT_WIDE_DISCOVERY_KEY = 'project';
+const WORKSPACE_WIDE_DISCOVERY_KEY = 'workspace';
 
 export interface CitationEnrichmentServiceOptions {
-  projects: Pick<
-    ProjectManager,
-    'addListener' | 'getActiveProjectContext' | 'getActiveProjectLocation'
+  workspaces: Pick<
+    WorkspaceManager,
+    'addListener' | 'getActiveWorkspaceContext' | 'getActiveWorkspaceLocation'
   >;
   nosco: Pick<NoscoService, 'checkAvailability'>;
-  projectIndex: Pick<ProjectIndexService, 'getVisualCitationGraph'>;
+  workspaceIndex: Pick<WorkspaceIndexService, 'getVisualCitationGraph'>;
   fetchImpl?: Fetch;
   getApiKey?: () => Promise<string | undefined> | string | undefined;
   onStatusUpdated?: (event: CitationEnrichmentStatusEvent) => void;
 }
 
 async function enrichmentCachePath(root: string): Promise<string> {
-  return projectPath(root, '.ziegel/cache/citation-enrichment.json', 'cache');
+  return workspacePath(root, '.ziegel/cache/citation-enrichment.json', 'cache');
 }
 
 function lookupDoiForCandidate(candidate: {
@@ -88,7 +93,7 @@ async function saveCacheToDisk(
   root: string,
   cache: CitationEnrichmentCache,
 ): Promise<void> {
-  const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
+  const ignorePath = await workspacePath(root, '.ziegel/cache/.gitignore');
   if (!(await fileInfo(ignorePath))) {
     await atomicWrite(ignorePath, '*\n');
   }
@@ -96,45 +101,45 @@ async function saveCacheToDisk(
 }
 
 export class CitationEnrichmentService {
-  private activeProject?: {
-    projectId: string;
+  private activeWorkspace?: {
+    workspaceId: string;
     path: string;
     cache?: CitationEnrichmentCache;
   };
   private activeJob?: {
-    projectId: string;
+    workspaceId: string;
     generation: number;
     changedSources: Map<string, string | undefined>;
     controller: AbortController;
   };
   private jobSeq = 0;
-  private projectEpoch = 0;
+  private workspaceEpoch = 0;
   private readonly cacheWrites = new Map<string, Promise<void>>();
 
   private readonly unsubscribe: () => void;
 
   constructor(private readonly options: CitationEnrichmentServiceOptions) {
-    this.unsubscribe = options.projects.addListener({
-      onProjectChange: (event) => this.handleProjectUpdated(event),
+    this.unsubscribe = options.workspaces.addListener({
+      onWorkspaceChange: (event) => this.handleWorkspaceUpdated(event),
     });
   }
 
   dispose(): void {
     this.cancelJob();
-    this.projectEpoch++;
+    this.workspaceEpoch++;
     this.unsubscribe();
   }
 
-  private handleProjectUpdated(event: ProjectChangeEvent): void {
-    if (!event.activeProjectId) {
+  private handleWorkspaceUpdated(event: WorkspaceChangeEvent): void {
+    if (!event.activeWorkspaceId) {
       this.cancelJob();
-      this.projectEpoch++;
-      this.activeProject = undefined;
+      this.workspaceEpoch++;
+      this.activeWorkspace = undefined;
       return;
     }
-    if (event.projectId !== event.activeProjectId) return;
+    if (event.workspaceId !== event.activeWorkspaceId) return;
     if (event.kind === 'delta') {
-      const resolutions = this.activeProject?.cache?.sourceResolutions;
+      const resolutions = this.activeWorkspace?.cache?.sourceResolutions;
       for (const id of event.deletedSourceIds ?? []) {
         if (resolutions) delete resolutions[id];
         this.activeJob?.changedSources.set(id, undefined);
@@ -152,13 +157,13 @@ export class CitationEnrichmentService {
     }
     if (!event.snapshot) return;
     if (
-      this.activeProject?.projectId !== event.projectId ||
-      this.activeProject.path !== event.snapshot.path
+      this.activeWorkspace?.workspaceId !== event.workspaceId ||
+      this.activeWorkspace.path !== event.snapshot.path
     ) {
       this.cancelJob();
-      this.projectEpoch++;
-      this.activeProject = {
-        projectId: event.projectId,
+      this.workspaceEpoch++;
+      this.activeWorkspace = {
+        workspaceId: event.workspaceId,
         path: event.snapshot.path,
       };
     }
@@ -166,13 +171,13 @@ export class CitationEnrichmentService {
 
   private cancelJob(): void {
     if (!this.activeJob) return;
-    const { projectId, controller } = this.activeJob;
+    const { workspaceId, controller } = this.activeJob;
     this.activeJob = undefined;
     controller.abort();
     this.options.onStatusUpdated?.({
-      projectId,
+      workspaceId,
       state: 'idle',
-      enrichedAt: this.activeProject?.cache?.lastEnrichedAt,
+      enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
     });
   }
 
@@ -196,40 +201,40 @@ export class CitationEnrichmentService {
     }
   }
 
-  private async ensureProjectCache(
-    projectId: string,
+  private async ensureWorkspaceCache(
+    workspaceId: string,
     root: string,
   ): Promise<CitationEnrichmentCache> {
-    const epoch = this.projectEpoch;
+    const epoch = this.workspaceEpoch;
     await this.cacheWrites.get(root);
     if (
-      this.activeProject?.projectId === projectId &&
-      this.activeProject.path === root &&
-      this.activeProject.cache
+      this.activeWorkspace?.workspaceId === workspaceId &&
+      this.activeWorkspace.path === root &&
+      this.activeWorkspace.cache
     ) {
-      return this.activeProject.cache;
+      return this.activeWorkspace.cache;
     }
     const cache = await loadCacheFromDisk(root);
-    const location = await this.options.projects.getActiveProjectLocation();
+    const location = await this.options.workspaces.getActiveWorkspaceLocation();
     if (
-      epoch === this.projectEpoch &&
-      location?.projectId === projectId &&
+      epoch === this.workspaceEpoch &&
+      location?.workspaceId === workspaceId &&
       location.path === root
     ) {
-      this.activeProject = { projectId, path: root, cache };
+      this.activeWorkspace = { workspaceId, path: root, cache };
     }
     return cache;
   }
 
   async readActiveCache(): Promise<CitationEnrichmentCache | null> {
-    const location = await this.options.projects.getActiveProjectLocation();
+    const location = await this.options.workspaces.getActiveWorkspaceLocation();
     if (!location) return null;
-    const epoch = this.projectEpoch;
-    const cache = await this.ensureProjectCache(
-      location.projectId,
+    const epoch = this.workspaceEpoch;
+    const cache = await this.ensureWorkspaceCache(
+      location.workspaceId,
       location.path,
     );
-    return epoch === this.projectEpoch ? cache : null;
+    return epoch === this.workspaceEpoch ? cache : null;
   }
 
   private async isFullNoscoAvailable(): Promise<boolean> {
@@ -245,12 +250,12 @@ export class CitationEnrichmentService {
     force?: boolean;
     focusSourceId?: string;
   }): Promise<CitationEnrichmentStatusEvent> {
-    const epoch = this.projectEpoch;
-    const project = await this.options.projects.getActiveProjectContext();
-    if (epoch !== this.projectEpoch)
-      throw new Error('The active project changed.');
-    if (!project) {
-      throw new Error('Open a project first.');
+    const epoch = this.workspaceEpoch;
+    const workspace = await this.options.workspaces.getActiveWorkspaceContext();
+    if (epoch !== this.workspaceEpoch)
+      throw new Error('The active workspace changed.');
+    if (!workspace) {
+      throw new Error('Open a workspace first.');
     }
 
     this.cancelJob();
@@ -258,7 +263,7 @@ export class CitationEnrichmentService {
     const controller = new AbortController();
     const { signal } = controller;
     this.activeJob = {
-      projectId: project.projectId,
+      workspaceId: workspace.workspaceId,
       generation,
       controller,
       changedSources: new Map(),
@@ -267,7 +272,7 @@ export class CitationEnrichmentService {
     const isCurrent = () =>
       !signal.aborted &&
       this.activeJob?.generation === generation &&
-      this.activeJob.projectId === project.projectId;
+      this.activeJob.workspaceId === workspace.workspaceId;
 
     if (!(await this.isFullNoscoAvailable())) {
       if (this.activeJob?.generation === generation) {
@@ -279,9 +284,9 @@ export class CitationEnrichmentService {
     }
     if (!isCurrent()) {
       return {
-        projectId: project.projectId,
+        workspaceId: workspace.workspaceId,
         state: 'idle',
-        enrichedAt: this.activeProject?.cache?.lastEnrichedAt,
+        enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
       };
     }
 
@@ -296,15 +301,15 @@ export class CitationEnrichmentService {
     };
 
     emit({
-      projectId: project.projectId,
+      workspaceId: workspace.workspaceId,
       state: 'enriching',
-      message: 'Resolving project papers…',
+      message: 'Resolving workspace papers…',
     });
 
     try {
-      const existingCache = await this.ensureProjectCache(
-        project.projectId,
-        project.path,
+      const existingCache = await this.ensureWorkspaceCache(
+        workspace.workspaceId,
+        workspace.path,
       );
       // Work on a deep clone so canceling mid-run leaves prior cache intact.
       const working: CitationEnrichmentCache = structuredClone(existingCache);
@@ -317,10 +322,10 @@ export class CitationEnrichmentService {
       const force = Boolean(options?.force);
       const now = new Date().toISOString();
 
-      // Step A: Resolve project sources to OpenAlex works.
+      // Step A: Resolve workspace sources to OpenAlex works.
       const sourcesToResolve = options?.focusSourceId
-        ? project.sources.filter((s) => s.id === options.focusSourceId)
-        : project.sources;
+        ? workspace.sources.filter((s) => s.id === options.focusSourceId)
+        : workspace.sources;
       const doiSources: Array<{ source: SourceItem; doi: string; fp: string }> =
         [];
       const metadataSources: Array<{ source: SourceItem; fp: string }> = [];
@@ -398,16 +403,16 @@ export class CitationEnrichmentService {
 
       if (!isCurrent()) {
         return {
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'idle',
           enrichedAt: existingCache.lastEnrichedAt,
         };
       }
 
-      // Collect resolved project OpenAlex IDs.
-      const resolvedProjectIds: string[] = [];
+      // Collect resolved workspace OpenAlex IDs.
+      const resolvedWorkspaceIds: string[] = [];
       let focusOpenAlexId: string | undefined;
-      for (const source of project.sources) {
+      for (const source of workspace.sources) {
         const alias = normalizeOpenAlexId(source.openAlexId);
         const res = working.sourceResolutions[source.id];
         const oaId =
@@ -417,24 +422,25 @@ export class CitationEnrichmentService {
             ? normalizeOpenAlexId(res.openAlexId)
             : undefined);
         if (oaId) {
-          resolvedProjectIds.push(oaId);
+          resolvedWorkspaceIds.push(oaId);
           if (source.id === options?.focusSourceId) focusOpenAlexId = oaId;
         }
       }
 
-      // Step B: Enrich top missing local references & project referenced_works.
+      // Step B: Enrich top missing local references & workspace referenced_works.
       emit({
-        projectId: project.projectId,
+        workspaceId: workspace.workspaceId,
         state: 'enriching',
         message: 'Enriching referenced papers…',
       });
-      const baseGraph = await this.options.projectIndex.getVisualCitationGraph(
-        working,
-        project.projectId,
-      );
+      const baseGraph =
+        await this.options.workspaceIndex.getVisualCitationGraph(
+          working,
+          workspace.workspaceId,
+        );
       if (!isCurrent()) {
         return {
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'idle',
           enrichedAt: existingCache.lastEnrichedAt,
         };
@@ -446,11 +452,11 @@ export class CitationEnrichmentService {
             (node) =>
               node.kind === 'external' &&
               (!options?.focusSourceId ||
-                node.citedByProjectIds.includes(options.focusSourceId)),
+                node.citedByWorkspaceIds.includes(options.focusSourceId)),
           )
           .sort((a, b) =>
             a.kind === 'external' && b.kind === 'external'
-              ? b.citedByProjectIds.length - a.citedByProjectIds.length
+              ? b.citedByWorkspaceIds.length - a.citedByWorkspaceIds.length
               : 0,
           );
 
@@ -485,7 +491,8 @@ export class CitationEnrichmentService {
             continue;
           const doi = lookupDoiForCandidate(node);
           const eligibleForMetadata =
-            node.citedByProjectIds.length >= 2 || project.sources.length <= 3;
+            node.citedByWorkspaceIds.length >= 2 ||
+            workspace.sources.length <= 3;
           if (doi) {
             if (extWithDoi.length < MAX_EXTERNAL_REF_DOI_FETCH) {
               extWithDoi.push({
@@ -565,15 +572,17 @@ export class CitationEnrichmentService {
         }
       }
 
-      // Fetch OpenAlex facts for shared referenced_works of project sources (helps PDF-less sources).
+      // Fetch OpenAlex facts for shared referenced_works of workspace sources (helps PDF-less sources).
       const refFreq = new Map<string, number>();
-      const resolvedProjectIdSet = new Set(resolvedProjectIds);
-      const refSeeds = focusOpenAlexId ? [focusOpenAlexId] : resolvedProjectIds;
+      const resolvedWorkspaceIdSet = new Set(resolvedWorkspaceIds);
+      const refSeeds = focusOpenAlexId
+        ? [focusOpenAlexId]
+        : resolvedWorkspaceIds;
       for (const oaId of refSeeds) {
         const fact = working.works[oaId];
         if (!fact) continue;
         for (const refId of fact.referencedWorkIds) {
-          if (resolvedProjectIdSet.has(refId)) continue;
+          if (resolvedWorkspaceIdSet.has(refId)) continue;
           refFreq.set(refId, (refFreq.get(refId) ?? 0) + 1);
         }
       }
@@ -593,10 +602,10 @@ export class CitationEnrichmentService {
       // Step C: Bounded forward / derivative citation discovery.
       const discoverySeeds = focusOpenAlexId
         ? [focusOpenAlexId]
-        : resolvedProjectIds;
+        : resolvedWorkspaceIds;
       if (discoverySeeds.length) {
         emit({
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'enriching',
           message: 'Finding citing papers…',
         });
@@ -609,7 +618,7 @@ export class CitationEnrichmentService {
         }
         const key = focusOpenAlexId
           ? `focus:${focusOpenAlexId}`
-          : PROJECT_WIDE_DISCOVERY_KEY;
+          : WORKSPACE_WIDE_DISCOVERY_KEY;
         working.discoveries[key] = {
           seedIds: [...discoverySeeds].sort(),
           ...(focusOpenAlexId ? { focusOpenAlexId } : {}),
@@ -621,14 +630,14 @@ export class CitationEnrichmentService {
 
       if (!isCurrent()) {
         return {
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'idle',
           enrichedAt: existingCache.lastEnrichedAt,
         };
       }
 
       working.lastEnrichedAt = now;
-      await this.serializeCache(project.path, async () => {
+      await this.serializeCache(workspace.path, async () => {
         if (!isCurrent()) return;
         for (const [id, fingerprint] of this.activeJob?.changedSources ?? []) {
           if (
@@ -637,18 +646,18 @@ export class CitationEnrichmentService {
           )
             delete working.sourceResolutions[id];
         }
-        await saveCacheToDisk(project.path, working);
+        await saveCacheToDisk(workspace.path, working);
         if (isCurrent()) {
-          this.activeProject = {
-            projectId: project.projectId,
-            path: project.path,
+          this.activeWorkspace = {
+            workspaceId: workspace.workspaceId,
+            path: workspace.path,
             cache: working,
           };
         }
       });
       if (!isCurrent()) {
         return {
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'idle',
           enrichedAt: existingCache.lastEnrichedAt,
         };
@@ -656,25 +665,25 @@ export class CitationEnrichmentService {
 
       this.activeJob = undefined;
       return emit({
-        projectId: project.projectId,
+        workspaceId: workspace.workspaceId,
         state: 'idle',
         enrichedAt: working.lastEnrichedAt,
       });
     } catch (error) {
       if (signal.aborted || this.activeJob?.generation !== generation) {
         return {
-          projectId: project.projectId,
+          workspaceId: workspace.workspaceId,
           state: 'idle',
-          enrichedAt: this.activeProject?.cache?.lastEnrichedAt,
+          enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
         };
       }
       this.activeJob = undefined;
       const message = error instanceof Error ? error.message : String(error);
       return emit({
-        projectId: project.projectId,
+        workspaceId: workspace.workspaceId,
         state: 'error',
         error: message,
-        enrichedAt: this.activeProject?.cache?.lastEnrichedAt,
+        enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
       });
     }
   }

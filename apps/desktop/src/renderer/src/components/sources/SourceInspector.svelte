@@ -23,12 +23,12 @@
   let draft = $state(sourceDraft(initial));
   let selected = $state([...initial.collectionIds]);
   let busy = $state(false);
-  let collections = $derived(workbench.project.collections);
-  let projectSources = $derived(workbench.project.sourcesById);
+  let collections = $derived(workbench.workspace.collections);
+  let workspaceSources = $derived(workbench.workspace.sourcesById);
   let citedBy = $derived.by(() => {
     const papers = new Map<SourceItem, Set<number>>();
     for (const entry of workbench.semantic.citationGraph?.citedBySource[source.id] ?? []) {
-      const paper = projectSources.get(entry.citingSourceId);
+      const paper = workspaceSources.get(entry.citingSourceId);
       if (!paper) continue;
       const pages = papers.get(paper) ?? new Set<number>();
       for (const context of entry.contexts) {
@@ -40,7 +40,7 @@
   });
   let cites = $derived([...new Set(
     (workbench.semantic.citationGraph?.referencesBySource[source.id] ?? []).flatMap(({ matchedSourceId }) => {
-      const paper = matchedSourceId && projectSources.get(matchedSourceId);
+      const paper = matchedSourceId && workspaceSources.get(matchedSourceId);
       return paper && paper.id !== source.id ? [paper] : [];
     }),
   )]);
@@ -147,7 +147,7 @@
 
   async function perform(action: () => Promise<void>) {
     busy = true;
-    await workbench.project.run(action);
+    await workbench.workspace.run(action);
     busy = false;
   }
 
@@ -156,16 +156,16 @@
   }
 
   async function copy(value: string, message: string) {
-    await workbench.project.run(async () => {
+    await workbench.workspace.run(async () => {
       await navigator.clipboard.writeText(value);
-      workbench.project.notify(message, 'success');
+      workbench.workspace.notify(message, 'success');
     });
   }
 
   async function consolidate() {
     const result = await window.ziegel.sources.consolidate(source.id);
-    if (!result?.upgraded) workbench.project.notify('Metadata already up to date');
-    else workbench.project.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
+    if (!result?.upgraded) workbench.workspace.notify('Metadata already up to date');
+    else workbench.workspace.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
   }
 
   const files = $derived(sourceAttachments(source));
@@ -177,10 +177,10 @@
     const api = window.ziegel.sources;
     return [
       { label: 'Open in split pane', action: () => workbench.layout.openTab({ kind: 'reader', sourceId: id, attachmentSha256: hash }, { target: 'sibling' }) },
-      { label: 'Copy attachment link', action: () => void copy(buildSourceLink(id, { projectId: workbench.project.snapshot?.project.meta.id, attachmentSha256: hash }), 'Attachment link copied') },
-      { label: 'Open externally', action: () => void workbench.project.run(() => api.openAttachmentExternal(id, hash)) },
-      { label: 'Reveal in folder', action: () => void workbench.project.run(() => api.revealAttachment(id, hash)) },
-      { label: 'Set as primary', disabled: hash === source.attachments[0]?.sha256, action: () => void workbench.project.run(() => api.changeAttachment(id, hash, 'primary')) },
+      { label: 'Copy attachment link', action: () => void copy(buildSourceLink(id, { workspaceId: workbench.workspace.snapshot?.workspace.meta.id, attachmentSha256: hash }), 'Attachment link copied') },
+      { label: 'Open externally', action: () => void workbench.workspace.run(() => api.openAttachmentExternal(id, hash)) },
+      { label: 'Reveal in folder', action: () => void workbench.workspace.run(() => api.revealAttachment(id, hash)) },
+      { label: 'Set as primary', disabled: hash === source.attachments[0]?.sha256, action: () => void workbench.workspace.run(() => api.changeAttachment(id, hash, 'primary')) },
       { label: 'Rename…', action: () => modals.prompt({
         title: 'Rename attachment', label: 'Display name', initial: name ?? '', actionLabel: 'Rename',
         async action(value) {
@@ -190,7 +190,7 @@
       }) },
       { label: 'Detach…', destructive: true, action: () => modals.prompt({
         title: 'Detach attachment?', actionLabel: 'Detach', destructive: true,
-        message: () => `Remove ${name ? `“${name}”` : 'the primary attachment'} from this source? The project copy will be deleted unless another source uses it.`,
+        message: () => `Remove ${name ? `“${name}”` : 'the primary attachment'} from this source? The workspace copy will be deleted unless another source uses it.`,
         warning: () => source.highlights.some(item => item.attachmentSha256 === hash)
           ? 'Highlights will be kept. Reattach this exact file to open their locations again.' : undefined,
         async action() {
@@ -275,16 +275,16 @@
       <Button disabled={busy} onclick={() => modals.createNoteFromSource(source.id)}><BookPlus size={14} strokeWidth={1.75} /> Create note from source…</Button>
     </div>
     {#if citedBy.length}
-      <section aria-label="Cited by in this project" class="grid grid-cols-1 gap-1 border-t pt-2">
-        <h2 class="text-xs font-medium">Cited by in this project</h2>
+      <section aria-label="Cited by in this workspace" class="grid grid-cols-1 gap-1 border-t pt-2">
+        <h2 class="text-xs font-medium">Cited by in this workspace</h2>
         {#each citedBy as { paper, pages } (paper.id)}
           {@render citationRow(paper, pages)}
         {/each}
       </section>
     {/if}
     {#if cites.length}
-      <section aria-label="Cites in this project" class="grid grid-cols-1 gap-1 border-t pt-2">
-        <h2 class="text-xs font-medium">Cites in this project</h2>
+      <section aria-label="Cites in this workspace" class="grid grid-cols-1 gap-1 border-t pt-2">
+        <h2 class="text-xs font-medium">Cites in this workspace</h2>
         {#each cites as paper (paper.id)}
           {@render citationRow(paper, [])}
         {/each}

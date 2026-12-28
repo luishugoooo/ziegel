@@ -1,0 +1,13 @@
+# Sync & collaboration
+
+Every Ziegel workspace is a folder on your computer. You can work offline, back it up however you like or track it with Git, since your Markdown notes and Typst drafts are plain text files.
+
+## Write with a coauthor
+
+With [Ziegel Sync](/pricing), open the workspace menu and choose *Share / Sync workspace… → Share workspace*. Pick *Editor* if your coauthor will edit alongside you, or *Viewer* for read-only access.
+
+Choose *Copy link* or *Short code* and send it to them; they can paste either into *Join synced workspace…* from their workspace menu. Guests never need a paid subscription.
+
+## Restore an earlier draft
+
+With a synced note or Typst file open, run *File history…* from [workspace search](/docs/search). Select an earlier version to read through it before deciding whether to restore anything.

@@ -1,20 +1,20 @@
 import { sourceAttachment } from '@ziegel/shared';
 import { LayoutStore } from './layout.svelte';
-import { errorMessage, ProjectStore } from './project.svelte';
 import { SemanticStore, sameCitationFields } from './semantic.svelte';
 import { SourcesStore } from './sources.svelte';
 import { TypstStore } from './typst.svelte';
+import { errorMessage, WorkspaceStore } from './workspace.svelte';
 
-export { errorMessage } from './project.svelte';
 export type { AttachmentConflict, ConflictAction } from './sources.svelte';
+export { errorMessage } from './workspace.svelte';
 
 import type { NoscoBBox } from '@ziegel/shared';
-import type { HostedProject } from '@ziegel-app/sync-protocol';
+import type { HostedWorkspace } from '@ziegel-app/sync-protocol';
 import type {
-  ProjectChangeEvent,
-  ProjectSnapshot,
   SyncAccount,
   SyncStatus,
+  WorkspaceChangeEvent,
+  WorkspaceSnapshot,
 } from '../../../../shared/ipc';
 import {
   type OpenTab,
@@ -40,31 +40,31 @@ export interface ReaderJumpLocation {
 }
 
 class Workbench {
-  readonly project: ProjectStore = new ProjectStore(
+  readonly workspace: WorkspaceStore = new WorkspaceStore(
     async () => {
       await this.layout.flushTabSaves(this.layout.allTabs);
       return this.layout.confirmClose(this.layout.allTabs);
     },
     (snapshot) => this.acceptSnapshot(snapshot),
   );
-  readonly layout = new LayoutStore(this.project);
-  readonly semantic = new SemanticStore(this.project, this.layout);
+  readonly layout = new LayoutStore(this.workspace);
+  readonly semantic = new SemanticStore(this.workspace, this.layout);
   readonly sources = new SourcesStore(
-    this.project,
+    this.workspace,
     this.layout,
     () => this.syncStatus,
     () => this.syncAccount,
   );
-  readonly typst = new TypstStore(this.project, this.layout);
+  readonly typst = new TypstStore(this.workspace, this.layout);
 
   syncAccount = $state.raw<SyncAccount | null>(null);
   syncStatus = $state.raw<SyncStatus>({ state: 'unlinked' });
   syncProgress = $state.raw<SyncStatus['progress']>();
-  syncRemoteProjectId = $derived(this.syncStatus.remoteProjectId);
-  remoteProjects = $state.raw<HostedProject[]>([]);
-  openingRemoteProjectId = $state<string | null>(null);
-  private remoteProjectRequest = 0;
-  private lastRemoteProjectsFetch = 0;
+  syncRemoteWorkspaceId = $derived(this.syncStatus.remoteWorkspaceId);
+  remoteWorkspaces = $state.raw<HostedWorkspace[]>([]);
+  openingRemoteWorkspaceId = $state<string | null>(null);
+  private remoteWorkspaceRequest = 0;
+  private lastRemoteWorkspacesFetch = 0;
   private initialLoadDone?: () => void;
   private initialLoad = new Promise<void>((resolve) => {
     this.initialLoadDone = resolve;
@@ -74,45 +74,45 @@ class Workbench {
   connect() {
     const api = window.ziegel;
     let connected = true;
-    let receivedProject = false;
+    let receivedWorkspace = false;
     let receivedSyncStatus = false;
-    let hydrationProject: string | undefined;
+    let hydrationWorkspace: string | undefined;
     let hydrationRequest = 0;
-    let queuedDeltas: ProjectChangeEvent[] = [];
+    let queuedDeltas: WorkspaceChangeEvent[] = [];
 
     function clearHydration() {
       hydrationRequest++;
-      hydrationProject = undefined;
+      hydrationWorkspace = undefined;
       queuedDeltas = [];
     }
 
-    const offProject = api.events.onProjectUpdated((event) => {
+    const offWorkspace = api.events.onWorkspaceUpdated((event) => {
       if (
-        event.projectId !== event.activeProjectId &&
+        event.workspaceId !== event.activeWorkspaceId &&
         !('kind' in event && event.kind === 'closed')
       )
         return;
-      receivedProject = true;
-      const previous = this.project.snapshot?.project.meta;
+      receivedWorkspace = true;
+      const previous = this.workspace.snapshot?.workspace.meta;
       if ('kind' in event && event.kind === 'delta') {
-        const revision = this.project.revision;
+        const revision = this.workspace.revision;
         const isCurrent =
-          this.project.snapshot?.project.meta.id === event.projectId;
+          this.workspace.snapshot?.workspace.meta.id === event.workspaceId;
         if (isCurrent && revision !== undefined && event.revision <= revision)
           return;
-        if (hydrationProject === event.projectId) {
+        if (hydrationWorkspace === event.workspaceId) {
           queuedDeltas.push(event);
         } else if (
           isCurrent &&
           (revision === undefined || event.revision === revision + 1)
         ) {
-          const next = this.project.applyDelta(event);
+          const next = this.workspace.applyDelta(event);
           if (next) this.acceptSnapshot(next, event);
         } else {
-          hydrationProject = event.projectId;
+          hydrationWorkspace = event.workspaceId;
           queuedDeltas = [event];
           const request = ++hydrationRequest;
-          void api.projects
+          void api.workspaces
             .getActive()
             .then((snapshot) => {
               if (!connected || request !== hydrationRequest) return;
@@ -120,11 +120,12 @@ class Workbench {
                 (left, right) => left.revision - right.revision,
               );
               clearHydration();
-              if (snapshot?.project.meta.id !== event.projectId) return;
-              const currentRevision = this.project.revision ?? 0;
+              if (snapshot?.workspace.meta.id !== event.workspaceId) return;
+              const currentRevision = this.workspace.revision ?? 0;
               const snapshotRevision = snapshot.revision ?? 0;
               if (
-                this.project.snapshot?.project.meta.id === event.projectId &&
+                this.workspace.snapshot?.workspace.meta.id ===
+                  event.workspaceId &&
                 currentRevision > snapshotRevision
               )
                 return;
@@ -140,8 +141,8 @@ class Workbench {
               );
               this.acceptSnapshot(snapshot, undefined, renames, typstUpdates);
               for (const delta of queued) {
-                if (delta.revision <= (this.project.revision ?? 0)) continue;
-                const next = this.project.applyDelta(delta);
+                if (delta.revision <= (this.workspace.revision ?? 0)) continue;
+                const next = this.workspace.applyDelta(delta);
                 if (next) this.acceptSnapshot(next, delta);
               }
             })
@@ -152,7 +153,7 @@ class Workbench {
         }
       } else {
         const renames =
-          event.snapshot?.project.meta.id === hydrationProject
+          event.snapshot?.workspace.meta.id === hydrationWorkspace
             ? queuedDeltas.flatMap((delta) =>
                 delta.revision <= (event.snapshot?.revision ?? 0)
                   ? (delta.renamedPaths ?? [])
@@ -160,7 +161,7 @@ class Workbench {
               )
             : [];
         const typstUpdates =
-          event.snapshot?.project.meta.id === hydrationProject
+          event.snapshot?.workspace.meta.id === hydrationWorkspace
             ? queuedDeltas.flatMap((delta) =>
                 delta.revision <= (event.snapshot?.revision ?? 0)
                   ? (delta.updatedTypstFiles ?? [])
@@ -176,13 +177,13 @@ class Workbench {
         );
       }
       if (
-        previous?.id !== event.activeProjectId ||
-        previous?.name !== this.project.snapshot?.project.meta.name
+        previous?.id !== event.activeWorkspaceId ||
+        previous?.name !== this.workspace.snapshot?.workspace.meta.name
       )
-        void this.project.refreshRecents();
+        void this.workspace.refreshRecents();
     });
     const offNote = api.events.onNoteUpdated((event) => {
-      if (event.projectId === this.project.snapshot?.project.meta.id) {
+      if (event.workspaceId === this.workspace.snapshot?.workspace.meta.id) {
         const id = this.layout.findTabLocation(`note:${event.path}`)?.tab
           .instanceId;
         if (id && event.content !== null && this.layout.isTabMounted(id))
@@ -190,7 +191,8 @@ class Workbench {
       }
     });
     const offIndex = api.events.onPdfIndexUpdated((event) => {
-      if (event.projectId !== this.project.snapshot?.project.meta.id) return;
+      if (event.workspaceId !== this.workspace.snapshot?.workspace.meta.id)
+        return;
       this.semantic.indexUpdated(event.sourceId, event.index);
     });
     const offNosco = api.events.onNoscoAvailabilityUpdated?.((availability) => {
@@ -198,7 +200,7 @@ class Workbench {
     });
     const offEnrichment = api.events.onCitationEnrichmentUpdated?.((event) => {
       if (
-        event.projectId !== this.project.snapshot?.project.meta.id ||
+        event.workspaceId !== this.workspace.snapshot?.workspace.meta.id ||
         !this.semantic.noscoFullAvailable
       )
         return;
@@ -208,26 +210,31 @@ class Workbench {
       }
     });
     const offUpgraded = api.events.onSourceUpgraded((event) => {
-      if (event.projectId === this.project.snapshot?.project.meta.id)
-        this.project.notify(`Metadata upgraded via ${event.provider}`, 'info');
+      if (event.workspaceId === this.workspace.snapshot?.workspace.meta.id)
+        this.workspace.notify(
+          `Metadata upgraded via ${event.provider}`,
+          'info',
+        );
     });
     const offPdfFetch = api.events.onPdfFetchStatus((event) => {
-      if (event.projectId !== this.project.snapshot?.project.meta.id) return;
+      if (event.workspaceId !== this.workspace.snapshot?.workspace.meta.id)
+        return;
       this.sources.pdfFetchStatus[event.sourceId] = event;
       if (event.status === 'attached') {
-        const title = this.project.sourcesById.get(event.sourceId)?.title;
-        this.project.notify(
+        const title = this.workspace.sourcesById.get(event.sourceId)?.title;
+        this.workspace.notify(
           title ? `Attached PDF to ${title}` : 'PDF attached',
           'success',
         );
       }
     });
     const offDiagnostics = api.events.onTypstDiagnostics((event) => {
-      if (event.projectId === this.project.snapshot?.project.meta.id)
+      if (event.workspaceId === this.workspace.snapshot?.workspace.meta.id)
         this.typst.setDiagnostics(event.path, event.diagnostics);
     });
     const offShowDocument = api.events.onTypstShowDocument((event) => {
-      if (event.projectId !== this.project.snapshot?.project.meta.id) return;
+      if (event.workspaceId !== this.workspace.snapshot?.workspace.meta.id)
+        return;
       const focusedIsPreview =
         this.layout.focusedPane.activeId?.startsWith('typst-preview:') ?? false;
       const matchingIndex = this.layout.panes.findIndex(
@@ -255,45 +262,45 @@ class Workbench {
       }
     });
     const offPreview = api.events.onTypstPreviewStatus((event) => {
-      if (event.projectId === this.project.snapshot?.project.meta.id)
+      if (event.workspaceId === this.workspace.snapshot?.workspace.meta.id)
         this.typst.setPreviewStatus(event.path, event);
     });
     const offSyncAccount = api.events.onSyncAccountUpdated?.((account) => {
       this.syncAccount = account;
-      if (account.user) void this.refreshRemoteProjects(true);
+      if (account.user) void this.refreshRemoteWorkspaces(true);
       else {
-        this.remoteProjectRequest++;
-        this.remoteProjects = [];
+        this.remoteWorkspaceRequest++;
+        this.remoteWorkspaces = [];
       }
     });
     const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
       receivedSyncStatus = true;
       const linkChanged =
-        this.syncStatus.remoteProjectId !== status.remoteProjectId;
+        this.syncStatus.remoteWorkspaceId !== status.remoteWorkspaceId;
       this.applySyncStatus(status);
       if (linkChanged && this.syncAccount?.user) {
-        void this.refreshRemoteProjects(true);
+        void this.refreshRemoteWorkspaces(true);
       }
     });
     const onFocus = () => {
-      if (this.syncAccount?.user) void this.refreshRemoteProjects();
+      if (this.syncAccount?.user) void this.refreshRemoteWorkspaces();
     };
     const onVisibility = () => {
       if (!document.hidden && this.syncAccount?.user)
-        void this.refreshRemoteProjects();
+        void this.refreshRemoteWorkspaces();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     const remoteRefreshTimer = setInterval(() => {
       if (!document.hidden && this.syncAccount?.user)
-        void this.refreshRemoteProjects(true);
+        void this.refreshRemoteWorkspaces(true);
     }, 30_000);
     void api.sync
       ?.getAccount()
       .then((account) => {
         if (!connected) return;
         this.syncAccount = account;
-        if (account.user) void this.refreshRemoteProjects(true);
+        if (account.user) void this.refreshRemoteWorkspaces(true);
       })
       .catch(() => {});
     void api.sync
@@ -302,24 +309,24 @@ class Workbench {
         if (connected && !receivedSyncStatus) this.applySyncStatus(status);
       })
       .catch(() => {});
-    void api.projects
+    void api.workspaces
       .getActive()
       .then((snapshot) => {
-        if (connected && !receivedProject) this.acceptSnapshot(snapshot);
+        if (connected && !receivedWorkspace) this.acceptSnapshot(snapshot);
       })
       .catch((error) => {
-        if (connected) this.project.error = errorMessage(error);
+        if (connected) this.workspace.error = errorMessage(error);
       })
       .finally(() => {
-        if (connected) this.project.loading = false;
+        if (connected) this.workspace.loading = false;
         this.initialLoadDone?.();
         this.initialLoadDone = undefined;
       });
-    void this.project.refreshRecents();
+    void this.workspace.refreshRecents();
     void this.semantic.refreshNoscoAvailability();
     return () => {
       connected = false;
-      offProject();
+      offWorkspace();
       offNote();
       offIndex();
       offNosco?.();
@@ -327,8 +334,8 @@ class Workbench {
       offUpgraded();
       offPdfFetch();
       this.semantic.disconnect();
-      this.project.clearToasts();
-      this.remoteProjectRequest++;
+      this.workspace.clearToasts();
+      this.remoteWorkspaceRequest++;
       offDiagnostics();
       offShowDocument();
       offPreview();
@@ -347,8 +354,8 @@ class Workbench {
     if (
       prev.state === next.state &&
       prev.reason === next.reason &&
-      prev.projectId === next.projectId &&
-      prev.remoteProjectId === next.remoteProjectId &&
+      prev.workspaceId === next.workspaceId &&
+      prev.remoteWorkspaceId === next.remoteWorkspaceId &&
       prev.role === next.role &&
       prev.blobPolicy === next.blobPolicy
     ) {
@@ -358,14 +365,14 @@ class Workbench {
   }
 
   private acceptSnapshot(
-    snapshot: ProjectSnapshot | null,
-    delta?: ProjectChangeEvent,
+    snapshot: WorkspaceSnapshot | null,
+    delta?: WorkspaceChangeEvent,
     renames = delta?.renamedPaths ?? [],
     typstUpdates = delta?.updatedTypstFiles ?? [],
   ) {
-    const previous = this.project.snapshot;
+    const previous = this.workspace.snapshot;
     const switched =
-      previous?.project.meta.id !== snapshot?.project.meta.id ||
+      previous?.workspace.meta.id !== snapshot?.workspace.meta.id ||
       previous?.path !== snapshot?.path;
     let sourcesChanged = switched;
     if (switched) {
@@ -373,7 +380,7 @@ class Workbench {
         snapshot,
         this.semantic.noscoFullStatus !== 'unavailable',
       );
-      this.project.generation++;
+      this.workspace.generation++;
       this.sources.reset();
       this.typst.reset();
       this.semantic.reset();
@@ -395,7 +402,7 @@ class Workbench {
         for (const id of delta.deletedSourceIds ?? []) {
           this.semantic.invalidateIndex(id);
         }
-        const previousById = this.project.sourcesById;
+        const previousById = this.workspace.sourcesById;
         for (const after of delta.upsertedSources ?? []) {
           const before = previousById.get(after.id);
           if (!before || !sameCitationFields(before, after))
@@ -410,11 +417,12 @@ class Workbench {
         }
       } else {
         const sources = new Map(
-          snapshot.project.sources.map((source) => [source.id, source]),
+          snapshot.workspace.sources.map((source) => [source.id, source]),
         );
         sourcesChanged =
-          previous.project.sources.length !== snapshot.project.sources.length;
-        for (const before of previous.project.sources) {
+          previous.workspace.sources.length !==
+          snapshot.workspace.sources.length;
+        for (const before of previous.workspace.sources) {
           const after = sources.get(before.id);
           if (!after || !sameCitationFields(before, after))
             sourcesChanged = true;
@@ -428,7 +436,7 @@ class Workbench {
         }
       }
     }
-    this.project.commitSnapshot(snapshot, {
+    this.workspace.commitSnapshot(snapshot, {
       citationSourcesChanged: sourcesChanged,
     });
     if (snapshot && sourcesChanged) {
@@ -438,112 +446,112 @@ class Workbench {
     }
   }
 
-  async refreshRemoteProjects(force = false) {
+  async refreshRemoteWorkspaces(force = false) {
     if (!this.syncAccount?.user) {
-      this.remoteProjectRequest++;
-      this.remoteProjects = [];
+      this.remoteWorkspaceRequest++;
+      this.remoteWorkspaces = [];
       return;
     }
     const now = Date.now();
-    if (!force && now - this.lastRemoteProjectsFetch < 3_000) return;
-    this.lastRemoteProjectsFetch = now;
-    const request = ++this.remoteProjectRequest;
+    if (!force && now - this.lastRemoteWorkspacesFetch < 3_000) return;
+    this.lastRemoteWorkspacesFetch = now;
+    const request = ++this.remoteWorkspaceRequest;
     try {
-      const projects = await window.ziegel.sync?.listRemoteProjects?.();
+      const workspaces = await window.ziegel.sync?.listRemoteWorkspaces?.();
       if (
-        this.remoteProjectRequest === request &&
+        this.remoteWorkspaceRequest === request &&
         this.syncAccount?.user &&
-        Array.isArray(projects)
+        Array.isArray(workspaces)
       ) {
-        this.remoteProjects = projects;
+        this.remoteWorkspaces = workspaces;
       }
     } catch {
       // Keep the last known list while offline or transiently unreachable.
     }
   }
 
-  async openRemoteProject(remoteProjectId: string) {
-    if (this.project.loading) return false;
-    this.openingRemoteProjectId = remoteProjectId;
+  async openRemoteWorkspace(remoteWorkspaceId: string) {
+    if (this.workspace.loading) return false;
+    this.openingRemoteWorkspaceId = remoteWorkspaceId;
     try {
-      const opened = await this.project.changeProject(() =>
-        window.ziegel.sync.openRemoteProject({ remoteProjectId }),
+      const opened = await this.workspace.changeWorkspace(() =>
+        window.ziegel.sync.openRemoteWorkspace({ remoteWorkspaceId }),
       );
       if (opened) {
-        this.remoteProjects = this.remoteProjects.filter(
-          (entry) => entry.id !== remoteProjectId,
+        this.remoteWorkspaces = this.remoteWorkspaces.filter(
+          (entry) => entry.id !== remoteWorkspaceId,
         );
       }
-      void this.refreshRemoteProjects(true);
+      void this.refreshRemoteWorkspaces(true);
       return opened;
     } finally {
-      if (this.openingRemoteProjectId === remoteProjectId) {
-        this.openingRemoteProjectId = null;
+      if (this.openingRemoteWorkspaceId === remoteWorkspaceId) {
+        this.openingRemoteWorkspaceId = null;
       }
     }
   }
 
-  async deleteRemoteProject(remoteProjectId: string, name?: string) {
-    if (this.project.loading) return false;
-    return this.project.run(async () => {
-      const deleted = await window.ziegel.sync.deleteRemoteProject(
-        remoteProjectId,
+  async deleteRemoteWorkspace(remoteWorkspaceId: string, name?: string) {
+    if (this.workspace.loading) return false;
+    return this.workspace.run(async () => {
+      const deleted = await window.ziegel.sync.deleteRemoteWorkspace(
+        remoteWorkspaceId,
         name,
       );
       if (deleted) {
-        this.remoteProjects = this.remoteProjects.filter(
-          (entry) => entry.id !== remoteProjectId,
+        this.remoteWorkspaces = this.remoteWorkspaces.filter(
+          (entry) => entry.id !== remoteWorkspaceId,
         );
-        void this.refreshRemoteProjects(true);
+        void this.refreshRemoteWorkspaces(true);
       }
       return deleted;
     });
   }
 
-  private async waitForProjectTransition() {
+  private async waitForWorkspaceTransition() {
     await this.initialLoad;
-    await this.project.waitForTransition();
+    await this.workspace.waitForTransition();
   }
 
   openDeepLinkSource(target: {
     sourceId: string;
-    projectId?: string;
+    workspaceId?: string;
     page?: number;
     highlightId?: string;
     attachmentSha256?: string;
   }): Promise<boolean> {
     const run = this.deepLinkSourceQueue.then(async () => {
-      await this.waitForProjectTransition();
-      const targetProjectId = target.projectId;
+      await this.waitForWorkspaceTransition();
+      const targetWorkspaceId = target.workspaceId;
       if (
-        targetProjectId &&
-        this.project.snapshot?.project.meta.id !== targetProjectId
+        targetWorkspaceId &&
+        this.workspace.snapshot?.workspace.meta.id !== targetWorkspaceId
       ) {
-        const opened = await this.project.changeProject(() =>
-          window.ziegel.projects.openRecent(targetProjectId),
+        const opened = await this.workspace.changeWorkspace(() =>
+          window.ziegel.workspaces.openRecent(targetWorkspaceId),
         );
         if (!opened) return false;
       }
-      if (!this.project.snapshot) {
-        this.project.notify('Open a project to view that source.', 'info');
+      if (!this.workspace.snapshot) {
+        this.workspace.notify('Open a workspace to view that source.', 'info');
         return false;
       }
-      let source = this.project.sourcesById.get(target.sourceId);
+      let source = this.workspace.sourcesById.get(target.sourceId);
       if (!source) {
-        const latest = await window.ziegel.projects
+        const latest = await window.ziegel.workspaces
           .getActive()
           .catch(() => null);
         if (
           latest &&
-          latest.project.meta.id === this.project.snapshot.project.meta.id
+          latest.workspace.meta.id === this.workspace.snapshot.workspace.meta.id
         ) {
           this.acceptSnapshot(latest);
-          source = this.project.sourcesById.get(target.sourceId);
+          source = this.workspace.sourcesById.get(target.sourceId);
         }
       }
       if (!source) {
-        this.project.notify(
-          'Could not find that source in the project.',
+        this.workspace.notify(
+          'Could not find that source in the workspace.',
           'info',
         );
         return false;
@@ -582,7 +590,7 @@ class Workbench {
     location: ReaderJumpLocation,
     options: OpenTabOptions = {},
   ) {
-    const source = this.project.sourcesById.get(sourceId);
+    const source = this.workspace.sourcesById.get(sourceId);
     const highlight = source?.highlights.find(
       ({ id }) => id === location.highlightId,
     );
@@ -592,7 +600,7 @@ class Workbench {
       attachmentSha256 &&
       (!source || !sourceAttachment(source, attachmentSha256))
     ) {
-      this.project.notify(
+      this.workspace.notify(
         'Original attachment unavailable. Reattach the file to open this location.',
         'info',
       );
@@ -611,14 +619,14 @@ class Workbench {
   }
 
   async renameNote(from: string, to: string): Promise<boolean> {
-    if (from === to || !this.project.snapshot || this.project.loading)
+    if (from === to || !this.workspace.snapshot || this.workspace.loading)
       return false;
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     const tab = this.layout.findTabLocation(`note:${from}`)?.tab;
     return this.layout.mutateFiles(tab ? [tab] : [], async () => {
-      if (generation !== this.project.generation) return false;
+      if (generation !== this.workspace.generation) return false;
       const renamed = await window.ziegel.notes.rename(from, to);
-      if (generation !== this.project.generation) return false;
+      if (generation !== this.workspace.generation) return false;
       this.layout.remapNotePath(from, renamed.path);
       return true;
     });

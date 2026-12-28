@@ -15,38 +15,45 @@ import {
   type SyncStorageAdapter,
   TextCrdtDoc,
 } from '../src/index.js';
-import { project } from './data.js';
+import { workspace } from './data.js';
 
 const note = 'note';
-const key = (projectId: string, docId: string) =>
-  JSON.stringify([projectId, docId]);
+const key = (workspaceId: string, docId: string) =>
+  JSON.stringify([workspaceId, docId]);
 
 class MemoryStorage implements SyncStorageAdapter {
   readonly documents = new Map<string, DurableDocument>();
   readonly outbox = new Map<string, OutboxEntry[]>();
   beforeSave?: (docId: string) => Promise<void>;
 
-  async loadDocument(projectId: string, docId: string) {
-    return this.documents.get(key(projectId, docId));
+  async loadDocument(workspaceId: string, docId: string) {
+    return this.documents.get(key(workspaceId, docId));
   }
 
-  async saveDocument(projectId: string, docId: string, value: DurableDocument) {
+  async saveDocument(
+    workspaceId: string,
+    docId: string,
+    value: DurableDocument,
+  ) {
     await this.beforeSave?.(docId);
-    this.documents.set(key(projectId, docId), value);
+    this.documents.set(key(workspaceId, docId), value);
   }
 
-  async appendOutbox(projectId: string, entry: OutboxEntry) {
-    this.outbox.set(projectId, [...(this.outbox.get(projectId) ?? []), entry]);
+  async appendOutbox(workspaceId: string, entry: OutboxEntry) {
+    this.outbox.set(workspaceId, [
+      ...(this.outbox.get(workspaceId) ?? []),
+      entry,
+    ]);
   }
 
-  async listOutbox(projectId: string) {
-    return [...(this.outbox.get(projectId) ?? [])];
+  async listOutbox(workspaceId: string) {
+    return [...(this.outbox.get(workspaceId) ?? [])];
   }
 
-  async removeOutbox(projectId: string, id: string) {
+  async removeOutbox(workspaceId: string, id: string) {
     this.outbox.set(
-      projectId,
-      (this.outbox.get(projectId) ?? []).filter(
+      workspaceId,
+      (this.outbox.get(workspaceId) ?? []).filter(
         (entry) => entry.clientOpId !== id,
       ),
     );
@@ -84,7 +91,7 @@ function harness(
   const pendingWork: number[] = [];
   const errors: unknown[] = [];
   const client = new SyncClient({
-    projectId: project.meta.id,
+    workspaceId: workspace.meta.id,
     clientId: 'test-client',
     appVersion: '0.1.0',
     storage,
@@ -114,7 +121,7 @@ const welcome: Frame<'welcome'> = {
   loroFormatVersion: 1,
   historyGeneration: 'gen-1',
   role: 'editor',
-  projectId: project.meta.id,
+  workspaceId: workspace.meta.id,
   serverTime: 1,
   limits: { maxFrameBytes: 100_000, maxBlobBytes: 100_000 },
 };
@@ -176,11 +183,11 @@ async function catchUpMeta(socket: Socket, meta: MetaCrdtDoc, afterSeq = 0) {
 
 test('catches up server metadata before flushing or projecting, and fences newer schemas', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const base = meta.versionVector();
-  meta.setProjectMeta({ name: 'My offline edit' });
+  meta.setWorkspaceMeta({ name: 'My offline edit' });
   await h.client.enqueue(META_DOC_ID, meta.exportUpdates(base), 'offline');
-  const serverMeta = MetaCrdtDoc.bootstrap(project, []);
+  const serverMeta = MetaCrdtDoc.bootstrap(workspace, []);
   const serverBase = serverMeta.versionVector();
   try {
     const socket = await connect(h);
@@ -188,7 +195,8 @@ test('catches up server metadata before flushing or projecting, and fences newer
     socket.receive(snapshot(META_DOC_ID, 1, serverMeta.exportSnapshot()));
     await until(
       () =>
-        h.storage.documents.get(key(welcome.projectId, META_DOC_ID))?.seq === 1,
+        h.storage.documents.get(key(welcome.workspaceId, META_DOC_ID))?.seq ===
+        1,
     );
     expect(h.client.state.status).toBe('catching-up');
     expect(socket.frames('update')).toHaveLength(0);
@@ -202,7 +210,7 @@ test('catches up server metadata before flushing or projecting, and fences newer
     expect(socket.frames('update')).toHaveLength(0);
     expect(h.projected).toEqual([]);
     expect(
-      (await h.storage.listOutbox(welcome.projectId)).map(
+      (await h.storage.listOutbox(welcome.workspaceId)).map(
         (entry) => entry.clientOpId,
       ),
     ).toEqual(['offline']);
@@ -213,7 +221,7 @@ test('catches up server metadata before flushing or projecting, and fences newer
 
 test('live schema fencing persists the cursor but suppresses projection and further writes', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   try {
     const socket = await connect(h);
     await catchUpMeta(socket, meta);
@@ -225,7 +233,8 @@ test('live schema fencing persists the cursor but suppresses projection and furt
     expect(h.projected).toEqual([META_DOC_ID]);
     await until(
       () =>
-        h.storage.documents.get(key(welcome.projectId, META_DOC_ID))?.seq === 2,
+        h.storage.documents.get(key(welcome.workspaceId, META_DOC_ID))?.seq ===
+        2,
     );
     await expect(
       h.client.enqueue(META_DOC_ID, meta.exportUpdates(base)),
@@ -251,9 +260,9 @@ test('wire and Loro compatibility are checked before any subscription', async ()
 
 test('persists cursors only after durable contiguity and resumes after a gap', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const base = meta.versionVector();
-  meta.setProjectMeta({ name: 'Changed' });
+  meta.setWorkspaceMeta({ name: 'Changed' });
   let release: (() => void) | undefined;
   let entered = false;
   h.storage.beforeSave = async () => {
@@ -268,7 +277,7 @@ test('persists cursors only after durable contiguity and resumes after a gap', a
     await until(() => entered);
     expect(h.projected).toEqual([]);
     expect(
-      await h.storage.loadDocument(welcome.projectId, META_DOC_ID),
+      await h.storage.loadDocument(welcome.workspaceId, META_DOC_ID),
     ).toBeUndefined();
     release?.();
     await until(() => h.client.state.status === 'ready');
@@ -276,7 +285,7 @@ test('persists cursors only after durable contiguity and resumes after a gap', a
     await until(() => h.errors.length === 1);
     expect(String(h.errors[0])).toContain('sequence gap');
     expect(
-      (await h.storage.loadDocument(welcome.projectId, META_DOC_ID))?.seq,
+      (await h.storage.loadDocument(welcome.workspaceId, META_DOC_ID))?.seq,
     ).toBe(1);
     await until(() => h.sockets.length === 2);
     const reconnect = h.sockets[1];
@@ -292,7 +301,7 @@ test('persists cursors only after durable contiguity and resumes after a gap', a
 
 test('lazy subscriptions, role downgrade, and revocation preserve unsent edits', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const local = new TextCrdtDoc(note);
   local.text.insert(0, 'retained');
   try {
@@ -321,7 +330,7 @@ test('lazy subscriptions, role downgrade, and revocation preserve unsent edits',
       note,
     )) as TextCrdtDoc;
     expect(reconstructed.text.toString()).toBe('retained');
-    expect(await h.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+    expect(await h.storage.listOutbox(welcome.workspaceId)).toHaveLength(1);
   } finally {
     h.client.stop();
   }
@@ -330,12 +339,12 @@ test('lazy subscriptions, role downgrade, and revocation preserve unsent edits',
 test('offline edits and idempotent retries converge across history-preserving server compaction', async () => {
   const a = harness();
   const b = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const server = new TextCrdtDoc(note);
   server.text.insert(0, 'Shared');
   const initial = server.exportSnapshot();
   for (const h of [a, b]) {
-    await h.storage.saveDocument(welcome.projectId, note, {
+    await h.storage.saveDocument(welcome.workspaceId, note, {
       historyGeneration: welcome.historyGeneration,
       seq: 1,
       snapshot: initial,
@@ -370,7 +379,7 @@ test('offline edits and idempotent retries converge across history-preserving se
     });
     // ACK can precede the echo. Simulate losing the connection and ACK's in-memory receipt.
     await b.client.subscribe(note);
-    expect(await b.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+    expect(await b.storage.listOutbox(welcome.workspaceId)).toHaveLength(1);
     expect(b.pendingWork.at(-1)).toBe(1);
     b.client.stop();
     const compacted = server.exportSnapshot();
@@ -412,13 +421,15 @@ test('offline edits and idempotent retries converge across history-preserving se
       duplicate: true,
     });
     for (const h of [a, b]) {
-      await until(() => h.storage.outbox.get(welcome.projectId)?.length === 0);
+      await until(
+        () => h.storage.outbox.get(welcome.workspaceId)?.length === 0,
+      );
       const local = (await h.client.loadLocalDocument(note)) as TextCrdtDoc;
       expect(h.pendingWork.at(-1)).toBe(0);
       expect(local.text.toString()).toBe('A Shared B');
-      expect((await h.storage.loadDocument(welcome.projectId, note))?.seq).toBe(
-        3,
-      );
+      expect(
+        (await h.storage.loadDocument(welcome.workspaceId, note))?.seq,
+      ).toBe(3);
     }
     expect(server.text.toString()).toBe('A Shared B');
   } finally {
@@ -427,8 +438,8 @@ test('offline edits and idempotent retries converge across history-preserving se
   }
 });
 
-test('new projects validate bootstrap metadata before publishing any text', async () => {
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+test('new workspaces validate bootstrap metadata before publishing any text', async () => {
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   for (const schema of [1, 2, 3]) {
     meta.meta.set('appSchemaVersion', schema);
     const h = harness();
@@ -468,12 +479,12 @@ test('waits for blob preparation without blocking a live downgrade or losing the
     preparing.resolve();
     return pending.promise;
   });
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   try {
     const socket = await connect(h);
     await catchUpMeta(socket, meta);
     const version = meta.versionVector();
-    meta.setProjectMeta({ name: 'Unsent manifest' });
+    meta.setWorkspaceMeta({ name: 'Unsent manifest' });
     await h.client.enqueue(
       META_DOC_ID,
       meta.exportUpdates(version),
@@ -491,7 +502,7 @@ test('waits for blob preparation without blocking a live downgrade or losing the
     pending.resolve();
     await h.client.drain();
     expect(socket.frames('update')).toHaveLength(0);
-    expect(await h.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+    expect(await h.storage.listOutbox(welcome.workspaceId)).toHaveLength(1);
 
     socket.receive({ type: 'role_changed', role: 'editor' });
     await until(() => socket.frames('update').length === 1);
@@ -504,7 +515,7 @@ test('waits for blob preparation without blocking a live downgrade or losing the
 
 test('pipelines catch-up subscriptions, avoids quota_exceeded reconnect loops, and blocks causal chains on oversized ops', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   for (let i = 0; i < 10; i++) await h.client.subscribe(`doc-${i}`);
   try {
     const socket = await connect(h, {
@@ -526,17 +537,17 @@ test('pipelines catch-up subscriptions, avoids quota_exceeded reconnect loops, a
 
     // Oversized op for doc-0 blocks doc-0's subsequent op while doc-1 still sends.
     const big = new Uint8Array(5000);
-    await h.storage.appendOutbox(welcome.projectId, {
+    await h.storage.appendOutbox(welcome.workspaceId, {
       docId: 'doc-0',
       clientOpId: 'too-big',
       payload: big,
     });
-    await h.storage.appendOutbox(welcome.projectId, {
+    await h.storage.appendOutbox(welcome.workspaceId, {
       docId: 'doc-0',
       clientOpId: 'dependent',
       payload: Uint8Array.of(1),
     });
-    await h.storage.appendOutbox(welcome.projectId, {
+    await h.storage.appendOutbox(welcome.workspaceId, {
       docId: 'doc-1',
       clientOpId: 'ok-op',
       payload: Uint8Array.of(2),
@@ -545,7 +556,9 @@ test('pipelines catch-up subscriptions, avoids quota_exceeded reconnect loops, a
     await until(() => socket.frames('update').length === 1);
     expect(socket.frames('update')[0].clientOpId).toBe('ok-op');
     expect(
-      (await h.storage.listOutbox(welcome.projectId)).map((e) => e.clientOpId),
+      (await h.storage.listOutbox(welcome.workspaceId)).map(
+        (e) => e.clientOpId,
+      ),
     ).toEqual(['too-big', 'dependent', 'ok-op']);
 
     // quota_exceeded keeps the socket connected instead of reconnecting in a loop.
@@ -570,7 +583,7 @@ test('prioritizes open docs first and paces ready-time subscribe bursts under th
   const storage = new MemoryStorage();
   const sockets: Socket[] = [];
   const client = new SyncClient({
-    projectId: project.meta.id,
+    workspaceId: workspace.meta.id,
     clientId: 'priority-client',
     appVersion: '0.1.0',
     storage,
@@ -582,7 +595,7 @@ test('prioritizes open docs first and paces ready-time subscribe bursts under th
     },
   });
   const h = { client, storage, sockets, states: [], errors: [], projected: [] };
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   for (let i = 0; i < 6; i++) await client.subscribe(`bg-${i}`);
   await client.subscribe('open-doc', { priority: true });
   try {
@@ -620,9 +633,9 @@ test('prioritizes open docs first and paces ready-time subscribe bursts under th
     // Burst of 50 ready-time subscribes coalesces into a single outbox scan.
     let outboxScans = 0;
     const origListOutbox = storage.listOutbox.bind(storage);
-    storage.listOutbox = async (projectId: string) => {
+    storage.listOutbox = async (workspaceId: string) => {
       outboxScans++;
-      return origListOutbox(projectId);
+      return origListOutbox(workspaceId);
     };
     await Promise.all(
       Array.from({ length: 50 }, (_, i) => client.subscribe(`burst-${i}`)),
@@ -667,7 +680,7 @@ test('subscription_required error transitions to billing-paused without blocking
       'offline-op',
     );
     expect(opId).toBe('offline-op');
-    const outbox = await h.storage.listOutbox(welcome.projectId);
+    const outbox = await h.storage.listOutbox(welcome.workspaceId);
     expect(outbox).toHaveLength(1);
     expect(outbox[0].clientOpId).toBe('offline-op');
   } finally {
@@ -677,8 +690,8 @@ test('subscription_required error transitions to billing-paused without blocking
 
 test('restored generations keep the old replica and recover missing history before unsent edits', async () => {
   const h = harness();
-  const projectId = welcome.projectId;
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const workspaceId = welcome.workspaceId;
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const server = new TextCrdtDoc(note);
   server.text.insert(0, 'Shared');
   const previous = new TextCrdtDoc(note);
@@ -687,7 +700,7 @@ test('restored generations keep the old replica and recover missing history befo
     crypto.getRandomValues(new Uint8Array(6000)),
   ).toString('base64');
   previous.text.insert(previous.text.length, lost);
-  await h.storage.saveDocument(projectId, note, {
+  await h.storage.saveDocument(workspaceId, note, {
     historyGeneration: welcome.historyGeneration,
     seq: 2,
     snapshot: previous.exportSnapshot(),
@@ -717,7 +730,7 @@ test('restored generations keep the old replica and recover missing history befo
     socket.receive({ ...first, payload: serverBase.subarray(0, 1) });
     await h.client.drain();
     expect(
-      (await h.storage.loadDocument(projectId, note))?.historyGeneration,
+      (await h.storage.loadDocument(workspaceId, note))?.historyGeneration,
     ).toBe('gen-1');
     socket.receive(
       { ...first, chunkIndex: 1, payload: serverBase.subarray(1) },
@@ -726,7 +739,7 @@ test('restored generations keep the old replica and recover missing history befo
     await until(() => socket.frames('update').length === 1);
     expect(socket.frames('update')[0].clientOpId).not.toBe('offline');
     expect(
-      (await h.storage.loadDocument(projectId, note))?.recoverySnapshot,
+      (await h.storage.loadDocument(workspaceId, note))?.recoverySnapshot,
     ).toBeDefined();
     expect(
       ((await h.client.loadLocalDocument(note)) as TextCrdtDoc).text.toString(),
@@ -759,10 +772,10 @@ test('restored generations keep the old replica and recover missing history befo
       });
       if (entry.clientOpId === 'offline') break;
     }
-    await until(() => h.storage.outbox.get(projectId)?.length === 0);
+    await until(() => h.storage.outbox.get(workspaceId)?.length === 0);
     expect(server.text.toString()).toBe(`New branch. Shared${lost} unsent`);
     expect(
-      (await h.storage.loadDocument(projectId, note))?.recoverySnapshot,
+      (await h.storage.loadDocument(workspaceId, note))?.recoverySnapshot,
     ).toBeUndefined();
   } finally {
     h.client.stop();
@@ -772,7 +785,7 @@ test('restored generations keep the old replica and recover missing history befo
 
 test('reopening a note held for an unacknowledged edit projects it without a new catch-up', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const local = new TextCrdtDoc(note);
   local.text.insert(0, 'pending');
   try {
@@ -796,10 +809,10 @@ test('reopening a note held for an unacknowledged edit projects it without a new
 
 test('releasing a catalog note still finishes recovery after a history reset', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   const local = new TextCrdtDoc(note);
   local.text.insert(0, 'previously confirmed');
-  await h.storage.saveDocument(welcome.projectId, note, {
+  await h.storage.saveDocument(welcome.workspaceId, note, {
     historyGeneration: 'old',
     seq: 1,
     snapshot: local.exportSnapshot(),
@@ -826,7 +839,8 @@ test('releasing a catalog note still finishes recovery after a history reset', a
     );
     await h.client.drain();
     expect(
-      (await h.storage.loadDocument(welcome.projectId, note))?.recoverySnapshot,
+      (await h.storage.loadDocument(welcome.workspaceId, note))
+        ?.recoverySnapshot,
     ).toBeUndefined();
     await until(() => socket.frames('unsubscribe').length === 1);
     expect(h.errors).toEqual([]);
@@ -837,15 +851,15 @@ test('releasing a catalog note still finishes recovery after a history reset', a
   }
 });
 
-test('fences remote metadata with supported appSchemaVersion but unsupported project version', async () => {
+test('fences remote metadata with supported appSchemaVersion but unsupported workspace version', async () => {
   const h = harness();
-  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const meta = MetaCrdtDoc.bootstrap(workspace, []);
   try {
     const socket = await connect(h);
     await catchUpMeta(socket, meta);
     await until(() => h.states.at(-1)?.status === 'ready');
     const before = meta.versionVector();
-    meta.setProjectMeta({ version: 3 });
+    meta.setWorkspaceMeta({ version: 3 });
     socket.receive(update(META_DOC_ID, 2, meta.exportUpdates(before)));
     before.free();
     await until(() => h.states.at(-1)?.status === 'fenced-update-required');
@@ -858,9 +872,9 @@ test('fences remote metadata with supported appSchemaVersion but unsupported pro
 
 test('fences unsupported persisted metadata version during history recovery instead of publishing it', async () => {
   const h = harness();
-  const unsupported = MetaCrdtDoc.bootstrap(project, []);
-  unsupported.setProjectMeta({ version: 3 });
-  await h.storage.saveDocument(welcome.projectId, META_DOC_ID, {
+  const unsupported = MetaCrdtDoc.bootstrap(workspace, []);
+  unsupported.setWorkspaceMeta({ version: 3 });
+  await h.storage.saveDocument(welcome.workspaceId, META_DOC_ID, {
     historyGeneration: 'old-gen',
     seq: 1,
     snapshot: unsupported.exportSnapshot(),
@@ -887,11 +901,11 @@ test('only the first metadata update is validated while preparing bootstrap blob
     prepared.push(entry.clientOpId);
     await gate.promise;
   });
-  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const doc = MetaCrdtDoc.bootstrap(workspace, []);
   const initial = doc.exportUpdates();
   const base = doc.versionVector();
   try {
-    doc.setProjectMeta({ name: 'Second edit' });
+    doc.setWorkspaceMeta({ name: 'Second edit' });
     await h.client.enqueue(META_DOC_ID, initial, 'first');
     await h.client.enqueue(META_DOC_ID, doc.exportUpdates(base), 'second');
     const socket = await connect(h);
@@ -923,7 +937,7 @@ test('only the first metadata update is validated while preparing bootstrap blob
 
 test('a failed local import releases the temporary metadata document', async () => {
   const h = harness();
-  await h.storage.saveDocument(project.meta.id, META_DOC_ID, {
+  await h.storage.saveDocument(workspace.meta.id, META_DOC_ID, {
     seq: 1,
     snapshot: Uint8Array.of(42),
   });

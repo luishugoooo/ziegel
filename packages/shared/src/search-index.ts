@@ -303,7 +303,7 @@ interface NoteChunks {
   embeds: Map<string, number | undefined>;
 }
 
-export class ProjectSearchIndex {
+export class WorkspaceSearchIndex {
   private readonly sources = new Map<string, SourceChunks>();
   private readonly notes = new Map<string, NoteChunks>();
   private readonly uses = new Map<string, Set<string>>();

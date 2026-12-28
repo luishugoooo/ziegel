@@ -58,9 +58,9 @@
   $effect(() => {
     const path = filePath;
     void revision;
-    const projectKey = untrack(() => workbench.project.projectKey);
-    const session = `${projectKey}\0${path}`;
-    const isCurrentProject = () => workbench.project.projectKey === projectKey;
+    const workspaceKey = untrack(() => workbench.workspace.workspaceKey);
+    const session = `${workspaceKey}\0${path}`;
+    const isCurrentWorkspace = () => workbench.workspace.workspaceKey === workspaceKey;
     let active = true;
     let started = false;
     const api = window.ziegel.typst;
@@ -69,24 +69,24 @@
     const previousClose = closingPreviews.get(session);
     const start = (async () => {
       await previousClose;
-      if (!active || !isCurrentProject()) return;
+      if (!active || !isCurrentWorkspace()) return;
       started = true;
       sessionStarted = true;
       const result = await api.previewStart(path);
       if (
         active &&
-        isCurrentProject() &&
+        isCurrentWorkspace() &&
         untrack(() => previewUrl) !== result.url
       ) {
         resetView(result.url);
       }
     })().catch(() => {
-      if (active && isCurrentProject() && workbench.typst.previewStatus[path]?.status !== 'ready') startFailed = true;
+      if (active && isCurrentWorkspace() && workbench.typst.previewStatus[path]?.status !== 'ready') startFailed = true;
     });
     return () => {
       active = false;
       const close = start.then(async () => {
-        if (started && isCurrentProject()) await api.previewKill(path);
+        if (started && isCurrentWorkspace()) await api.previewKill(path);
       }).catch(console.error);
       closingPreviews.set(session, close);
       void close.then(() => {

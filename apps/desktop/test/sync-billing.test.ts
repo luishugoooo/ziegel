@@ -6,7 +6,7 @@ import {
   decodeFrame,
   encodeFrame,
   type Frame,
-  type HostedProject,
+  type HostedWorkspace,
   LORO_BINARY_FORMAT_VERSION,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
@@ -57,19 +57,19 @@ function startBillingMockServer() {
   let cancelAfterResponse = false;
   let checkoutUrlOverride: string | undefined;
   let holdFirstMe: PromiseWithResolvers<void> | undefined;
-  const projects = new Map<string, HostedProject>();
-  const sockets = new Set<Bun.ServerWebSocket<{ projectId: string }>>();
+  const workspaces = new Map<string, HostedWorkspace>();
+  const sockets = new Set<Bun.ServerWebSocket<{ workspaceId: string }>>();
   const docUpdates = new Map<string, Frame<'update'>[]>();
 
-  const server = Bun.serve<{ projectId: string }>({
+  const server = Bun.serve<{ workspaceId: string }>({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(request, srv) {
       const url = new URL(request.url);
       if (url.pathname === '/v1/ws') {
-        const projectId = url.searchParams.get('ticket') ?? '';
-        if (!projectId) return new Response('Unauthorized', { status: 401 });
-        if (srv.upgrade(request, { data: { projectId } })) return;
+        const workspaceId = url.searchParams.get('ticket') ?? '';
+        if (!workspaceId) return new Response('Unauthorized', { status: 401 });
+        if (srv.upgrade(request, { data: { workspaceId } })) return;
         return new Response('Upgrade failed', { status: 400 });
       }
       if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
@@ -141,7 +141,7 @@ function startBillingMockServer() {
         });
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
-        const body = (await request.json()) as { projectId: string };
+        const body = (await request.json()) as { workspaceId: string };
         if (ticketStatus === 402) {
           return Response.json(
             {
@@ -152,15 +152,15 @@ function startBillingMockServer() {
           );
         }
         return Response.json({
-          ticket: body.projectId,
+          ticket: body.workspaceId,
           expiresAt: new Date(Date.now() + 30_000).toISOString(),
         });
       }
-      if (url.pathname === '/v1/projects' && request.method === 'POST') {
+      if (url.pathname === '/v1/workspaces' && request.method === 'POST') {
         const body = (await request.json()) as { name: string };
         const now = new Date().toISOString();
-        const hosted: HostedProject = {
-          id: `remote-${projects.size + 1}`,
+        const hosted: HostedWorkspace = {
+          id: `remote-${workspaces.size + 1}`,
           name: body.name,
           role: 'owner',
           createdAt: now,
@@ -168,12 +168,12 @@ function startBillingMockServer() {
           encryption: 'none',
           syncAvailability: billing.entitled ? 'active' : 'billing_paused',
         };
-        projects.set(hosted.id, hosted);
+        workspaces.set(hosted.id, hosted);
         return Response.json(hosted);
       }
-      const projMatch = /^\/v1\/projects\/([^/]+)$/.exec(url.pathname);
+      const projMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
       if (projMatch && request.method === 'GET') {
-        const hosted = projects.get(projMatch[1]);
+        const hosted = workspaces.get(projMatch[1]);
         if (!hosted) {
           return Response.json(
             { code: 'not_found', message: 'Not found' },
@@ -185,9 +185,8 @@ function startBillingMockServer() {
           syncAvailability: billing.entitled ? 'active' : 'billing_paused',
         });
       }
-      const blobMatch = /^\/v1\/projects\/([^/]+)\/blobs\/([a-f0-9]{64})$/.exec(
-        url.pathname,
-      );
+      const blobMatch =
+        /^\/v1\/workspaces\/([^/]+)\/blobs\/([a-f0-9]{64})$/.exec(url.pathname);
       if (blobMatch) {
         if (request.method === 'HEAD') {
           return new Response(null, { status: blobHeadStatus });
@@ -225,7 +224,7 @@ function startBillingMockServer() {
               loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
               historyGeneration: 'test-generation',
               role: 'owner',
-              projectId: ws.data.projectId,
+              workspaceId: ws.data.workspaceId,
               serverTime: Date.now(),
               limits: { maxFrameBytes: 1_048_576, maxBlobBytes: 268_435_456 },
             }),
@@ -290,8 +289,8 @@ function startBillingMockServer() {
       holdFirstMe = gate;
       return gate;
     },
-    seedProject(hosted: HostedProject) {
-      projects.set(hosted.id, hosted);
+    seedWorkspace(hosted: HostedWorkspace) {
+      workspaces.set(hosted.id, hosted);
     },
     broadcastSubscriptionRequired() {
       const frame: Frame = {
@@ -440,13 +439,13 @@ describe('SyncService billing lifecycle', () => {
   test('402 ticket/WS/blob HEAD pause sync without detaching local link, preserve billing across profile edits, block paused clones, and reconnect on billing return', async () => {
     const server = startBillingMockServer();
     const root = await makeTempDir('ziegel-billing-');
-    const projectsDir = join(root, 'projects');
+    const workspacesDir = join(root, 'workspaces');
     const registryDir = join(root, 'registry');
     const openedUrls: string[] = [];
     const statuses: SyncStatus[] = [];
     const { manager, sync: service } = createSyncHarness(
       registryDir,
-      projectsDir,
+      workspacesDir,
       {
         endpointOverride: server.url,
         openExternal: async (url) => {
@@ -456,7 +455,7 @@ describe('SyncService billing lifecycle', () => {
       },
     );
     cleanups.push(async () => {
-      await manager.closeProject();
+      await manager.closeWorkspace();
       await service.dispose();
     });
 
@@ -485,12 +484,12 @@ describe('SyncService billing lifecycle', () => {
       'https://billing.stripe.com/p/session/bps_1',
     ]);
 
-    // Share a project and verify it connects
-    const created = await manager.createProject(
-      join(projectsDir, 'paper'),
+    // Share a workspace and verify it connects
+    const created = await manager.createWorkspace(
+      join(workspacesDir, 'paper'),
       'Billing Paper',
     );
-    await service.shareActiveProject();
+    await service.shareActiveWorkspace();
     await waitFor(() =>
       statuses.some((status) => status.state === 'ready' && !status.progress),
     );
@@ -537,8 +536,8 @@ describe('SyncService billing lifecycle', () => {
     await waitFor(() => service.getStatus().state === 'billing-paused');
     expect(await new DiskSyncStorage(created.path).peekConfig()).toBeDefined();
 
-    // Opening a remote project with syncAvailability: 'billing_paused' fails BEFORE creating staging folders
-    server.seedProject({
+    // Opening a remote workspace with syncAvailability: 'billing_paused' fails BEFORE creating staging folders
+    server.seedWorkspace({
       id: 'remote-paused',
       name: 'Paused Cloud Paper',
       role: 'owner',
@@ -547,11 +546,11 @@ describe('SyncService billing lifecycle', () => {
       encryption: 'none',
       syncAvailability: 'billing_paused',
     });
-    const beforeEntries = await readdir(projectsDir);
+    const beforeEntries = await readdir(workspacesDir);
     await expect(
-      service.openRemoteProject({ remoteProjectId: 'remote-paused' }),
+      service.openRemoteWorkspace({ remoteWorkspaceId: 'remote-paused' }),
     ).rejects.toThrow(/restore billing/i);
-    const afterEntries = await readdir(projectsDir);
+    const afterEntries = await readdir(workspacesDir);
     expect(afterEntries).toEqual(beforeEntries);
     expect(statuses.some((s) => s.state === 'revoked')).toBe(false);
 
@@ -603,7 +602,7 @@ test('portal return waits for a delayed cancellation while still entitled', asyn
   const root = await makeTempDir('ziegel-portal-');
   const { sync } = createSyncHarness(
     join(root, 'registry'),
-    join(root, 'projects'),
+    join(root, 'workspaces'),
     { endpointOverride: server.url },
   );
   cleanups.push(() => sync.dispose());

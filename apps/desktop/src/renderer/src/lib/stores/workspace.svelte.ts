@@ -8,15 +8,15 @@ import { buildAcademicAllowlist } from '@ziegel/editor/writing';
 import type {
   Collection,
   NoteSummary,
-  ProjectRegistryEntry,
   SourceItem,
   TypstAssetSummary,
   TypstFileSummary,
   TypstFolderSummary,
+  WorkspaceRegistryEntry,
 } from '@ziegel/shared';
 import type {
-  ProjectChangeEvent,
-  ProjectSnapshot,
+  WorkspaceChangeEvent,
+  WorkspaceSnapshot,
 } from '../../../../shared/ipc';
 
 const noteLinkCollator = new Intl.Collator();
@@ -80,30 +80,32 @@ function sameNoteLinkMetadata(
   return true;
 }
 
-export class ProjectStore {
+export class WorkspaceStore {
   constructor(
     private readonly beforeChange: () => Promise<boolean>,
-    private readonly acceptSnapshot: (snapshot: ProjectSnapshot | null) => void,
+    private readonly acceptSnapshot: (
+      snapshot: WorkspaceSnapshot | null,
+    ) => void,
   ) {}
-  private activeProjectTransition: Promise<unknown> | null = null;
+  private activeWorkspaceTransition: Promise<unknown> | null = null;
 
   async waitForTransition() {
-    while (this.activeProjectTransition) await this.activeProjectTransition;
+    while (this.activeWorkspaceTransition) await this.activeWorkspaceTransition;
   }
 
   get revision() {
     return this.snapshot?.revision;
   }
 
-  async closeProject() {
-    await this.changeProject(async () => {
-      await window.ziegel.projects.close();
+  async closeWorkspace() {
+    await this.changeWorkspace(async () => {
+      await window.ziegel.workspaces.close();
       return undefined;
     });
   }
 
-  async changeProject(
-    action: () => Promise<ProjectSnapshot | null | undefined>,
+  async changeWorkspace(
+    action: () => Promise<WorkspaceSnapshot | null | undefined>,
   ) {
     if (this.loading) return false;
     this.loading = true;
@@ -114,7 +116,7 @@ export class ProjectStore {
         const snapshot = await action();
         if (
           snapshot &&
-          (this.snapshot?.project.meta.id !== snapshot.project.meta.id ||
+          (this.snapshot?.workspace.meta.id !== snapshot.workspace.meta.id ||
             this.snapshot.path !== snapshot.path)
         ) {
           this.acceptSnapshot(snapshot);
@@ -130,16 +132,16 @@ export class ProjectStore {
         this.loading = false;
       }
     })();
-    this.activeProjectTransition = transition;
+    this.activeWorkspaceTransition = transition;
     void transition.finally(() => {
-      if (this.activeProjectTransition === transition) {
-        this.activeProjectTransition = null;
+      if (this.activeWorkspaceTransition === transition) {
+        this.activeWorkspaceTransition = null;
       }
     });
     return transition;
   }
 
-  #snapshot = $state.raw<ProjectSnapshot | null>(null);
+  #snapshot = $state.raw<WorkspaceSnapshot | null>(null);
   sources = $state.raw<SourceItem[]>([]);
   citationSources = $state.raw<SourceItem[]>([]);
   notes = $state.raw<NoteSummary[]>([]);
@@ -154,12 +156,12 @@ export class ProjectStore {
     return this.#snapshot;
   }
 
-  set snapshot(next: ProjectSnapshot | null) {
+  set snapshot(next: WorkspaceSnapshot | null) {
     this.commitSnapshot(next);
   }
 
   commitSnapshot(
-    next: ProjectSnapshot | null,
+    next: WorkspaceSnapshot | null,
     options?: { citationSourcesChanged?: boolean },
   ) {
     const prev = this.#snapshot;
@@ -178,12 +180,12 @@ export class ProjectStore {
     }
     const switched =
       !prev ||
-      prev.project.meta.id !== next.project.meta.id ||
+      prev.workspace.meta.id !== next.workspace.meta.id ||
       prev.path !== next.path;
-    if (switched || next.project.sources !== prev.project.sources) {
-      this.sources = next.project.sources;
+    if (switched || next.workspace.sources !== prev.workspace.sources) {
+      this.sources = next.workspace.sources;
       if (switched || options?.citationSourcesChanged !== false) {
-        this.citationSources = next.project.sources;
+        this.citationSources = next.workspace.sources;
       }
     }
     if (switched || next.notes !== prev.notes) {
@@ -201,18 +203,18 @@ export class ProjectStore {
     if (switched || next.typstFolders !== prev.typstFolders) {
       this.typstFolders = next.typstFolders;
     }
-    if (switched || next.project.collections !== prev.project.collections) {
-      this.collections = next.project.collections;
+    if (switched || next.workspace.collections !== prev.workspace.collections) {
+      this.collections = next.workspace.collections;
     }
     if (
       switched ||
-      next.project.noteCollections !== prev.project.noteCollections
+      next.workspace.noteCollections !== prev.workspace.noteCollections
     ) {
-      this.noteCollections = next.project.noteCollections;
+      this.noteCollections = next.workspace.noteCollections;
     }
   }
 
-  projectId = $derived(this.#snapshot?.project.meta.id ?? '');
+  workspaceId = $derived(this.#snapshot?.workspace.meta.id ?? '');
   sourcesById = $derived(
     new Map(this.sources.map((source) => [source.id, source])),
   );
@@ -257,24 +259,24 @@ export class ProjectStore {
           noteLinkCollator.compare(left.note.path, right.note.path),
       );
   });
-  recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
+  recentWorkspaces = $state.raw<WorkspaceRegistryEntry[]>([]);
   loading = $state(true);
   error = $state<string | null>(null);
   toasts = $state<Toast[]>([]);
   private nextToastId = 0;
   generation = 0;
   private recentRequest = 0;
-  get projectKey() {
+  get workspaceKey() {
     return this.snapshot
-      ? `${this.snapshot.project.meta.id}\0${this.snapshot.path}`
+      ? `${this.snapshot.workspace.meta.id}\0${this.snapshot.path}`
       : '';
   }
 
   async refreshRecents() {
     const request = ++this.recentRequest;
     await this.run(async () => {
-      const projects = await window.ziegel.projects.listRecent();
-      if (this.recentRequest === request) this.recentProjects = projects;
+      const workspaces = await window.ziegel.workspaces.listRecent();
+      if (this.recentRequest === request) this.recentWorkspaces = workspaces;
     });
   }
 
@@ -303,7 +305,7 @@ export class ProjectStore {
     this.toasts = this.toasts.filter((toast) => toast.id !== id);
   }
 
-  applyDelta(event: ProjectChangeEvent) {
+  applyDelta(event: WorkspaceChangeEvent) {
     const current = this.snapshot;
     if (!current) return;
     const upsert = <T>(
@@ -322,13 +324,13 @@ export class ProjectStore {
       ...current,
       ...event.typstEntries,
       revision: event.revision,
-      project: {
-        ...current.project,
+      workspace: {
+        ...current.workspace,
         ...(event.metadata
           ? { smartCollections: undefined, ...event.metadata }
           : {}),
         sources: upsert(
-          current.project.sources,
+          current.workspace.sources,
           event.upsertedSources,
           event.deletedSourceIds,
           ({ id }) => id,

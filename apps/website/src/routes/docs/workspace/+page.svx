@@ -1,15 +1,15 @@
-# Projects & split view
+# Workspaces & split view
 
-Each project gathers the papers, notes and drafts for one piece of work. For a thesis, you can keep all your chapters together in a single project and use collections to organize the sources for each chapter.
+Each workspace gathers the papers, notes and drafts for one piece of work. For a thesis, you can keep all your chapters together in a single workspace and use collections to organize the sources for each chapter.
 
 ## Read and write side by side
 
 Open a paper in *Sources* and click *Split right* above the reader, then open a note in the new pane so you can drag highlights from the PDF into your note.
 
-You can open a second paper there instead to compare two studies side by side, or drag tabs between panes to move them. If you need more room, click the sidebar toggle next to the project name to hide the sidebar.
+You can open a second paper there instead to compare two studies side by side, or drag tabs between panes to move them. If you need more room, click the sidebar toggle next to the workspace name to hide the sidebar.
 
-## Reuse a paper in another project
+## Reuse a paper in another workspace
 
-Open the project you want to copy into, open [project search](/docs/search) and run *Copy from another project…*. Pick the original project, select the papers you need and choose whether to include your highlights.
+Open the workspace you want to copy into, open [workspace search](/docs/search) and run *Copy from another workspace…*. Pick the original workspace, select the papers you need and choose whether to include your highlights.
 
-Each project keeps its own independent copy, so you can mark up a paper for a new question without changing the notes from your thesis.
+Each workspace keeps its own independent copy, so you can mark up a paper for a new question without changing the notes from your thesis.

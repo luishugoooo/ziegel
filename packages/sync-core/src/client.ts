@@ -1,4 +1,4 @@
-import { isSupportedProjectVersion } from '@ziegel/shared';
+import { isSupportedWorkspaceVersion } from '@ziegel/shared';
 import {
   DEFAULT_MAX_FRAME_BYTES,
   decodeFrame,
@@ -8,9 +8,9 @@ import {
   LORO_BINARY_FORMAT_VERSION,
   MAX_SNAPSHOT_BYTES,
   META_DOC_ID,
-  type ProjectRole,
   SUPPORTED_LORO_BINARY_FORMAT_VERSIONS,
   WIRE_PROTOCOL_VERSION,
+  type WorkspaceRole,
 } from '@ziegel-app/sync-protocol';
 import type {
   DurableDocument,
@@ -26,7 +26,7 @@ import { TextCrdtDoc } from './text-doc.js';
 
 export type SyncState =
   | { status: 'idle' | 'connecting' | 'backoff' | 'catching-up' }
-  | { status: 'ready'; role: ProjectRole }
+  | { status: 'ready'; role: WorkspaceRole }
   | {
       status:
         | 'fenced-update-required'
@@ -39,7 +39,7 @@ export type SyncState =
 export interface ReplicaCommit {
   seq: number;
   historyGeneration: string;
-  role: ProjectRole;
+  role: WorkspaceRole;
   payload?: Uint8Array;
   resetHistory?: boolean;
   clearRecovery?: boolean;
@@ -47,13 +47,13 @@ export interface ReplicaCommit {
 
 export interface ReplicaCursor {
   schemaVersion?: unknown;
-  projectVersion?: unknown;
+  workspaceVersion?: unknown;
   recoverySnapshot?: Uint8Array;
   serverVersion?: DurableDocument['serverVersion'];
 }
 
 export interface SyncClientOptions {
-  projectId: string;
+  workspaceId: string;
   clientId: string;
   appVersion: string;
   storage: SyncStorageAdapter;
@@ -294,7 +294,7 @@ export class SyncClient {
         this.state.status === 'fenced-update-required' ||
         this.state.status === 'revoked'
       ) {
-        throw new Error('Sync project is fenced or revoked');
+        throw new Error('Sync workspace is fenced or revoked');
       }
       const limit = Math.min(
         this.connection?.welcome?.limits.maxFrameBytes ??
@@ -302,7 +302,7 @@ export class SyncClient {
         DEFAULT_MAX_FRAME_BYTES,
       );
       validateOutboxEntry(entry, limit);
-      await this.options.storage.appendOutbox(this.options.projectId, entry);
+      await this.options.storage.appendOutbox(this.options.workspaceId, entry);
       const connection = this.connection;
       if (connection && this.state.status === 'ready') {
         try {
@@ -321,7 +321,7 @@ export class SyncClient {
       const document = makeDocument(docId, true);
       try {
         const record = await this.options.storage.loadDocument(
-          this.options.projectId,
+          this.options.workspaceId,
           docId,
         );
         if (record) {
@@ -329,7 +329,7 @@ export class SyncClient {
           if (record.recoverySnapshot) document.import(record.recoverySnapshot);
         }
         for (const entry of await this.options.storage.listOutbox(
-          this.options.projectId,
+          this.options.workspaceId,
         )) {
           if (entry.docId === docId) document.import(entry.payload);
         }
@@ -387,7 +387,7 @@ export class SyncClient {
 
   private async open(connection: Connection): Promise<void> {
     const socket = await this.options.openSocket(
-      this.options.projectId,
+      this.options.workspaceId,
       connection.abort.signal,
     );
     if (this.connection !== connection) {
@@ -538,7 +538,7 @@ export class SyncClient {
       return;
     }
     const record = await this.options.storage.loadDocument(
-      this.options.projectId,
+      this.options.workspaceId,
       docId,
     );
     if (this.connection !== connection) return;
@@ -632,8 +632,8 @@ export class SyncClient {
       if (frame.type !== 'welcome') throw new Error('Expected welcome');
       if (!frame.historyGeneration)
         throw new Error('Missing history generation');
-      if (frame.projectId !== this.options.projectId)
-        throw new Error('Unexpected project');
+      if (frame.workspaceId !== this.options.workspaceId)
+        throw new Error('Unexpected workspace');
       if (
         frame.wireVersion !== WIRE_PROTOCOL_VERSION ||
         !SUPPORTED_LORO_BINARY_FORMAT_VERSIONS.some(
@@ -728,13 +728,13 @@ export class SyncClient {
     const schema = subscription.cursor
       ? subscription.cursor.schemaVersion
       : (subscription.document as MetaCrdtDoc).appSchemaVersion;
-    const projectVersion = subscription.cursor
-      ? subscription.cursor.projectVersion
+    const workspaceVersion = subscription.cursor
+      ? subscription.cursor.workspaceVersion
       : (subscription.document as MetaCrdtDoc).meta.get('version');
     if (subscription.seq === 0 && schema === undefined) return true;
     if (
       isSupportedAppSchema(schema) &&
-      isSupportedProjectVersion(projectVersion)
+      isSupportedWorkspaceVersion(workspaceVersion)
     ) {
       return true;
     }
@@ -818,7 +818,7 @@ export class SyncClient {
       }
     }
     return this.options.storage.saveDocument(
-      this.options.projectId,
+      this.options.workspaceId,
       docId,
       record,
     );
@@ -918,14 +918,15 @@ export class SyncClient {
       if (!subscription || subscription.seq < seq) continue;
       if (subscription.recoveryEntry?.clientOpId === id)
         subscription.recoveryEntry = undefined;
-      else await this.options.storage.removeOutbox(this.options.projectId, id);
+      else
+        await this.options.storage.removeOutbox(this.options.workspaceId, id);
       connection.receipts.delete(id);
       clearTimeout(connection.operationTimers.get(id));
       connection.operationTimers.delete(id);
       connection.inFlight.delete(docId);
     }
     const entries = await this.options.storage.listOutbox(
-      this.options.projectId,
+      this.options.workspaceId,
     );
     if (this.connection !== connection || this.state.status !== 'ready') return;
     for (const [id, subscription] of connection.subscriptions)
@@ -1021,7 +1022,7 @@ export class SyncClient {
       this.options.onPendingWork?.(pending);
       return;
     }
-    // The first publication for a new project must establish its metadata.
+    // The first publication for a new workspace must establish its metadata.
     const meta = connection.subscriptions.get(META_DOC_ID);
     for (const [docId, subscription] of connection.subscriptions) {
       if (!subscription.caughtUp || !subscription.recoverySnapshot) continue;

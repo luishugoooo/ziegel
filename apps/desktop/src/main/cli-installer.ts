@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { atomicWrite, isMissing } from './project-files';
+import { atomicWrite, isMissing } from './workspace-files';
 
 export const ZIEGEL_CLI_SHIM_MARKER = '# ziegel-managed-cli-shim';
 

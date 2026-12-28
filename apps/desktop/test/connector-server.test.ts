@@ -4,25 +4,25 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConnectorServer } from '../src/main/connector-server';
-import { ProjectManager } from '../src/main/project-manager';
-import type { ProjectChangeEvent } from '../src/shared/ipc';
+import { WorkspaceManager } from '../src/main/workspace-manager';
+import type { WorkspaceChangeEvent } from '../src/shared/ipc';
 
 let opened: unknown[];
 let scratch: string;
 let root: string;
-let manager: ProjectManager;
+let manager: WorkspaceManager;
 let connector: ConnectorServer;
-let projectEvents: ProjectChangeEvent[];
+let workspaceEvents: WorkspaceChangeEvent[];
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-connector-test-'));
-  root = join(scratch, 'project');
-  projectEvents = [];
+  root = join(scratch, 'workspace');
+  workspaceEvents = [];
   opened = [];
-  manager = new ProjectManager({
+  manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     allowPrivatePdfHosts: true,
-    onProjectChange: (event) => projectEvents.push(event),
+    onWorkspaceChange: (event) => workspaceEvents.push(event),
   });
   connector = new ConnectorServer(manager, {
     port: 0,
@@ -47,24 +47,24 @@ function authorizedFetch(url: string, init?: RequestInit) {
 const endpoint = (path: string) => `http://127.0.0.1:${connector.port}${path}`;
 const extensionOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 
-test('only opens authenticated project source links', async () => {
+test('only opens authenticated workspace source links', async () => {
   const request = (url: string, authorized = true) =>
     (authorized ? authorizedFetch : fetch)(endpoint('/api/open-source'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: extensionOrigin },
       body: JSON.stringify({ url }),
     });
-  const link = 'ziegel://source/paper?project=research';
+  const link = 'ziegel://source/paper?workspace=research';
   expect((await request(link, false)).status).toBe(401);
   expect((await request('ziegel://join/token')).status).toBe(400);
   expect((await request('ziegel://source/paper')).status).toBe(400);
   expect(opened).toEqual([]);
   expect((await request(link)).status).toBe(200);
-  expect(opened).toEqual([{ sourceId: 'paper', projectId: 'research' }]);
+  expect(opened).toEqual([{ sourceId: 'paper', workspaceId: 'research' }]);
 });
 
-test('reports the active project and collections and imports a source with its PDF', async () => {
-  const project = await manager.createProject(root, 'Research');
+test('reports the active workspace and collections and imports a source with its PDF', async () => {
+  const workspace = await manager.createWorkspace(root, 'Research');
   const collection = await manager.addCollection({ name: 'Fieldwork' });
   const response = await authorizedFetch(endpoint('/api/status'), {
     headers: { Origin: extensionOrigin },
@@ -80,10 +80,10 @@ test('reports the active project and collections and imports a source with its P
     authenticated: true,
     canOpenSource: true,
     version: '0.1.0',
-    activeProjectId: project.project.meta.id,
-    projects: [
+    activeWorkspaceId: workspace.workspace.meta.id,
+    workspaces: [
       {
-        id: project.project.meta.id,
+        id: workspace.workspace.meta.id,
         collections: [{ id: collection.id, name: 'Fieldwork' }],
       },
     ],
@@ -113,7 +113,7 @@ test('reports the active project and collections and imports a source with its P
     const body = await imported.json();
     expect(body).toMatchObject({
       ok: true,
-      projectId: project.project.meta.id,
+      workspaceId: workspace.workspace.meta.id,
       attachedKind: 'pdf',
       source: { title: 'Field Notes', collectionIds: [collection.id] },
     });
@@ -121,15 +121,17 @@ test('reports the active project and collections and imports a source with its P
       await readFile(join(root, body.source.attachments[0].path), 'utf8'),
     ).toBe(pdfBytes);
     expect(await manager.deriveBibliography()).toContain('Field Notes');
-    expect(projectEvents.at(-1)?.upsertedSources?.[0].id).toBe(body.source.id);
+    expect(workspaceEvents.at(-1)?.upsertedSources?.[0].id).toBe(
+      body.source.id,
+    );
   } finally {
     await new Promise<void>((done) => pdf.close(() => done()));
   }
 });
 
-test('imports into a recent project without changing the active project', async () => {
-  const background = await manager.createProject(root, 'Background');
-  const current = await manager.createProject(
+test('imports into a recent workspace without changing the active workspace', async () => {
+  const background = await manager.createWorkspace(root, 'Background');
+  const current = await manager.createWorkspace(
     join(scratch, 'active'),
     'Current',
   );
@@ -137,19 +139,19 @@ test('imports into a recent project without changing the active project', async 
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      projectId: background.project.meta.id,
+      workspaceId: background.workspace.meta.id,
       source: { title: 'Background import' },
     }),
   });
   expect(response.status).toBe(201);
   await response.json();
   expect(
-    await manager.listProjectSources(background.project.meta.id),
+    await manager.listWorkspaceSources(background.workspace.meta.id),
   ).toMatchObject([{ title: 'Background import' }]);
-  expect((await manager.getActiveProject())?.project.sources).toEqual([]);
-  expect(projectEvents.at(-1)).toMatchObject({
-    projectId: background.project.meta.id,
-    activeProjectId: current.project.meta.id,
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toEqual([]);
+  expect(workspaceEvents.at(-1)).toMatchObject({
+    workspaceId: background.workspace.meta.id,
+    activeWorkspaceId: current.workspace.meta.id,
   });
 });
 
@@ -172,7 +174,7 @@ test('handles an occupied port and rejects requests from an unsupported origin',
 });
 
 test('accepts requests from Firefox extension origins', async () => {
-  await manager.createProject(root, 'Firefox Research');
+  await manager.createWorkspace(root, 'Firefox Research');
   const firefoxOrigin = 'moz-extension://12345678-1234-4123-8123-123456789abc';
   const statusResponse = await authorizedFetch(endpoint('/api/status'), {
     headers: { Origin: firefoxOrigin },
@@ -238,7 +240,7 @@ function blankPdfBytes() {
 }
 
 test('validates binary uploads and consumes each verified upload exactly once', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const wrongType = await upload('%PDF-1.7\n', 'text/plain');
   expect(wrongType.status).toBe(415);
   await wrongType.text();
@@ -281,7 +283,7 @@ test('validates binary uploads and consumes each verified upload exactly once', 
 });
 
 test('saves a PDF and its page snapshot to one source and deduplicates retries', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const pageUrl = 'https://example.org/article';
   const source = {
     title: 'Paper and appendix',
@@ -325,11 +327,13 @@ test('saves a PDF and its page snapshot to one source and deduplicates retries',
     });
     expect(saved.source.attachments).toHaveLength(2);
   }
-  expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toHaveLength(
+    1,
+  );
 });
 
 test('uploads, sanitizes, and attaches webpage snapshots via connector without PDF discovery', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const html =
     '<!doctype html><html><head><title>Article</title><script>alert(1)</script></head><body><h1>Heading</h1><p onclick="evil()">Body copy</p></body></html>';
   const uploaded = await upload(html, 'text/html; charset=utf-8', 'snapshot');
@@ -374,7 +378,7 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
   const previous = connector;
   await previous.stop();
   const attempts: Array<{ url: string; referer: string | null }> = [];
-  manager = new ProjectManager({
+  manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl: Object.assign(
       async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
@@ -406,7 +410,7 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
     version: '0.1.0',
   });
   await connector.start();
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const pdfUrl = 'https://publisher.example/paper.pdf';
   const pageUrl = 'https://publisher.example/paper';
   const failed = await importFromConnector({
@@ -434,7 +438,7 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
     attachmentError: expect.stringContaining('403'),
   });
 
-  expect((await manager.getActiveProject())?.project.sources).toEqual(
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ title: 'Paywalled work' }),
       expect.objectContaining({ title: 'Forbidden PDF', year: '2024' }),
@@ -491,9 +495,9 @@ test('removes unused uploads on stop and closeNow', async () => {
   }
 });
 
-test('CLI round trips metadata, PDF uploads, collections and comments through the live project', async () => {
+test('CLI round trips metadata, PDF uploads, collections and comments through the live workspace', async () => {
   const { runCli } = await import('@ziegel/cli');
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   async function execute(...args: string[]) {
     let stdout = '',
       stderr = '';
@@ -515,7 +519,7 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   }
   expect((await execute('status')).mode).toBe('bridge');
   await expect(execute('status', '--standalone')).rejects.toThrow(
-    'OPEN_PROJECT_CONFLICT',
+    'OPEN_WORKSPACE_CONFLICT',
   );
   const pdf = join(scratch, 'field.pdf');
   await writeFile(pdf, '%PDF-1.7\n');
@@ -558,7 +562,7 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   ).toBe(2);
   const collection = (await execute('collections', 'create', 'Methods'))
     .collection;
-  projectEvents.length = 0;
+  workspaceEvents.length = 0;
   const edited = await execute(
     'sources',
     'update',
@@ -571,7 +575,7 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   );
   expect(edited.read).toBe(true);
   expect(
-    projectEvents
+    workspaceEvents
       .flatMap((event) => event.upsertedSources ?? [])
       .filter((item) => item.id === source.id),
   ).toHaveLength(1);
@@ -607,7 +611,7 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
     highlight.id,
     '--clear-comment',
   );
-  const latest = (await manager.getActiveProject())?.project.sources.find(
+  const latest = (await manager.getActiveWorkspace())?.workspace.sources.find(
     (s) => s.id === source.id,
   );
   expect(latest?.highlights[0].annotation).toBeUndefined();
@@ -625,13 +629,15 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   expect(cleared.read).toBe(false);
   expect(cleared.source.year).toBeUndefined();
   await execute('sources', 'delete', 'survey', '--yes');
-  expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toHaveLength(
+    1,
+  );
 });
 
 test('keeps browser extension token and CLI bridge token strictly separated', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   // Browser extension token must be rejected on /api/cli/*
-  const cliWithExtToken = await authorizedFetch(endpoint('/api/cli/project'));
+  const cliWithExtToken = await authorizedFetch(endpoint('/api/cli/workspace'));
   expect(cliWithExtToken.status).toBe(401);
 
   // CLI token must be rejected on browser extension endpoints
@@ -647,14 +653,14 @@ test('keeps browser extension token and CLI bridge token strictly separated', as
       Authorization: `Bearer ${connector.cliAuthToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ url: 'ziegel://source/paper?project=research' }),
+    body: JSON.stringify({ url: 'ziegel://source/paper?workspace=research' }),
   });
   expect(extOpenWithCliToken.status).toBe(401);
 });
 
 test('CLI rejects a failed bridge authentication without writing behind the desktop', async () => {
   const { runCli } = await import('@ziegel/cli');
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   let error = '';
   const code = await runCli(
     ['sources', 'add', '--title', 'Unexpected', '--json'],
@@ -669,5 +675,7 @@ test('CLI rejects a failed bridge authentication without writing behind the desk
   );
   expect(code).toBe(1);
   expect(JSON.parse(error).code).toBe('BRIDGE_AUTH');
-  expect((await manager.getActiveProject())?.project.sources).toHaveLength(0);
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toHaveLength(
+    0,
+  );
 });

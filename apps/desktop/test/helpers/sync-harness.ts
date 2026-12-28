@@ -1,14 +1,14 @@
-import { ProjectManager } from '../../src/main/project-manager';
 import { SettingsStore } from '../../src/main/settings-store';
 import { SyncAuthStore } from '../../src/main/sync/auth-store';
 import { SyncService } from '../../src/main/sync/sync-service';
+import { WorkspaceManager } from '../../src/main/workspace-manager';
 
-type ProjectOptions = ConstructorParameters<typeof ProjectManager>[0];
+type WorkspaceOptions = ConstructorParameters<typeof WorkspaceManager>[0];
 type SyncOptions = ConstructorParameters<typeof SyncService>[0];
 
 export function createSyncHarness(
   registryDir: string,
-  projectsDir: string,
+  workspacesDir: string,
   syncOptions: Partial<
     Pick<
       SyncOptions,
@@ -19,13 +19,13 @@ export function createSyncHarness(
       | 'onNotification'
     >
   > = {},
-  projectOptions: Pick<ProjectOptions, 'onNoteUpdated'> = {},
+  workspaceOptions: Pick<WorkspaceOptions, 'onNoteUpdated'> = {},
 ) {
-  const getProjectsDir = () => projectsDir;
-  const manager = new ProjectManager({
+  const getWorkspacesDir = () => workspacesDir;
+  const manager = new WorkspaceManager({
     registryDir,
-    getProjectsDir,
-    ...projectOptions,
+    getWorkspacesDir,
+    ...workspaceOptions,
   });
   const settings = new SettingsStore(registryDir);
   const authStore = new SyncAuthStore(registryDir, {
@@ -37,7 +37,7 @@ export function createSyncHarness(
     manager,
     settings,
     authStore,
-    getProjectsDir,
+    getWorkspacesDir,
     openExternal: async () => {},
     appVersion: '0.1.0',
     ...syncOptions,

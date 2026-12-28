@@ -53,7 +53,7 @@ function makeNoscoIndex(
   );
 }
 
-test('deduplicates shared missing references across multiple project papers by DOI, arXiv, PMID, and fuzzy title', () => {
+test('deduplicates shared missing references across multiple workspace papers by DOI, arXiv, PMID, and fuzzy title', () => {
   const srcA = makeSource({
     id: 'src-a',
     title: 'Paper A',
@@ -135,17 +135,17 @@ test('deduplicates shared missing references across multiple project papers by D
     ]),
   });
 
-  const projectNodes = graph.nodes.filter((n) => n.kind === 'project');
+  const workspaceNodes = graph.nodes.filter((n) => n.kind === 'workspace');
   const externalNodes = graph.nodes.filter((n) => n.kind === 'external');
-  expect(projectNodes).toHaveLength(3);
-  expect(projectNodes.find((n) => n.id === 'src-c')).toMatchObject({
+  expect(workspaceNodes).toHaveLength(3);
+  expect(workspaceNodes.find((n) => n.id === 'src-c')).toMatchObject({
     hasPdf: false,
     hasNoscoIndex: false,
   });
   // All three shared missing works should collapse to 3 canonical external nodes, each cited by both A and B.
   expect(externalNodes).toHaveLength(3);
   for (const ext of externalNodes) {
-    expect(ext.citedByProjectIds).toEqual(['src-a', 'src-b']);
+    expect(ext.citedByWorkspaceIds).toEqual(['src-a', 'src-b']);
     expect(ext.role).toBe('prior');
   }
   expect(graph.similarityEdges.length).toBeGreaterThan(0);
@@ -340,7 +340,7 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
   });
 });
 
-test('ranks forward derivative works by distinct project overlap and bounds inter-external edges', () => {
+test('ranks forward derivative works by distinct workspace overlap and bounds inter-external edges', () => {
   const srcA = makeSource({ id: 'src-a', title: 'Seed A', doi: '10.1000/a' });
   const srcB = makeSource({ id: 'src-b', title: 'Seed B', doi: '10.1000/b' });
   const cache = createEmptyEnrichmentCache();
@@ -383,7 +383,7 @@ test('ranks forward derivative works by distinct project overlap and bounds inte
     referencedWorkIds: ['W1'],
     fetchedAt: '2026-01-01T00:00:00Z',
   };
-  cache.discoveries.project = {
+  cache.discoveries.workspace = {
     seedIds: ['W1', 'W2'],
     candidateIds: ['W20', 'W21'],
     truncated: true,
@@ -397,7 +397,7 @@ test('ranks forward derivative works by distinct project overlap and bounds inte
   );
   expect(w20).toMatchObject({
     role: 'derivative',
-    citesProjectIds: ['src-a', 'src-b'],
+    citesWorkspaceIds: ['src-a', 'src-b'],
   });
   // Inter-external edge W20 -> W10 exists (both admitted), while W10 -> W999 is excluded.
   const w10 = graph.nodes.find(
@@ -552,7 +552,7 @@ test('OpenAlex client handles batching, truncation, and rate-limit distinctions 
   ).rejects.toThrow('ECONNRESET');
 });
 
-test('reconciles enriched external clusters that match an existing project source', () => {
+test('reconciles enriched external clusters that match an existing workspace source', () => {
   const srcA = makeSource({
     id: 'src-a',
     title: 'Paper A',
@@ -719,7 +719,7 @@ test('coalesces enriched external clusters and prefers clean OpenAlex titles ove
     title: 'Parameter-Efficient Transfer Learning for NLP',
     openAlexId: 'W2913946806',
     globalCitedByCount: 8201,
-    citedByProjectIds: ['src-a', 'src-b'],
+    citedByWorkspaceIds: ['src-a', 'src-b'],
   });
 });
 

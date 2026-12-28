@@ -41,7 +41,7 @@
     X,
   } from 'lucide-svelte';
   import { device } from './bridge';
-  import type { Project } from './project';
+  import type { Workspace } from './workspace';
   import Tool from './Tool.svelte';
   const formats = [
     ...Object.entries(inlineFormats).map(
@@ -52,7 +52,7 @@
   ] as const;
   type Panel = 'Cite' | 'Insert highlight' | 'Link note';
   interface Props {
-    project: Project;
+    workspace: Workspace;
     view: EditorView;
     parent: EditorView;
     context: NoteContext;
@@ -60,7 +60,7 @@
     cite: MarkdownCitationContext | null;
     dismiss: () => void;
   }
-  let { project, view, parent, context, marks, cite, dismiss }: Props = $props();
+  let { workspace, view, parent, context, marks, cite, dismiss }: Props = $props();
   let panel = $state.raw<Panel>();
   let query = $state.raw('');
   const active = $derived(panel ?? (cite ? 'Cite' : undefined));
@@ -90,7 +90,7 @@
     };
   });
   function toggle(next?: Panel) {
-    if (next === 'Link note') void project.prepareCatalog();
+    if (next === 'Link note') void workspace.prepareCatalog();
     // The cell owns its completion list. Moving focus to a separate picker
     // would commit the cell and redirect the insertion to the parent note.
     if (view !== parent && (next === 'Cite' || next === 'Link note')) {
@@ -142,17 +142,17 @@
       const pos = view.state.selection.main.head;
       const path = view.state.field(noteContext).notePath;
       if (!path || !canInsertNoteImage(view.state, pos)) {
-        project.fail('Place the cursor in the note to insert an image.');
+        workspace.fail('Place the cursor in the note to insert an image.');
         return;
       }
-      const asset = project.importNoteImage(file);
+      const asset = workspace.importNoteImage(file);
       const markdown = formatNoteImage(path, asset, file.name);
       insert(formatNoteImageInsert(view.state, pos, [markdown]), {
         from: pos,
         to: pos,
       });
     } catch (error) {
-      project.fail(error);
+      workspace.fail(error);
     }
   }
   const historyState = $derived.by(() => {

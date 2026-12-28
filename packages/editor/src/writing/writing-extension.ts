@@ -34,7 +34,7 @@ export interface WritingContext {
   ignoredWords: ReadonlySet<string>;
   backend?: ProofreaderBackend | null;
   onAddWord?: (word: string) => void;
-  onAddProjectWord?: (word: string) => void;
+  onAddWorkspaceWord?: (word: string) => void;
   onIgnoreWord?: (word: string) => void;
 }
 
@@ -186,7 +186,7 @@ function buildMenu(
 
     const wordActions = [
       ['Ignore in this document', context.onIgnoreWord],
-      ['Add to project dictionary', context.onAddProjectWord],
+      ['Add to workspace dictionary', context.onAddWorkspaceWord],
       ['Add to personal dictionary', context.onAddWord],
     ] as const;
     let separatorBefore = actions.length > 0;

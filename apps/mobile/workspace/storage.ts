@@ -57,8 +57,8 @@ export class Storage implements SyncStorageAdapter {
     if (checkpoint) rows.push([`tail:${checkpoint}`, null]);
     return this.device.write(`${this.scope}/docs`, rows);
   }
-  appendOutbox(project: string, entry: OutboxEntry) {
-    return this.appendOutboxBatch(project, [entry]);
+  appendOutbox(workspace: string, entry: OutboxEntry) {
+    return this.appendOutboxBatch(workspace, [entry]);
   }
   async appendOutboxBatch(_: string, entries: readonly OutboxEntry[]) {
     await this.device.write(

@@ -4,8 +4,8 @@
     INVITE_CODE_TTL_MS,
     type InvitePreviewResponse,
     type MemberRole,
-    type ProjectInvite,
-    type ProjectMember,
+    type WorkspaceInvite,
+    type WorkspaceMember,
   } from '@ziegel-app/sync-protocol';
   import { Check, Copy, FolderOpen, KeyRound, Trash2 } from 'lucide-svelte';
   import { untrack } from 'svelte';
@@ -42,8 +42,8 @@
   const account = $derived(syncStore.account);
   const status = $derived(syncStore.status);
   const userId = $derived(account?.user?.id);
-  const remoteProjectId = $derived(status.remoteProjectId);
-  const projectRole = $derived(status.role);
+  const remoteWorkspaceId = $derived(status.remoteWorkspaceId);
+  const workspaceRole = $derived(status.role);
   let busy = $state(false);
   let error = $state('');
   let previewSeq = 0;
@@ -60,8 +60,8 @@
     role: MemberRole;
   } | null>(null);
   let nowTick = $state(Date.now());
-  let members = $state<ProjectMember[]>([]);
-  let invites = $state<ProjectInvite[]>([]);
+  let members = $state<WorkspaceMember[]>([]);
+  let invites = $state<WorkspaceInvite[]>([]);
 
   // Join mode state
   let inviteInput = $state('');
@@ -71,12 +71,12 @@
   let customFolderPath = $state('');
   let joinOfflinePdfs = $state(false);
 
-  let linked = $derived(Boolean(status.remoteProjectId));
+  let linked = $derived(Boolean(status.remoteWorkspaceId));
   let isOwner = $derived(status.role === 'owner');
   let billing = $derived(account?.billing?.enabled ? account.billing : undefined);
   let billingBlocked = $derived(Boolean(billing && !billing.entitled));
   let keepPdfs = $derived(status.blobPolicy === 'offline-all');
-  let title = $derived(mode === 'join' ? 'Join synced project' : 'Share & sync');
+  let title = $derived(mode === 'join' ? 'Join synced workspace' : 'Share & sync');
   async function run(action: () => Promise<unknown>) {
     if (busy) return;
     busy = true;
@@ -103,7 +103,7 @@
     void run(load);
   }
 
-  function isInviteActive(invite: ProjectInvite, now = Date.now()) {
+  function isInviteActive(invite: WorkspaceInvite, now = Date.now()) {
     return (
       !invite.revokedAt &&
       invite.uses < invite.maxUses &&
@@ -121,13 +121,13 @@
   }
 
   async function refreshRemoteLists() {
-    if (!account?.user || !status.remoteProjectId) {
+    if (!account?.user || !status.remoteWorkspaceId) {
       members = [];
       invites = [];
       return;
     }
     const userId = account.user.id;
-    const projectId = status.remoteProjectId;
+    const workspaceId = status.remoteWorkspaceId;
     const role = status.role;
     const [memberRes, inviteRes] = await Promise.all([
       api.listMembers().catch(() => ({ members: [] })),
@@ -135,7 +135,7 @@
         ? api.listInvites().catch(() => ({ invites: [] }))
         : Promise.resolve({ invites: [] }),
     ]);
-    if (!open || account?.user?.id !== userId || status.remoteProjectId !== projectId || status.role !== role) return;
+    if (!open || account?.user?.id !== userId || status.remoteWorkspaceId !== workspaceId || status.role !== role) return;
     const now = Date.now();
     nowTick = now;
     members = memberRes.members;
@@ -226,8 +226,8 @@
   $effect(() => {
     if (!open) return;
     void userId;
-    const project = remoteProjectId;
-    void projectRole;
+    const workspace = remoteWorkspaceId;
+    void workspaceRole;
     void mode;
     void initialTokenNonce;
     untrack(() => {
@@ -239,7 +239,7 @@
       clearTimeout(copyTimer);
       clearTimeout(codeCopyTimer);
       activeCode = null;
-      if (syncStore.status.remoteProjectId !== project) {
+      if (syncStore.status.remoteWorkspaceId !== workspace) {
         members = [];
         invites = [];
       }
@@ -314,8 +314,8 @@
   async function submitJoin() {
     const tokenOrUrl = previewedInput || inviteInput.trim();
     if (!tokenOrUrl) return;
-    const joined = await workbench.project.changeProject(() =>
-      api.joinProject({
+    const joined = await workbench.workspace.changeWorkspace(() =>
+      api.joinWorkspace({
         tokenOrUrl,
         ...(useCustomFolder && customFolderPath
           ? { customFolderPath }
@@ -358,24 +358,24 @@
     {#if account && !account.user}
       <SyncAuthForm {busy} {run} />
     {:else if account?.user && mode === 'share'}
-      {#if !workbench.project.snapshot}
-        <p class="text-xs text-muted-foreground">Open a project to share it.</p>
+      {#if !workbench.workspace.snapshot}
+        <p class="text-xs text-muted-foreground">Open a workspace to share it.</p>
       {:else if !linked}
         <div class="grid gap-2.5 border-t pt-3">
           <div class="flex items-center justify-between gap-2">
             <span class="truncate text-xs text-muted-foreground">
-              {workbench.project.snapshot.project.meta.name}
+              {workbench.workspace.snapshot.workspace.meta.name}
             </span>
             <Button
               variant="default"
               disabled={busy || billingBlocked}
               onclick={() =>
                 void run(async () => {
-                  await api.shareActiveProject();
+                  await api.shareActiveWorkspace();
                   await load();
                 })}
             >
-              Share project
+              Share workspace
             </Button>
           </div>
           {#if billingBlocked}<BillingActionBar {busy} {run} />{/if}
@@ -408,7 +408,7 @@
 
         {#if status.state === 'billing-paused' && !isOwner}
           <p class="text-xs text-muted-foreground">
-            Sync is paused until the project owner restores billing.
+            Sync is paused until the workspace owner restores billing.
           </p>
         {:else if isOwner && billing && (billing.status === 'past_due' || !billing.entitled)}
           <BillingActionBar {busy} {run} />
@@ -579,9 +579,9 @@
               disabled={busy}
               onclick={() =>
                 void run(async () => {
-                  if (await api.deleteActiveProject()) {
+                  if (await api.deleteActiveWorkspace()) {
                     await load();
-                    void workbench.refreshRemoteProjects(true);
+                    void workbench.refreshRemoteWorkspaces(true);
                   }
                 })}
             >
@@ -594,11 +594,11 @@
               disabled={busy}
               onclick={() =>
                 void run(async () => {
-                  await api.leaveActiveProject();
+                  await api.leaveActiveWorkspace();
                   await load();
                 })}
             >
-              Leave project
+              Leave workspace
             </Button>
           {/if}
           <Button
@@ -607,7 +607,7 @@
             disabled={busy}
             onclick={() =>
               void run(async () => {
-                await api.unlinkActiveProject();
+                await api.unlinkActiveWorkspace();
                 await load();
               })}
           >
@@ -652,7 +652,7 @@
 
         {#if preview && inviteInput.trim() === previewedInput}
           <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs">
-            <span class="truncate font-medium">{preview.projectName}</span>
+            <span class="truncate font-medium">{preview.workspaceName}</span>
             <span class="shrink-0 text-muted-foreground">
               {preview.role === 'editor' ? 'Editor' : 'Viewer'}
             </span>
@@ -709,7 +709,7 @@
               variant="default"
               disabled={busy || (useCustomFolder && !customFolderPath)}
             >
-              Join project
+              Join workspace
             </Button>
           </div>
         {/if}

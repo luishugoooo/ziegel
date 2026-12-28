@@ -9,7 +9,7 @@
   import SyncStorageIndicator from './SyncStorageIndicator.svelte';
   import Input from '../ui/Input.svelte';
 
-  let { onOpenProject }: { onOpenProject: () => void } = $props();
+  let { onOpenWorkspace }: { onOpenWorkspace: () => void } = $props();
   const api = window.ziegel.sync;
   const account = $derived(syncStore.account);
   const status = $derived(syncStore.status);
@@ -86,13 +86,13 @@
     syncStore.account = await api.verifyEmailChange(pendingEmail, emailChangeCode);
     syncNicknameDraft(syncStore.account ?? undefined);
     resetEmailChange();
-    workbench.project.notify('Email address updated', 'success');
+    workbench.workspace.notify('Email address updated', 'success');
   }
 
   async function saveNickname(value: string | null) {
     syncStore.account = await api.updateNickname(value);
     syncNicknameDraft(syncStore.account ?? undefined);
-    workbench.project.notify(
+    workbench.workspace.notify(
       value?.trim() ? 'Nickname saved' : 'Using default name from email',
       'success',
     );
@@ -269,13 +269,13 @@
     </div>
   {/if}
 
-  {#if workbench.project.snapshot}
-    <section aria-label="Current project sync" class="flex items-center justify-between gap-2 border-t pt-4">
+  {#if workbench.workspace.snapshot}
+    <section aria-label="Current workspace sync" class="flex items-center justify-between gap-2 border-t pt-4">
       <span class="text-xs text-muted-foreground" role="status">{statusLabel[status.state]}</span>
       <Button size="sm" variant="outline" onclick={() => {
-        onOpenProject();
-        syncStore.openProjectSettings();
-      }}>Current project sync</Button>
+        onOpenWorkspace();
+        syncStore.openWorkspaceSettings();
+      }}>Current workspace sync</Button>
     </section>
   {/if}
 

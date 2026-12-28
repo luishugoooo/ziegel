@@ -20,7 +20,7 @@ If you’re writing outside Ziegel, click any highlight in the reader and choose
 
 ## Copy citations or export a bibliography
 
-Click *Cite or export* in the library toolbar to work from your selection, your filtered view or the whole project. For a single source, you can also right-click it in the Sources sidebar.
+Click *Cite or export* in the library toolbar to work from your selection, your filtered view or the whole workspace. For a single source, you can also right-click it in the Sources sidebar.
 
 Choose APA 7, MLA 9, Chicago 18 author-date or IEEE; all four styles work offline. *Copy citation* combines your selected sources into one in-text citation, while *Copy bibliography* formats a reference list. Both copy rich text and plain text by default, or you can check *Plain text only* to omit formatting.
 

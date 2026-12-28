@@ -13,13 +13,13 @@ import { join } from 'node:path';
 import type { NoscoDocument } from '@ziegel/shared';
 import { generateCitekey } from '@ziegel/shared';
 import { NoscoError, NoscoService } from '../src/main/nosco-service';
-import { ProjectIndexService } from '../src/main/project-index-service';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceIndexService } from '../src/main/workspace-index-service';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import type {
   NoteUpdatedEvent,
   PdfIndexUpdatedEvent,
-  ProjectChangeEvent,
   SourceUpgradedEvent,
+  WorkspaceChangeEvent,
 } from '../src/shared/ipc';
 
 import { noscoDocument, noscoInspection } from './fixtures/nosco-v2';
@@ -85,7 +85,7 @@ let upgraded: PromiseWithResolvers<SourceUpgradedEvent>;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ziegel-index-test-'));
-  root = join(dir, 'project');
+  root = join(dir, 'workspace');
   pdf = join(dir, 'Paper.pdf');
   await writeFile(pdf, '%PDF-1.7\n');
   attached = [];
@@ -105,44 +105,44 @@ async function setup(
   }),
 ) {
   const nosco = new TestNosco();
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco,
     registryDir: join(dir, 'registry'),
     fetchImpl,
     onNoteUpdated: (event) => noteEvents.push(event),
     onSourceUpgraded: upgraded.resolve,
-    onPdfAttached: (projectId, id) =>
-      attached.push(projectIndex.indexSource(id, { projectId })),
+    onPdfAttached: (workspaceId, id) =>
+      attached.push(workspaceIndex.indexSource(id, { workspaceId })),
   });
-  const projectIndex = new ProjectIndexService(projects, nosco, (event) =>
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco, (event) =>
     indexEvents.push(event),
   );
-  await projects.createProject(root, 'Research');
-  return { projects, projectIndex, nosco };
+  await workspaces.createWorkspace(root, 'Research');
+  return { workspaces, workspaceIndex, nosco };
 }
 
 test('refreshes existing PDF indices when the Nosco version changes', async () => {
-  const { projects, projectIndex, nosco } = await setup();
-  const result = await projects.importAttachmentFromPath(pdf);
+  const { workspaces, workspaceIndex, nosco } = await setup();
+  const result = await workspaces.importAttachmentFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const sourceId = result.source.id;
   await Promise.all(attached);
-  const original = await projectIndex.getIndex(sourceId);
+  const original = await workspaceIndex.getIndex(sourceId);
   expect(original?.noscoVersion).toBe('nosco 0.2.0');
 
-  await projectIndex.indexProjectInBackground();
-  expect(await projectIndex.getIndex(sourceId)).toEqual(original);
+  await workspaceIndex.indexWorkspaceInBackground();
+  expect(await workspaceIndex.getIndex(sourceId)).toEqual(original);
   expect(indexEvents).toHaveLength(1);
 
   nosco.version = 'nosco 0.2.1';
   nosco.fulltext = undefined;
-  await projectIndex.indexProjectInBackground();
-  expect(await projectIndex.getIndex(sourceId)).toEqual(original);
+  await workspaceIndex.indexWorkspaceInBackground();
+  expect(await workspaceIndex.getIndex(sourceId)).toEqual(original);
   expect(indexEvents).toHaveLength(1);
 
   nosco.fulltext = { ...document, references: [] };
-  await projectIndex.indexProjectInBackground();
-  expect(await projectIndex.getIndex(sourceId)).toMatchObject({
+  await workspaceIndex.indexWorkspaceInBackground();
+  expect(await workspaceIndex.getIndex(sourceId)).toMatchObject({
     noscoVersion: 'nosco 0.2.1',
     document: nosco.fulltext,
   });
@@ -151,20 +151,20 @@ test('refreshes existing PDF indices when the Nosco version changes', async () =
 
 test('imports offline, indexes the PDF, and consolidates without overwriting a manual edit', async () => {
   const pending = Promise.withResolvers<Response>();
-  const { projects, projectIndex } = await setup(
+  const { workspaces, workspaceIndex } = await setup(
     Object.assign(() => pending.promise, { preconnect: fetch.preconnect }),
   );
-  const result = await projects.importAttachmentFromPath(pdf);
+  const result = await workspaces.importAttachmentFromPath(pdf);
   expect(result.status).toBe('imported');
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const source = result.source;
-  const { path: note } = await projects.createNote(
+  const { path: note } = await workspaces.createNote(
     'notes/comment.md',
     '# My own notes',
   );
-  await projects.updateSource(source.id, { title: 'My edited title' });
+  await workspaces.updateSource(source.id, { title: 'My edited title' });
   await Promise.all(attached);
-  const index = await projectIndex.getIndex(source.id);
+  const index = await workspaceIndex.getIndex(source.id);
   expect(index).toMatchObject({
     engine: 'nosco',
     sha256: source.attachments[0]?.sha256,
@@ -201,12 +201,12 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
       publisher: 'Ziegel Press',
     },
   });
-  expect(await projects.deriveBibliography()).toContain('Ziegel Press');
-  expect(await projects.readNote(note)).toBe('# My own notes');
+  expect(await workspaces.deriveBibliography()).toContain('Ziegel Press');
+  expect(await workspaces.readNote(note)).toBe('# My own notes');
 });
 
 test('classifies PDFs with an extracted ISBN as books', async () => {
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco: new (class extends TestNosco {
       async inspectPdf() {
         return noscoInspection({
@@ -228,29 +228,29 @@ test('classifies PDFs with an extracted ISBN as books', async () => {
       preconnect: fetch.preconnect,
     }),
   });
-  await projects.createProject(root, 'Research');
+  await workspaces.createWorkspace(root, 'Research');
   await writeMetadataPdf(
     'BT /F1 12 Tf 40 100 Td (ISBN 978-0-14-032872-1) Tj ET',
     '/Title (A Ziegel Book)',
   );
-  const result = await projects.importAttachmentFromPath(pdf);
+  const result = await workspaces.importAttachmentFromPath(pdf);
   expect(result).toMatchObject({ status: 'imported' });
   if (result.status === 'imported') expect(result.source.type).toBe('book');
 });
 
 test('reports preprint and content conflicts, supports forced duplicates and replacement', async () => {
-  const { projects } = await setup();
-  const preprint = await projects.addSource({
+  const { workspaces } = await setup();
+  const preprint = await workspaces.addSource({
     title: 'A Ziegel Reading Study',
     type: 'preprint',
     arxivId: '2401.12345',
   });
-  expect(await projects.importAttachmentFromPath(pdf)).toMatchObject({
+  expect(await workspaces.importAttachmentFromPath(pdf)).toMatchObject({
     status: 'conflict',
     match: { kind: 'preprint-upgrade' },
     existingSource: { id: preprint.id },
   });
-  const upgrade = await projects.importAttachmentFromPath(pdf, {
+  const upgrade = await workspaces.importAttachmentFromPath(pdf, {
     replaceSourceId: preprint.id,
   });
   expect(upgrade).toMatchObject({
@@ -262,58 +262,63 @@ test('reports preprint and content conflicts, supports forced duplicates and rep
       attachments: [{ kind: 'pdf', sha256: expect.any(String) }],
     },
   });
-  expect(await projects.importAttachmentFromPath(pdf)).toMatchObject({
+  expect(await workspaces.importAttachmentFromPath(pdf)).toMatchObject({
     status: 'conflict',
     match: { kind: 'duplicate', reason: 'Identical attachment content' },
   });
   expect(
-    await projects.importAttachmentFromPath(pdf, { forceDuplicate: true }),
+    await workspaces.importAttachmentFromPath(pdf, { forceDuplicate: true }),
   ).toMatchObject({ status: 'imported' });
-  expect((await projects.getActiveProjectContext())?.sources).toHaveLength(2);
+  expect((await workspaces.getActiveWorkspaceContext())?.sources).toHaveLength(
+    2,
+  );
 });
 
 test('parses raw citations, builds a citation graph, and searches selected zones', async () => {
-  const { projects, projectIndex } = await setup();
+  const { workspaces, workspaceIndex } = await setup();
   expect(
-    await projects.lookupMetadata('Smith. A pasted reference.'),
+    await workspaces.lookupMetadata('Smith. A pasted reference.'),
   ).toMatchObject({
     resolvedFrom: 'citation',
     source: { title: 'A pasted reference' },
   });
-  const reference = await projects.addSource({
+  const reference = await workspaces.addSource({
     title: 'Earlier research',
     doi: '10.1234/reference',
   });
-  const result = await projects.importAttachmentFromPath(pdf);
+  const result = await workspaces.importAttachmentFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   await Promise.all(attached);
-  await projects.createNote('notes/reading.md', '# Reading\nZiegel in a note.');
+  await workspaces.createNote(
+    'notes/reading.md',
+    '# Reading\nZiegel in a note.',
+  );
   expect(
-    (await projectIndex.getCitationGraph()).referencesBySource[
+    (await workspaceIndex.getCitationGraph()).referencesBySource[
       result.source.id
     ],
   ).toMatchObject([{ matchedSourceId: reference.id }]);
-  expect(await projectIndex.search('Ziegel', ['body'])).toMatchObject([
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toMatchObject([
     { zone: 'body', section: 'Methods' },
   ]);
-  expect(await projectIndex.search('Ziegel', ['note'])).toMatchObject([
+  expect(await workspaceIndex.search('Ziegel', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/reading.md' },
   ]);
-  expect(await projectIndex.search('Ziegel', ['reference'])).toEqual([]);
+  expect(await workspaceIndex.search('Ziegel', ['reference'])).toEqual([]);
 });
 
 test('note image import rejects invalid PNGs and symlink escapes', async () => {
-  const { projects } = await setup();
-  const { path } = await projects.createNote('notes/figures.md', '# Figures');
+  const { workspaces } = await setup();
+  const { path } = await workspaces.createNote('notes/figures.md', '# Figures');
   const pngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMl8AAAAASUVORK5CYII=';
   const png = Buffer.from(pngBase64, 'base64');
-  const save = () => projects.importNoteImage(path, 'Fig. 2.png', png);
+  const save = () => workspaces.importNoteImage(path, 'Fig. 2.png', png);
   await expect(
-    projects.importNoteImage(path, 'invalid.png', Buffer.from('bad')),
+    workspaces.importNoteImage(path, 'invalid.png', Buffer.from('bad')),
   ).rejects.toThrow();
   await expect(
-    projects.importNoteImage('notes/absent.md', 'test.png', png),
+    workspaces.importNoteImage('notes/absent.md', 'test.png', png),
   ).rejects.toThrow('Note not found');
   await symlink(
     dir,
@@ -324,7 +329,7 @@ test('note image import rejects invalid PNGs and symlink escapes', async () => {
   await rm(join(root, 'notes', 'assets'));
   const asset = await save();
   expect(await readFile(join(root, asset))).toEqual(png);
-  expect(await projects.readNote(path)).toBe('# Figures');
+  expect(await workspaces.readNote(path)).toBe('# Figures');
 });
 
 async function writeMetadataPdf(text: string | string[], metadata: string) {
@@ -398,7 +403,7 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
       });
     }
   }
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco: new MetadataNosco(),
     registryDir: join(dir, 'registry'),
     onSourceUpgraded: upgraded.resolve,
@@ -422,8 +427,8 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
       { preconnect: fetch.preconnect },
     ),
   });
-  await projects.createProject(root, 'Research');
-  const result = await projects.importAttachmentFromPath(pdf);
+  await workspaces.createWorkspace(root, 'Research');
+  const result = await workspaces.importAttachmentFromPath(pdf);
   expect(result.status).toBe('imported');
   expect(result.source.year).toBeUndefined();
   expect(await upgraded.promise).toMatchObject({
@@ -480,7 +485,7 @@ test.each([
       }
     }
     const pending = Promise.withResolvers<Response>();
-    const projects = new ProjectManager({
+    const workspaces = new WorkspaceManager({
       nosco: new PartCoverNosco(),
       registryDir: join(dir, 'registry'),
       fetchImpl: Object.assign(() => pending.promise, {
@@ -488,30 +493,30 @@ test.each([
       }),
       onSourceUpgraded: upgraded.resolve,
     });
-    await projects.createProject(root, 'Research');
+    await workspaces.createWorkspace(root, 'Research');
     const otherPdf = join(dir, 'Other.pdf');
     await writeFile(otherPdf, '%PDF-1.7\n% Other paper\n');
-    const other = await projects.addSource({
+    const other = await workspaces.addSource({
       title: 'Existing citation',
       localFilePath: otherPdf,
     });
-    await projects.updateSource(other.id, { citekey: 'mcadam2018political' });
+    await workspaces.updateSource(other.id, { citekey: 'mcadam2018political' });
 
-    const result = await projects.importAttachmentFromPath(pdf);
+    const result = await workspaces.importAttachmentFromPath(pdf);
     if (result.status !== 'imported') throw new Error('Expected local import.');
     const { id, citekey, attachments } = result.source;
     expect(citekey).toBe(provisionalKey);
     // Cite the provisional key while the metadata request is still in flight.
-    const note = await projects.createNote(
+    const note = await workspaces.createNote(
       'notes/chapter.md',
       `See [@${citekey}, p. 1; @mcadam2018political].`,
     );
-    const typst = await projects.createTypstFile(
+    const typst = await workspaces.createTypstFile(
       'typst/chapter.typ',
       `@${citekey} and #cite(<${citekey}>)`,
     );
     for (const owner of [result.source, other]) {
-      await projects.addHighlight(owner.id, {
+      await workspaces.addHighlight(owner.id, {
         attachmentSha256: owner.attachments[0]?.sha256 ?? '',
         anchor: {
           kind: 'pdf',
@@ -523,11 +528,11 @@ test.each([
         color: 'amber',
       });
     }
-    if (edit) await projects.updateSource(id, edit);
+    if (edit) await workspaces.updateSource(id, edit);
     // Observe only the background commit, excluding any manual key change.
-    const updates: ProjectChangeEvent[] = [];
-    const unsubscribe = projects.addListener({
-      onProjectChange: (event) => updates.push(event),
+    const updates: WorkspaceChangeEvent[] = [];
+    const unsubscribe = workspaces.addListener({
+      onWorkspaceChange: (event) => updates.push(event),
       onNoteUpdated: (event) => noteEvents.push(event),
     });
     pending.resolve(
@@ -562,11 +567,11 @@ test.each([
     });
     const markdown = `See [@${expectedKey}, p. 1; @mcadam2018political].`;
     const typstText = `@${expectedKey} and #cite(<${expectedKey}>)`;
-    expect(await projects.readNote(note.path)).toBe(markdown);
-    expect(await projects.readTypstFile(typst.path)).toBe(typstText);
-    const owner = (await projects.getActiveProject())?.project.sources.find(
-      (source) => source.id === other.id,
-    );
+    expect(await workspaces.readNote(note.path)).toBe(markdown);
+    expect(await workspaces.readTypstFile(typst.path)).toBe(typstText);
+    const owner = (
+      await workspaces.getActiveWorkspace()
+    )?.workspace.sources.find((source) => source.id === other.id);
     expect(owner?.highlights[0].annotation).toBe(`Compare @${expectedKey}.`);
     expect(updates).toHaveLength(1);
     const [delta] = updates;
@@ -587,7 +592,7 @@ test.each([
       expect(delta.updatedTypstFiles ?? []).toHaveLength(0);
       expect(noteEvents).toHaveLength(0);
     }
-    const bibliography = await projects.deriveBibliography();
+    const bibliography = await workspaces.deriveBibliography();
     expect(bibliography).toContain(`{${expectedKey},`);
     if (expectedKey !== citekey)
       expect(bibliography).not.toContain(`{${citekey},`);
@@ -595,14 +600,16 @@ test.each([
 );
 
 test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext jobs', async () => {
-  const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
-  await projects.createProject(root, 'Research');
+  const workspaces = new WorkspaceManager({
+    registryDir: join(dir, 'registry'),
+  });
+  await workspaces.createWorkspace(root, 'Research');
   const paths = [pdf, join(dir, 'Second.pdf'), join(dir, 'Third.pdf')];
   await writeFile(paths[1], '%PDF-1.6\n');
   await writeFile(paths[2], '%PDF-1.5\n');
   const sources = await Promise.all(
     [...paths, pdf].map((localFilePath, index) =>
-      projects.addSource({ title: `Paper ${index}`, localFilePath }),
+      workspaces.addSource({ title: `Paper ${index}`, localFilePath }),
     ),
   );
   const release = Promise.withResolvers<void>();
@@ -620,18 +627,21 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
       return document;
     }
   }
-  const projectIndex = new ProjectIndexService(projects, new GatedNosco());
-  expect(await projectIndex.getIndex(sources[0].id)).toBeNull();
-  const indexing = projectIndex.indexProjectInBackground();
+  const workspaceIndex = new WorkspaceIndexService(
+    workspaces,
+    new GatedNosco(),
+  );
+  expect(await workspaceIndex.getIndex(sources[0].id)).toBeNull();
+  const indexing = workspaceIndex.indexWorkspaceInBackground();
   await firstStarted.promise;
   release.resolve();
   await indexing;
   expect(calls).toBe(3);
   expect(maxRunning).toBe(1);
-  expect(await projectIndex.getIndex(sources[0].id)).toEqual(
-    await projectIndex.getIndex(sources[3].id),
+  expect(await workspaceIndex.getIndex(sources[0].id)).toEqual(
+    await workspaceIndex.getIndex(sources[3].id),
   );
-  expect(await projectIndex.getIndex(sources[0].id)).toMatchObject({
+  expect(await workspaceIndex.getIndex(sources[0].id)).toMatchObject({
     engine: 'nosco',
   });
   expect(await readFile(join(root, '.ziegel/cache/.gitignore'), 'utf8')).toBe(
@@ -640,14 +650,16 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
 });
 
 test('upgrades a cached failure when Nosco becomes available', async () => {
-  const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
-  await projects.createProject(root, 'Research');
-  const source = await projects.addSource({
+  const workspaces = new WorkspaceManager({
+    registryDir: join(dir, 'registry'),
+  });
+  await workspaces.createWorkspace(root, 'Research');
+  const source = await workspaces.addSource({
     title: 'Paper',
     localFilePath: pdf,
   });
-  const withoutNosco = new ProjectIndexService(
-    projects,
+  const withoutNosco = new WorkspaceIndexService(
+    workspaces,
     new NoscoService({ binary: join(dir, 'missing-nosco'), env: {} }),
   );
   expect(await withoutNosco.indexSource(source.id)).toMatchObject({
@@ -656,8 +668,8 @@ test('upgrades a cached failure when Nosco becomes available', async () => {
     failureCategory: 'binary-missing',
   });
 
-  const withNosco = new ProjectIndexService(projects, new TestNosco());
-  await withNosco.indexProjectInBackground();
+  const withNosco = new WorkspaceIndexService(workspaces, new TestNosco());
+  await withNosco.indexWorkspaceInBackground();
   expect(await withNosco.getIndex(source.id)).toMatchObject({
     engine: 'nosco',
     document,
@@ -665,9 +677,11 @@ test('upgrades a cached failure when Nosco becomes available', async () => {
 });
 
 test('reuses disk-parsed PDFs and citation graphs, then updates search incrementally', async () => {
-  const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
-  const project = await projects.createProject(root, 'Research');
-  const source = await projects.addSource({
+  const workspaces = new WorkspaceManager({
+    registryDir: join(dir, 'registry'),
+  });
+  const workspace = await workspaces.createWorkspace(root, 'Research');
+  const source = await workspaces.addSource({
     title: 'Paper',
     localFilePath: pdf,
   });
@@ -676,40 +690,40 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     '.ziegel/cache',
     `${source.attachments[0]?.sha256}.json`,
   );
-  const writer = new ProjectIndexService(projects, new TestNosco());
+  const writer = new WorkspaceIndexService(workspaces, new TestNosco());
   await writer.reindex(source.id);
-  const projectIndex = new ProjectIndexService(projects, new TestNosco());
-  const index = await projectIndex.getIndex(source.id);
+  const workspaceIndex = new WorkspaceIndexService(workspaces, new TestNosco());
+  const index = await workspaceIndex.getIndex(source.id);
   expect(index?.document).toEqual(document);
   await rm(cache);
-  expect(await projectIndex.getIndex(source.id)).toBe(index);
-  const graph = await projectIndex.getCitationGraph();
-  expect(await projectIndex.getCitationGraph()).toBe(graph);
-  await projects.createNote('notes/background.md', '# Notes\nPaleobotany');
-  expect(await projectIndex.getCitationGraph()).toBe(graph);
-  expect(await projectIndex.search('Paleobotany', ['note'])).toHaveLength(1);
-  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await workspaceIndex.getIndex(source.id)).toBe(index);
+  const graph = await workspaceIndex.getCitationGraph();
+  expect(await workspaceIndex.getCitationGraph()).toBe(graph);
+  await workspaces.createNote('notes/background.md', '# Notes\nPaleobotany');
+  expect(await workspaceIndex.getCitationGraph()).toBe(graph);
+  expect(await workspaceIndex.search('Paleobotany', ['note'])).toHaveLength(1);
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toHaveLength(1);
 
   // Removing the backing files outside Ziegel makes a full rebuild observable.
   await rm(join(root, 'notes/background.md'));
-  const reference = await projects.addSource({
+  const reference = await workspaces.addSource({
     title: 'Earlier research',
     doi: '10.1234/reference',
   });
-  const updatedGraph = await projectIndex.getCitationGraph();
+  const updatedGraph = await workspaceIndex.getCitationGraph();
   expect(updatedGraph).not.toBe(graph);
   expect(updatedGraph.referencesBySource[source.id]).toMatchObject([
     { matchedSourceId: reference.id },
   ]);
-  const reading = await projects.createNote(
+  const reading = await workspaces.createNote(
     'notes/reading.md',
     '# Fieldwork\nDendrochronology',
   );
-  expect(await projectIndex.search('Dendrochronology', ['note'])).toHaveLength(
-    1,
-  );
-  expect(await projectIndex.search('Paleobotany', ['note'])).toHaveLength(1);
-  const highlight = await projects.addHighlight(source.id, {
+  expect(
+    await workspaceIndex.search('Dendrochronology', ['note']),
+  ).toHaveLength(1);
+  expect(await workspaceIndex.search('Paleobotany', ['note'])).toHaveLength(1);
+  const highlight = await workspaces.addHighlight(source.id, {
     attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
@@ -719,19 +733,23 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     text: 'Evergreen',
     color: 'amber',
   });
-  expect(await projectIndex.search('Evergreen', ['highlight'])).toHaveLength(1);
-  await projects.updateHighlight(source.id, highlight.id, {
+  expect(await workspaceIndex.search('Evergreen', ['highlight'])).toHaveLength(
+    1,
+  );
+  await workspaces.updateHighlight(source.id, highlight.id, {
     text: 'Deciduous',
   });
-  expect(await projectIndex.search('Evergreen', ['highlight'])).toEqual([]);
-  expect(await projectIndex.search('Deciduous', ['highlight'])).toHaveLength(1);
-  expect(await projectIndex.getCitationGraph()).toBe(updatedGraph);
-  await projects.renameNote(reading.path, 'notes/fieldwork.md');
-  expect(await projectIndex.search('Dendrochronology', ['note'])).toMatchObject(
-    [{ notePath: 'notes/fieldwork.md' }],
+  expect(await workspaceIndex.search('Evergreen', ['highlight'])).toEqual([]);
+  expect(await workspaceIndex.search('Deciduous', ['highlight'])).toHaveLength(
+    1,
   );
-  await projects.deleteNote('notes/fieldwork.md');
-  expect(await projectIndex.search('Dendrochronology', ['note'])).toEqual([]);
+  expect(await workspaceIndex.getCitationGraph()).toBe(updatedGraph);
+  await workspaces.renameNote(reading.path, 'notes/fieldwork.md');
+  expect(
+    await workspaceIndex.search('Dendrochronology', ['note']),
+  ).toMatchObject([{ notePath: 'notes/fieldwork.md' }]);
+  await workspaces.deleteNote('notes/fieldwork.md');
+  expect(await workspaceIndex.search('Dendrochronology', ['note'])).toEqual([]);
 
   class UpdatedNosco extends TestNosco {
     async processFulltext() {
@@ -744,11 +762,11 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   // A second source with new PDF content exercises completion on an already-built search index.
   const latestPdf = join(dir, 'updated.pdf');
   await writeFile(latestPdf, '%PDF-1.6\n');
-  const latest = await projects.addSource({
+  const latest = await workspaces.addSource({
     title: 'Second paper',
     localFilePath: latestPdf,
   });
-  const live = new ProjectIndexService(projects, new UpdatedNosco());
+  const live = new WorkspaceIndexService(workspaces, new UpdatedNosco());
   expect(await live.search('Photosynthesis', ['body'])).toEqual([]);
   const beforeParse = await live.getCitationGraph();
   await live.reindex(latest.id);
@@ -756,12 +774,12 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     { sourceId: latest.id },
   ]);
   expect(await live.getCitationGraph()).not.toBe(beforeParse);
-  await projects.closeProject();
+  await workspaces.closeWorkspace();
   expect(await live.search('Photosynthesis')).toEqual([]);
   expect(await live.getIndex(latest.id)).toBeNull();
-  await projects.openRecent(project.project.meta.id);
+  await workspaces.openRecent(workspace.workspace.meta.id);
   expect(await live.search('Photosynthesis', ['body'])).toHaveLength(1);
-  expect(await projectIndex.search('Paleobotany', ['note'])).toEqual([]);
+  expect(await workspaceIndex.search('Paleobotany', ['note'])).toEqual([]);
 });
 
 test('copies sources with cached PDFs and rebased highlights independently of notes', async () => {
@@ -774,29 +792,32 @@ test('copies sources with cached PDFs and rebased highlights independently of no
       return document;
     }
   }
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir,
-    getProjectsDir: () => join(dir, 'managed'),
-    onPdfAttached: (projectId, sourceId) => {
+    getWorkspacesDir: () => join(dir, 'managed'),
+    onPdfAttached: (workspaceId, sourceId) => {
       attachedIds.push(sourceId);
-      attached.push(projectIndex.indexSource(sourceId, { projectId }));
+      attached.push(workspaceIndex.indexSource(sourceId, { workspaceId }));
     },
   });
-  const projectIndex = new ProjectIndexService(projects, new CountingNosco());
-  const origin = await projects.createManagedProject('Origin');
-  const original = await projects.addSource({
+  const workspaceIndex = new WorkspaceIndexService(
+    workspaces,
+    new CountingNosco(),
+  );
+  const origin = await workspaces.createManagedWorkspace('Origin');
+  const original = await workspaces.addSource({
     title: 'A red ziegel',
     doi: '10.1234/origin',
     localFilePath: pdf,
     tags: ['tree'],
   });
-  const edited = await projects.updateSource(original.id, {
+  const edited = await workspaces.updateSource(original.id, {
     title: 'A revised red ziegel',
     authors: [{ kind: 'person', last: 'Example' }],
     year: '2026',
   });
-  const plain = await projects.addSource({ title: 'Paper without a PDF' });
-  const highlight = await projects.addHighlight(original.id, {
+  const plain = await workspaces.addSource({ title: 'Paper without a PDF' });
+  const highlight = await workspaces.addHighlight(original.id, {
     attachmentSha256: original.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
@@ -806,30 +827,30 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     text: 'Quoted observation',
     color: 'amber',
   });
-  await projects.createNote('notes/reading.md', `![[hl:${highlight.id}]]`);
+  await workspaces.createNote('notes/reading.md', `![[hl:${highlight.id}]]`);
   await Promise.all(attached);
   expect(parses).toBe(1);
 
-  const destination = await projects.createProject(root, 'Destination');
-  const collection = await projects.addCollection({ name: 'Copied' });
-  const collision = await projects.addSource({
+  const destination = await workspaces.createWorkspace(root, 'Destination');
+  const collection = await workspaces.addCollection({ name: 'Copied' });
+  const collision = await workspaces.addSource({
     title: 'Unrelated source',
   });
   const generated = generateCitekey(edited);
-  await projects.updateSource(collision.id, { citekey: generated });
+  await workspaces.updateSource(collision.id, { citekey: generated });
   const occupiedPdf = `sources/${generated}a.pdf`;
   const occupiedNote = `notes/${generated}a.md`;
   await writeFile(join(root, occupiedPdf), 'existing PDF');
-  await projects.createNote(occupiedNote, '# Existing note');
-  await rm(join(registryDir, 'recent-projects.json'));
-  expect(await projectIndex.search('Ziegel')).toEqual([]);
+  await workspaces.createNote(occupiedNote, '# Existing note');
+  await rm(join(registryDir, 'recent-workspaces.json'));
+  expect(await workspaceIndex.search('Ziegel')).toEqual([]);
 
   const input = {
-    fromProjectId: origin.project.meta.id,
+    fromWorkspaceId: origin.workspace.meta.id,
     sourceIds: [original.id, original.id, plain.id],
     targetCollectionId: collection.id,
   };
-  const result = await projects.copySourcesFromProject(input);
+  const result = await workspaces.copySourcesFromWorkspace(input);
   expect(result.skipped).toEqual([]);
   expect(result.copied).toHaveLength(2);
   const [source] = result.copied;
@@ -842,7 +863,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
   });
   expect(source.id).not.toBe(original.id);
   expect(source.attachments[0]?.path).not.toBe(occupiedPdf);
-  expect(await projects.readNote(occupiedNote)).toBe('# Existing note');
+  expect(await workspaces.readNote(occupiedNote)).toBe('# Existing note');
   expect(await readFile(join(root, occupiedPdf), 'utf8')).toBe('existing PDF');
   expect(
     await readFile(join(root, source.attachments[0]?.path ?? ''), 'utf8'),
@@ -855,7 +876,7 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     '*\n',
   );
   expect(attachedIds).toEqual([original.id]);
-  expect(await projectIndex.search('Ziegel', ['body'])).toMatchObject([
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toMatchObject([
     { sourceId: source.id },
   ]);
   expect(parses).toBe(1);
@@ -866,10 +887,10 @@ test('copies sources with cached PDFs and rebased highlights independently of no
   });
   expect(copiedHighlight.id).not.toBe(highlight.id);
   expect(source.citekey).toBe(`${generated}a`);
-  expect(await projects.listNotes()).toHaveLength(1);
+  expect(await workspaces.listNotes()).toHaveLength(1);
 
   const duplicating = { ...input, sourceIds: [original.id] };
-  expect(await projects.copySourcesFromProject(duplicating)).toEqual({
+  expect(await workspaces.copySourcesFromWorkspace(duplicating)).toEqual({
     copied: [],
     skipped: [
       {
@@ -880,17 +901,17 @@ test('copies sources with cached PDFs and rebased highlights independently of no
       },
     ],
   });
-  const graph = await projectIndex.getCitationGraph();
+  const graph = await workspaceIndex.getCitationGraph();
   const existingFiles = await readdir(join(root, 'sources'));
   await expect(
-    projects.copySourcesFromProject({
+    workspaces.copySourcesFromWorkspace({
       ...duplicating,
       forceDuplicate: true,
       sourceIds: [original.id, 'missing'],
     }),
   ).rejects.toThrow('Source not found');
   expect(await readdir(join(root, 'sources'))).toEqual(existingFiles);
-  expect(await projectIndex.getCitationGraph()).toBe(graph);
+  expect(await workspaceIndex.getCitationGraph()).toBe(graph);
   const replacementIndex = {
     ...JSON.parse(await readFile(join(origin.path, relativeCache), 'utf8')),
     document: {
@@ -903,37 +924,37 @@ test('copies sources with cached PDFs and rebased highlights independently of no
     JSON.stringify(replacementIndex),
   );
   const withoutHighlights = (
-    await projects.copySourcesFromProject({
+    await workspaces.copySourcesFromWorkspace({
       ...duplicating,
       forceDuplicate: true,
       includeHighlights: false,
     })
   ).copied[0];
-  expect(await projectIndex.getCitationGraph()).not.toBe(graph);
-  expect(await projectIndex.search('Ziegel', ['body'])).toEqual([]);
-  expect(await projectIndex.search('Xylem', ['body'])).toMatchObject([
+  expect(await workspaceIndex.getCitationGraph()).not.toBe(graph);
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toEqual([]);
+  expect(await workspaceIndex.search('Xylem', ['body'])).toMatchObject([
     { sourceId: source.id },
     { sourceId: withoutHighlights.id },
   ]);
   expect(withoutHighlights.citekey).not.toBe(source.citekey);
   expect(withoutHighlights.highlights).toEqual([]);
-  expect(await projects.listNotes()).toHaveLength(1);
+  expect(await workspaces.listNotes()).toHaveLength(1);
   expect(attachedIds).toEqual([original.id]);
   expect(
-    await projects.listProjectSources(destination.project.meta.id),
+    await workspaces.listWorkspaceSources(destination.workspace.meta.id),
   ).toHaveLength(4);
   await expect(
-    projects.copySourcesFromProject({
+    workspaces.copySourcesFromWorkspace({
       ...input,
       targetCollectionId: 'missing',
     }),
   ).rejects.toThrow('Collection not found');
   await expect(
-    projects.copySourcesFromProject({
+    workspaces.copySourcesFromWorkspace({
       ...input,
-      fromProjectId: destination.project.meta.id,
+      fromWorkspaceId: destination.workspace.meta.id,
     }),
-  ).rejects.toThrow('Choose a different source project.');
+  ).rejects.toThrow('Choose a different source workspace.');
 });
 
 test('requests indexing after committing a copied PDF with no source cache', async () => {
@@ -945,31 +966,37 @@ test('requests indexing after committing a copied PDF with no source cache', asy
       return document;
     }
   }
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir: join(dir, 'registry'),
-    onPdfAttached: (projectId, sourceId) => {
+    onPdfAttached: (workspaceId, sourceId) => {
       if (indexCopies)
-        attached.push(projectIndex.indexSource(sourceId, { projectId }));
+        attached.push(workspaceIndex.indexSource(sourceId, { workspaceId }));
     },
   });
-  const projectIndex = new ProjectIndexService(projects, new CountingNosco());
-  const origin = await projects.createProject(join(dir, 'origin'), 'Origin');
-  const source = await projects.addSource({
+  const workspaceIndex = new WorkspaceIndexService(
+    workspaces,
+    new CountingNosco(),
+  );
+  const origin = await workspaces.createWorkspace(
+    join(dir, 'origin'),
+    'Origin',
+  );
+  const source = await workspaces.addSource({
     title: 'Unindexed paper',
     localFilePath: pdf,
   });
-  await projects.createProject(root, 'Destination');
+  await workspaces.createWorkspace(root, 'Destination');
   indexCopies = true;
   const {
     copied: [copy],
-  } = await projects.copySourcesFromProject({
-    fromProjectId: origin.project.meta.id,
+  } = await workspaces.copySourcesFromWorkspace({
+    fromWorkspaceId: origin.workspace.meta.id,
     sourceIds: [source.id],
   });
   expect(attached).toHaveLength(1);
   await Promise.all(attached);
   expect(parses).toBe(1);
-  expect(await projectIndex.getIndex(copy.id)).toMatchObject({
+  expect(await workspaceIndex.getIndex(copy.id)).toMatchObject({
     engine: 'nosco',
     sha256: copy.attachments[0]?.sha256,
   });
@@ -1004,14 +1031,14 @@ test('uses Nosco inspection to enrich direct PDF imports and persist labels', as
       });
     }
   }
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     nosco: new DirectPdfNosco(),
     registryDir: join(dir, 'registry'),
     fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
       preconnect: fetch.preconnect,
     }),
   });
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const imported = await manager.importSource(
     {
       source: { title: 'paper.pdf', type: 'webpage' },
@@ -1037,9 +1064,11 @@ test.each([
 ] as const)(
   'reports $category from an inspection index',
   async ({ status, scanned, category }) => {
-    const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
-    await projects.createProject(root, 'Research');
-    const source = await projects.addSource({
+    const workspaces = new WorkspaceManager({
+      registryDir: join(dir, 'registry'),
+    });
+    await workspaces.createWorkspace(root, 'Research');
+    const source = await workspaces.addSource({
       title: 'Paper',
       localFilePath: pdf,
     });
@@ -1056,8 +1085,11 @@ test.each([
         });
       }
     }
-    const projectIndex = new ProjectIndexService(projects, new InspectOnly());
-    expect(await projectIndex.indexSource(source.id)).toMatchObject({
+    const workspaceIndex = new WorkspaceIndexService(
+      workspaces,
+      new InspectOnly(),
+    );
+    expect(await workspaceIndex.indexSource(source.id)).toMatchObject({
       version: 2,
       engine: 'inspect',
       extractionStatus: status,
@@ -1065,20 +1097,20 @@ test.each([
       pageLabels: ['ii'],
     });
     expect(
-      (await projects.getActiveProject())?.project.sources[0].attachments[0]
-        ?.pageLabels,
+      (await workspaces.getActiveWorkspace())?.workspace.sources[0]
+        .attachments[0]?.pageLabels,
     ).toEqual(['ii']);
   },
 );
 
 test('supplemental PDFs have independent search hits and leave the citation graph on the primary', async () => {
-  const { projects, projectIndex, nosco } = await setup();
-  const source = await projects.addSource({
+  const { workspaces, workspaceIndex, nosco } = await setup();
+  const source = await workspaces.addSource({
     title: 'Paper',
     localFilePath: pdf,
   });
   await Promise.all(attached);
-  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toHaveLength(1);
   const file = join(dir, 'extra.pdf');
   await writeFile(file, '%PDF-1.7\nAdditional content');
   nosco.fulltext = noscoDocument(1, {
@@ -1091,42 +1123,48 @@ test('supplemental PDFs have independent search hits and leave the citation grap
       },
     ],
   });
-  const result = await projects.attachFile(source.id, file);
+  const result = await workspaces.attachFile(source.id, file);
   await Promise.all(attached);
   const extra = result.attachments[1];
   if (!extra) throw new Error('Missing supplement');
-  expect(await projectIndex.search('Photosynthesis', ['body'])).toMatchObject([
-    {
-      sourceId: source.id,
-      attachmentSha256: extra.sha256,
-      title: 'Paper · extra.pdf',
-    },
-  ]);
-  expect((await projectIndex.getIndex(source.id, extra.sha256))?.sha256).toBe(
+  expect(await workspaceIndex.search('Photosynthesis', ['body'])).toMatchObject(
+    [
+      {
+        sourceId: source.id,
+        attachmentSha256: extra.sha256,
+        title: 'Paper · extra.pdf',
+      },
+    ],
+  );
+  expect((await workspaceIndex.getIndex(source.id, extra.sha256))?.sha256).toBe(
     extra.sha256,
   );
-  expect(await projectIndex.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(await workspaceIndex.search('Ziegel', ['body'])).toHaveLength(1);
   expect(
-    (await projectIndex.getCitationGraph()).referencesBySource[source.id],
+    (await workspaceIndex.getCitationGraph()).referencesBySource[source.id],
   ).toHaveLength(1);
-  await projects.detachAttachment(source.id, extra.sha256);
-  expect(await projectIndex.search('Photosynthesis', ['body'])).toEqual([]);
+  await workspaces.detachAttachment(source.id, extra.sha256);
+  expect(await workspaceIndex.search('Photosynthesis', ['body'])).toEqual([]);
 });
 
 test('buildSearch reconciles concurrent note create, edit, move, and delete mutations', async () => {
-  const { projects, projectIndex } = await setup();
-  await projects.createNote('notes/keep.md', '# Keep\nInitial alpha');
-  await projects.createNote('notes/edit-me.md', '# Edit\nOld beta');
-  await projects.createNote('notes/delete-me.md', '# Delete\nVanishing gamma');
-  await projects.createNote('notes/move-me.md', '# Move\nRelocating delta');
+  const { workspaces, workspaceIndex } = await setup();
+  await workspaces.createNote('notes/keep.md', '# Keep\nInitial alpha');
+  await workspaces.createNote('notes/edit-me.md', '# Edit\nOld beta');
+  await workspaces.createNote(
+    'notes/delete-me.md',
+    '# Delete\nVanishing gamma',
+  );
+  await workspaces.createNote('notes/move-me.md', '# Move\nRelocating delta');
 
-  // Pause buildSearch() right after it snapshots the initial project state.
-  const originalGetActiveProject = projects.getActiveProject.bind(projects);
+  // Pause buildSearch() right after it snapshots the initial workspace state.
+  const originalGetActiveWorkspace =
+    workspaces.getActiveWorkspace.bind(workspaces);
   const snapshotTaken = Promise.withResolvers<void>();
   const resumeBuild = Promise.withResolvers<void>();
   let intercepted = false;
-  projects.getActiveProject = async () => {
-    const snapshot = await originalGetActiveProject();
+  workspaces.getActiveWorkspace = async () => {
+    const snapshot = await originalGetActiveWorkspace();
     if (!intercepted) {
       intercepted = true;
       snapshotTaken.resolve();
@@ -1135,35 +1173,35 @@ test('buildSearch reconciles concurrent note create, edit, move, and delete muta
     return snapshot;
   };
 
-  const pendingSearch = projectIndex.search('alpha', ['note']);
+  const pendingSearch = workspaceIndex.search('alpha', ['note']);
   await snapshotTaken.promise;
 
   // Mutate notes while buildSearch() is in flight with active.search === null.
-  await projects.createNote('notes/created.md', '# Created\nFresh epsilon');
-  await projects.writeNote('notes/edit-me.md', '# Edit\nUpdated zeta');
-  await projects.deleteNote('notes/delete-me.md');
-  await projects.renameNote('notes/move-me.md', 'notes/moved.md');
+  await workspaces.createNote('notes/created.md', '# Created\nFresh epsilon');
+  await workspaces.writeNote('notes/edit-me.md', '# Edit\nUpdated zeta');
+  await workspaces.deleteNote('notes/delete-me.md');
+  await workspaces.renameNote('notes/move-me.md', 'notes/moved.md');
 
   resumeBuild.resolve();
   expect(await pendingSearch).toMatchObject([
     { zone: 'note', notePath: 'notes/keep.md' },
   ]);
 
-  expect(await projectIndex.search('epsilon', ['note'])).toMatchObject([
+  expect(await workspaceIndex.search('epsilon', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/created.md' },
   ]);
-  expect(await projectIndex.search('zeta', ['note'])).toMatchObject([
+  expect(await workspaceIndex.search('zeta', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/edit-me.md' },
   ]);
-  expect(await projectIndex.search('beta', ['note'])).toEqual([]);
-  expect(await projectIndex.search('gamma', ['note'])).toEqual([]);
-  expect(await projectIndex.search('delta', ['note'])).toMatchObject([
+  expect(await workspaceIndex.search('beta', ['note'])).toEqual([]);
+  expect(await workspaceIndex.search('gamma', ['note'])).toEqual([]);
+  expect(await workspaceIndex.search('delta', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/moved.md' },
   ]);
 });
 
 test('buildSearch reconciles newly added and updated PDFs from disk cache after LRU eviction', async () => {
-  const { projects, nosco } = await setup();
+  const { workspaces, nosco } = await setup();
   // Seed 26 distinct sources with disk-cached PDFs (> 24-item in-memory LRU).
   const initialSources = [];
   for (let i = 0; i < 26; i++) {
@@ -1177,7 +1215,7 @@ test('buildSearch reconciles newly added and updated PDFs from disk cache after 
         },
       ],
     });
-    const source = await projects.addSource({
+    const source = await workspaces.addSource({
       title: `Paper ${i}`,
       localFilePath: file,
     });
@@ -1215,14 +1253,15 @@ test('buildSearch reconciles newly added and updated PDFs from disk cache after 
     }),
   );
 
-  // Use a fresh ProjectIndexService so active.search is null and active.pdfs LRU is empty.
-  const freshIndex = new ProjectIndexService(projects, nosco);
-  const originalGetActiveProject = projects.getActiveProject.bind(projects);
+  // Use a fresh WorkspaceIndexService so active.search is null and active.pdfs LRU is empty.
+  const freshIndex = new WorkspaceIndexService(workspaces, nosco);
+  const originalGetActiveWorkspace =
+    workspaces.getActiveWorkspace.bind(workspaces);
   const snapshotTaken = Promise.withResolvers<void>();
   const resumeBuild = Promise.withResolvers<void>();
   let intercepted = false;
-  projects.getActiveProject = async () => {
-    const snapshot = await originalGetActiveProject();
+  workspaces.getActiveWorkspace = async () => {
+    const snapshot = await originalGetActiveWorkspace();
     if (!intercepted) {
       intercepted = true;
       snapshotTaken.resolve();
@@ -1248,7 +1287,7 @@ test('buildSearch reconciles newly added and updated PDFs from disk cache after 
   await freshIndex.reindex(initialSources[0].id);
 
   // 2. Add a brand-new source whose PDF cache is only on disk (not in LRU).
-  const added = await projects.addSource({
+  const added = await workspaces.addSource({
     title: 'Concurrent Disk Cached Paper',
     localFilePath: extraPdf,
   });

@@ -75,7 +75,7 @@
   const isRead = $derived(workbench.sources.isSourceRead(source));
   const sourceId = $derived(source.id);
   const attachmentSha = $derived(attachment.sha256);
-  const activeProjectId = $derived(workbench.project.snapshot?.project.meta.id);
+  const activeWorkspaceId = $derived(workbench.workspace.snapshot?.workspace.meta.id);
   let filter = $state('');
   let color = $state<SourceHighlight['color']>();
   const entries = $derived(highlightsInReadingOrder(controller.highlights));
@@ -84,7 +84,7 @@
     return entries.filter(h => {
       if (color && h.color !== color) return false;
       if (!term) return true;
-      return [h.text, h.annotation, annotationText(h.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey), h.section, annotationLocation?.(h)]
+      return [h.text, h.annotation, annotationText(h.annotation ?? '', workbench.workspace.noteLinks, workbench.workspace.sourcesByCitekey), h.section, annotationLocation?.(h)]
         .some(value => value?.toLowerCase().includes(term));
     });
   });
@@ -98,7 +98,7 @@
 
   $effect(() => {
     const id = sourceId;
-    const projectId = activeProjectId;
+    const workspaceId = activeWorkspaceId;
     const readerKey = workbench.sources.readUserKey;
     const enabled = workbench.sources.autoMarkAsRead && workbench.sources.canMarkSourceRead;
     const element = root;
@@ -107,13 +107,13 @@
       override?.reader === readerKey &&
       override.suppressed &&
       (!attachmentSha || override.shas.includes(attachmentSha));
-    if (!enabled || isRead || suppressed || !element || !projectId || !readerKey) return;
+    if (!enabled || isRead || suppressed || !element || !workspaceId || !readerKey) return;
     const config = tracking();
     if (!config) return;
     const { frame, ...options } = config;
     return startAutoReadTracking({
       ...options,
-      sourceId: id, projectId, readerKey,
+      sourceId: id, workspaceId, readerKey,
       sha: attachmentSha,
       targets: [element, frame],
       selectionTargets: frame ? [frame] : undefined,
@@ -244,8 +244,8 @@
         })),
         { separator: true },
         ...options,
-        { label: 'Open externally', action: () => void workbench.project.run(() => window.ziegel.sources.openAttachmentExternal(source.id,attachmentSha)) },
-        { label: 'Reveal in folder', action: () => void workbench.project.run(() => window.ziegel.sources.revealAttachment(source.id,attachmentSha)) },
+        { label: 'Open externally', action: () => void workbench.workspace.run(() => window.ziegel.sources.openAttachmentExternal(source.id,attachmentSha)) },
+        { label: 'Reveal in folder', action: () => void workbench.workspace.run(() => window.ziegel.sources.revealAttachment(source.id,attachmentSha)) },
         { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
       ]}>
         {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
@@ -306,7 +306,7 @@
             {#each filtered as highlight (highlight.id)}
               {const current = $derived(controller.isCurrent(highlight))}
               {const label = $derived(annotationLocation?.(highlight))}
-              {const comment = $derived(annotationText(highlight.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey))}
+              {const comment = $derived(annotationText(highlight.annotation ?? '', workbench.workspace.noteLinks, workbench.workspace.sourcesByCitekey))}
               {const draggable = $derived(current && !highlight.id.startsWith('__freehand_') && canEmbedHighlight(highlight))}
               <div class="group relative">
                 <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"

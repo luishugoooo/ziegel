@@ -24,7 +24,7 @@ import {
   type BillingInterval,
   type BlobDownloadPolicy,
   type CreateInviteRequest,
-  type HostedProject,
+  type HostedWorkspace,
   META_DOC_ID,
   type MemberRole,
   routes,
@@ -34,19 +34,22 @@ import type {
   FileHistoryPreview,
   FileHistoryRestoreResult,
   FileRevisionFrontier,
-  JoinSyncProject,
-  OpenRemoteProject,
+  JoinSyncWorkspace,
+  OpenRemoteWorkspace,
   SyncAccount,
   SyncMirrorOpenResult,
   SyncNotificationEvent,
   SyncStatus,
 } from '../../shared/ipc';
-import type { SyncProjectionUpdate } from '../project-events';
-import { computeFileSha256, fileInfo, projectPath } from '../project-files';
-import { type ProjectManager, slugifyProjectName } from '../project-manager';
 import type { SettingsStore } from '../settings-store';
+import type { SyncProjectionUpdate } from '../workspace-events';
+import { computeFileSha256, fileInfo, workspacePath } from '../workspace-files';
+import {
+  slugifyWorkspaceName,
+  type WorkspaceManager,
+} from '../workspace-manager';
 import type { SyncAuthStore, SyncCredential } from './auth-store';
-import { manifestBlobs, ProjectBlobs } from './blobs';
+import { manifestBlobs, WorkspaceBlobs } from './blobs';
 import {
   DEFAULT_SYNC_URL,
   HttpBlobTransferAdapter,
@@ -61,10 +64,10 @@ import { LocalSyncSession } from './local-sync-session';
 import { type DiskSyncConfig, DiskSyncStorage } from './storage';
 
 interface SyncServiceOptions {
-  manager: ProjectManager;
+  manager: WorkspaceManager;
   settings: SettingsStore;
   authStore: SyncAuthStore;
-  getProjectsDir: () => string | Promise<string>;
+  getWorkspacesDir: () => string | Promise<string>;
   openExternal: (url: string) => Promise<void>;
   appVersion: string;
   endpointOverride?: string;
@@ -86,7 +89,7 @@ interface ActiveLink {
 
 interface Transport {
   client: SyncClient;
-  blobs: ProjectBlobs;
+  blobs: WorkspaceBlobs;
   abort: AbortController;
   subscribed: Set<string>;
   downloaded: Set<string>;
@@ -141,7 +144,7 @@ export class SyncService {
   private appliedRefreshSeq = 0;
   private accountMutationSeq = 0;
   private disposed = false;
-  private projectAction = false;
+  private workspaceAction = false;
 
   constructor(private readonly options: SyncServiceOptions) {
     this.local = installLocalSync(
@@ -149,17 +152,17 @@ export class SyncService {
       (event) => {
         const link = this.active;
         if (event.type === 'outbox-changed') {
-          if (link?.session.projectId === event.projectId)
+          if (link?.session.workspaceId === event.workspaceId)
             void link.transport?.client.outboxChanged();
         } else if (event.type === 'text-delta') {
-          if (link?.session.projectId === event.projectId) {
+          if (link?.session.workspaceId === event.workspaceId) {
             for (const listener of this.mirrors)
               listener(event.docId, event.delta, event.reset);
           }
         } else {
           if (
             event.type === 'git-branch-switched' &&
-            link?.session.projectId === event.projectId
+            link?.session.workspaceId === event.workspaceId
           ) {
             void this.stop(link);
             this.status(link, 'paused');
@@ -189,9 +192,9 @@ export class SyncService {
         renamed: (name) => {
           const link = this.active;
           if (link?.config.role === 'owner')
-            void this.projectHttp(link)
+            void this.workspaceHttp(link)
               .then((http) =>
-                http.patchProject(link.config.remoteProjectId, name),
+                http.patchWorkspace(link.config.remoteWorkspaceId, name),
               )
               .catch(() => {});
         },
@@ -507,8 +510,8 @@ export class SyncService {
       ? {
           state: link.state,
           reason: link.reason,
-          projectId: link.session.projectId,
-          remoteProjectId: link.config.remoteProjectId,
+          workspaceId: link.session.workspaceId,
+          remoteWorkspaceId: link.config.remoteWorkspaceId,
           role: link.config.role,
           blobPolicy: link.config.blobPolicy,
           progress:
@@ -517,23 +520,23 @@ export class SyncService {
       : { state: 'unlinked' };
   }
 
-  shareActiveProject() {
-    return this.withProjectAction(async () => {
-      const project = await this.options.manager.getActiveProject();
-      if (!project) throw new Error('Open a project first.');
-      if (this.active) throw new Error('This project is already linked.');
+  shareActiveWorkspace() {
+    return this.withWorkspaceAction(async () => {
+      const workspace = await this.options.manager.getActiveWorkspace();
+      if (!workspace) throw new Error('Open a workspace first.');
+      if (this.active) throw new Error('This workspace is already linked.');
       const http = await this.accountHttp();
       const account = await this.getAccount().catch(() => undefined);
-      const hosted = await http.createProject(project.project.meta.name);
+      const hosted = await http.createWorkspace(workspace.workspace.meta.name);
       let linked = false;
       try {
         await this.options.manager.applySyncProjection(
-          project.project.meta.id,
+          workspace.workspace.meta.id,
           async ({ path }) => {
-            if (path !== project.path || this.active) return;
+            if (path !== workspace.path || this.active) return;
             const storage = new DiskSyncStorage(path);
             const config = {
-              remoteProjectId: hosted.id,
+              remoteWorkspaceId: hosted.id,
               role: hosted.role,
               endpointUrl: http.endpointUrl,
               blobPolicy: 'lazy',
@@ -555,25 +558,25 @@ export class SyncService {
           },
         );
         if (!linked)
-          throw new Error('The active project changed while sharing.');
+          throw new Error('The active workspace changed while sharing.');
         return hosted;
       } finally {
-        if (!linked) await http.deleteProject(hosted.id).catch(() => {});
+        if (!linked) await http.deleteWorkspace(hosted.id).catch(() => {});
       }
     });
   }
 
-  async listRemoteProjects(): Promise<HostedProject[]> {
+  async listRemoteWorkspaces(): Promise<HostedWorkspace[]> {
     const endpoint = await this.endpoint();
     const credential = await this.credential(endpoint);
     if (!credential) return [];
     const http = new SyncHttpClient(endpoint, credential.token);
-    const [{ projects }, localLinked] = await Promise.all([
-      http.listProjects(),
-      this.localLinkedProjects(endpoint),
+    const [{ workspaces }, localLinked] = await Promise.all([
+      http.listWorkspaces(),
+      this.localLinkedWorkspaces(endpoint),
     ]);
-    return projects
-      .filter((project) => !localLinked.has(project.id))
+    return workspaces
+      .filter((workspace) => !localLinked.has(workspace.id))
       .sort(
         (left, right) =>
           right.updatedAt.localeCompare(left.updatedAt) ||
@@ -582,30 +585,30 @@ export class SyncService {
       );
   }
 
-  openRemoteProject(input: OpenRemoteProject) {
-    return this.withProjectAction(async () => {
+  openRemoteWorkspace(input: OpenRemoteWorkspace) {
+    return this.withWorkspaceAction(async () => {
       const { policy, custom } = await this.prepareCloneDestination(input);
       const http = await this.accountHttp();
       if (!custom) {
-        const localLinked = await this.localLinkedProjects(http.endpointUrl);
-        const existingPath = localLinked.get(input.remoteProjectId);
+        const localLinked = await this.localLinkedWorkspaces(http.endpointUrl);
+        const existingPath = localLinked.get(input.remoteWorkspaceId);
         if (existingPath) {
           try {
-            return await this.options.manager.openProject(existingPath);
+            return await this.options.manager.openWorkspace(existingPath);
           } catch {
             // Fall through to clone from server if the local folder is gone.
           }
         }
       }
-      const project = await http.getProject(input.remoteProjectId);
-      if (project.syncAvailability === 'billing_paused') {
+      const workspace = await http.getWorkspace(input.remoteWorkspaceId);
+      if (workspace.syncAvailability === 'billing_paused') {
         throw new Error(
-          project.role === 'owner'
-            ? 'Restore billing before opening this project.'
-            : 'Sync is paused until the project owner restores billing.',
+          workspace.role === 'owner'
+            ? 'Restore billing before opening this workspace.'
+            : 'Sync is paused until the workspace owner restores billing.',
         );
       }
-      return this.cloneHostedProject(project, http, { policy, custom });
+      return this.cloneHostedWorkspace(workspace, http, { policy, custom });
     });
   }
 
@@ -613,12 +616,12 @@ export class SyncService {
     return (await this.accountHttp()).previewInvite(tokenOrUrl);
   }
 
-  joinProject(input: JoinSyncProject) {
-    return this.withProjectAction(async () => {
+  joinWorkspace(input: JoinSyncWorkspace) {
+    return this.withWorkspaceAction(async () => {
       const { policy, custom } = await this.prepareCloneDestination(input);
       const http = await this.accountHttp();
-      const { project } = await http.redeemInvite(input.tokenOrUrl);
-      return this.cloneHostedProject(project, http, { policy, custom });
+      const { workspace } = await http.redeemInvite(input.tokenOrUrl);
+      return this.cloneHostedWorkspace(workspace, http, { policy, custom });
     });
   }
 
@@ -635,25 +638,25 @@ export class SyncService {
     if (custom && (await fileInfo(custom))) {
       const info = await fileInfo(custom);
       if (!info?.isDirectory() || (await readdir(custom)).length)
-        throw new Error('Choose an empty folder for the synced project.');
+        throw new Error('Choose an empty folder for the synced workspace.');
     }
     return { policy, custom };
   }
 
-  private async cloneHostedProject(
-    project: HostedProject,
+  private async cloneHostedWorkspace(
+    workspace: HostedWorkspace,
     http: SyncHttpClient,
     { policy, custom }: { policy: BlobDownloadPolicy; custom?: string },
   ) {
     const parent = custom
       ? dirname(custom)
-      : await this.options.getProjectsDir();
+      : await this.options.getWorkspacesDir();
     await mkdir(parent, { recursive: true });
     const root = await realpath(await mkdtemp(join(parent, '.ziegel-join-')));
     const storage = new DiskSyncStorage(root);
     const config: DiskSyncConfig = {
-      remoteProjectId: project.id,
-      role: project.role,
+      remoteWorkspaceId: workspace.id,
+      role: workspace.role,
       endpointUrl: http.endpointUrl,
       blobPolicy: policy,
     };
@@ -666,11 +669,11 @@ export class SyncService {
       await storage.close();
       abort.signal.throwIfAborted();
       const destination =
-        custom || (await this.reserveManagedFolder(parent, project.name));
+        custom || (await this.reserveManagedFolder(parent, workspace.name));
       const destinationInfo = await fileInfo(destination);
       if (destinationInfo) {
         if (!destinationInfo.isDirectory())
-          throw new Error('Choose an empty folder for the synced project.');
+          throw new Error('Choose an empty folder for the synced workspace.');
         await rmdir(destination);
       }
       try {
@@ -680,7 +683,7 @@ export class SyncService {
         throw error;
       }
       this.staging = undefined;
-      return await this.options.manager.openProject(destination);
+      return await this.options.manager.openWorkspace(destination);
     } finally {
       if (this.staging === abort) this.staging = undefined;
       await storage.close();
@@ -689,16 +692,16 @@ export class SyncService {
     }
   }
 
-  private async localLinkedProjects(
+  private async localLinkedWorkspaces(
     endpointUrl: string,
   ): Promise<Map<string, string>> {
     const linked = new Map<string, string>();
     const active = this.active;
     if (active && active.config.endpointUrl === endpointUrl) {
-      linked.set(active.config.remoteProjectId, active.session.storage.root);
+      linked.set(active.config.remoteWorkspaceId, active.session.storage.root);
     }
     const recents = await this.options.manager
-      .listRecentProjects()
+      .listRecentWorkspaces()
       .catch(() => []);
     await Promise.all(
       recents.map(async (entry) => {
@@ -707,36 +710,36 @@ export class SyncService {
           .catch(() => undefined);
         if (
           config?.endpointUrl === endpointUrl &&
-          !linked.has(config.remoteProjectId)
+          !linked.has(config.remoteWorkspaceId)
         ) {
-          linked.set(config.remoteProjectId, entry.path);
+          linked.set(config.remoteWorkspaceId, entry.path);
         }
       }),
     );
     return linked;
   }
 
-  leaveActiveProject() {
-    return this.withProjectAction(async () => {
+  leaveActiveWorkspace() {
+    return this.withWorkspaceAction(async () => {
       const link = this.requireLink();
-      await (await this.projectHttp(link)).leaveProject(
-        link.config.remoteProjectId,
+      await (await this.workspaceHttp(link)).leaveWorkspace(
+        link.config.remoteWorkspaceId,
       );
       await this.detach(link);
     });
   }
 
-  unlinkActiveProject() {
-    return this.withProjectAction(() => this.detach(this.requireLink()));
+  unlinkActiveWorkspace() {
+    return this.withWorkspaceAction(() => this.detach(this.requireLink()));
   }
 
-  deleteActiveProject() {
-    return this.withProjectAction(async () => {
+  deleteActiveWorkspace() {
+    return this.withWorkspaceAction(async () => {
       const link = this.requireLink();
-      const http = await this.projectHttp(link);
+      const http = await this.workspaceHttp(link);
       await this.stop(link);
       try {
-        await http.deleteProject(link.config.remoteProjectId);
+        await http.deleteWorkspace(link.config.remoteWorkspaceId);
       } catch (error) {
         if (this.active === link)
           void this.connect(link).catch((cause) => this.problem(link, cause));
@@ -746,18 +749,18 @@ export class SyncService {
     });
   }
 
-  deleteRemoteProject(remoteProjectId: string) {
-    return this.withProjectAction(async () => {
+  deleteRemoteWorkspace(remoteWorkspaceId: string) {
+    return this.withWorkspaceAction(async () => {
       const link =
-        this.active?.config.remoteProjectId === remoteProjectId
+        this.active?.config.remoteWorkspaceId === remoteWorkspaceId
           ? this.active
           : undefined;
       const http = link
-        ? await this.projectHttp(link)
+        ? await this.workspaceHttp(link)
         : await this.accountHttp();
       if (link) await this.stop(link);
       try {
-        await http.deleteProject(remoteProjectId);
+        await http.deleteWorkspace(remoteWorkspaceId);
       } catch (error) {
         if (link && this.active === link)
           void this.connect(link).catch((cause) => this.problem(link, cause));
@@ -792,7 +795,7 @@ export class SyncService {
     if (policy !== 'lazy' && policy !== 'offline-all')
       throw new Error('Invalid PDF download policy.');
     const link = this.requireLink();
-    await this.onProject(link, async () => {
+    await this.onWorkspace(link, async () => {
       link.config.blobPolicy = policy;
       await link.session.storage.saveConfig(link.config);
       this.emit();
@@ -808,9 +811,9 @@ export class SyncService {
         (blob) => blob.blobId === blobId,
       )
     )
-      throw new Error('Unknown project blob.');
+      throw new Error('Unknown workspace blob.');
     await this.cacheBlob(link, blobId);
-    await this.onProject(link, () => link.session.projectCachedBlobs());
+    await this.onWorkspace(link, () => link.session.workspaceCachedBlobs());
   }
 
   async resumePaused() {
@@ -956,7 +959,7 @@ export class SyncService {
     const account = await this.getAccount().catch(() => undefined);
     const userId = account?.user?.id?.trim();
     if (!userId) {
-      throw new Error('Sign in to update read status in a synced project.');
+      throw new Error('Sign in to update read status in a synced workspace.');
     }
     return userId;
   }
@@ -1039,13 +1042,13 @@ export class SyncService {
   private async accountHttp(endpoint?: string) {
     const current = await this.endpoint();
     if (endpoint && endpoint !== current)
-      throw new Error('This project belongs to a different sync server.');
+      throw new Error('This workspace belongs to a different sync server.');
     const credential = await this.credential(current);
     if (!credential) throw new Error('Sign in to Ziegel Sync first.');
     return new SyncHttpClient(current, credential.token);
   }
 
-  private projectHttp(link: ActiveLink) {
+  private workspaceHttp(link: ActiveLink) {
     return this.accountHttp(link.config.endpointUrl);
   }
 
@@ -1076,7 +1079,7 @@ export class SyncService {
   }
 
   private requireLink() {
-    if (!this.active) throw new Error('Open a linked project first.');
+    if (!this.active) throw new Error('Open a linked workspace first.');
     return this.active;
   }
 
@@ -1084,26 +1087,29 @@ export class SyncService {
     action: (http: SyncHttpClient, id: string) => Promise<T>,
   ) {
     const link = this.requireLink();
-    return action(await this.projectHttp(link), link.config.remoteProjectId);
+    return action(
+      await this.workspaceHttp(link),
+      link.config.remoteWorkspaceId,
+    );
   }
 
-  private async withProjectAction<T>(action: () => Promise<T>) {
-    if (this.projectAction)
-      throw new Error('A sync project operation is already running.');
-    this.projectAction = true;
+  private async withWorkspaceAction<T>(action: () => Promise<T>) {
+    if (this.workspaceAction)
+      throw new Error('A sync workspace operation is already running.');
+    this.workspaceAction = true;
     try {
       return await action();
     } finally {
-      this.projectAction = false;
+      this.workspaceAction = false;
     }
   }
 
-  private onProject(
+  private onWorkspace(
     link: ActiveLink,
     run: () => Promise<SyncProjectionUpdate | undefined> | undefined,
   ) {
     return this.options.manager.applySyncProjection(
-      link.session.projectId,
+      link.session.workspaceId,
       (context) => {
         if (this.active === link && context.path === link.session.storage.root)
           return run();
@@ -1184,7 +1190,7 @@ export class SyncService {
     }
     let http: SyncHttpClient;
     try {
-      http = await this.projectHttp(link);
+      http = await this.workspaceHttp(link);
     } catch (error) {
       this.status(link, 'signed-out', message(error));
       return;
@@ -1201,9 +1207,9 @@ export class SyncService {
       return;
     const { session, config } = link;
     const abort = new AbortController();
-    const blobs = new ProjectBlobs(
+    const blobs = new WorkspaceBlobs(
       session.storage,
-      config.remoteProjectId,
+      config.remoteWorkspaceId,
       new HttpBlobTransferAdapter(http),
       abort.signal,
     );
@@ -1258,7 +1264,7 @@ export class SyncService {
             let committed: Awaited<
               ReturnType<LocalSyncSession['commitRemote']>
             >;
-            const task = this.onProject(link, async () => {
+            const task = this.onWorkspace(link, async () => {
               signal.throwIfAborted();
               committed = await session.commitRemote(
                 docId,
@@ -1268,7 +1274,7 @@ export class SyncService {
               return undefined;
             }).then(() => {
               signal.throwIfAborted();
-              if (!committed) throw new Error('Project is no longer active.');
+              if (!committed) throw new Error('Workspace is no longer active.');
               return committed;
             });
             // A close or unlink can hold the manager queue while stopping transport.
@@ -1321,13 +1327,13 @@ export class SyncService {
     return new SyncClient({
       maxConcurrentCatchups: DESKTOP_MAX_CONCURRENT_CATCHUPS,
       ...callbacks,
-      projectId: config.remoteProjectId,
+      workspaceId: config.remoteWorkspaceId,
       clientId: this.clientId,
       appVersion: this.options.appVersion,
       storage,
-      openSocket: async (projectId, signal) => {
+      openSocket: async (workspaceId, signal) => {
         try {
-          const { ticket } = await http.mintWsTicket(projectId, signal);
+          const { ticket } = await http.mintWsTicket(workspaceId, signal);
           const url = new URL(routes.websocket, http.endpointUrl);
           url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
           url.searchParams.set('ticket', ticket);
@@ -1363,7 +1369,7 @@ export class SyncService {
       return;
     }
     if (state.status === 'revoked') {
-      if (state.reason === 'Project access revoked')
+      if (state.reason === 'Workspace access revoked')
         this.revoke(link, state.reason);
       else
         void this.stop(link)
@@ -1379,7 +1385,7 @@ export class SyncService {
       if (changed) this.persistConfig(link);
       if (previousRole !== 'viewer' && state.role === 'viewer') {
         this.options.onNotification?.({
-          message: 'Your project role changed to viewer (read-only).',
+          message: 'Your workspace role changed to viewer (read-only).',
           kind: 'info',
         });
       }
@@ -1392,7 +1398,7 @@ export class SyncService {
       if (!wasFenced) {
         this.options.onNotification?.({
           message:
-            state.reason || 'Update Ziegel to continue syncing this project.',
+            state.reason || 'Update Ziegel to continue syncing this workspace.',
           kind: 'error',
         });
       }
@@ -1476,10 +1482,10 @@ export class SyncService {
       }, 1000);
       transport.projectionRetry.unref();
     };
-    void this.onProject(link, () => {
+    void this.onWorkspace(link, () => {
       transport.projectionRequested = false;
       if (link.transport === transport)
-        return link.session.projectCachedBlobs();
+        return link.session.workspaceCachedBlobs();
     })
       .then(() => {
         if (link.session.projectionNeedsRetry) retry();
@@ -1595,7 +1601,7 @@ export class SyncService {
     );
     if (!entry) return;
     const storage = link.session.storage;
-    const absolute = await projectPath(storage.root, path, 'sources');
+    const absolute = await workspacePath(storage.root, path, 'sources');
     const cachedHash = (await storage.loadProjectedHashes()).files[path]
       ?.sha256;
     if (await fileInfo(absolute)) {
@@ -1604,7 +1610,7 @@ export class SyncService {
     }
     await this.cacheBlob(link, entry.blobId);
     await storage.markDirty([{ path, docId: entry.docId }]);
-    await this.onProject(link, () => link.session.projectCachedBlobs());
+    await this.onWorkspace(link, () => link.session.workspaceCachedBlobs());
   }
 
   private async cacheBlob(link: ActiveLink, blobId: string) {
@@ -1618,7 +1624,7 @@ export class SyncService {
       throw new Error(
         link.config.role === 'owner'
           ? 'Restore billing to download this file.'
-          : 'Sync is paused until the project owner restores billing.',
+          : 'Sync is paused until the workspace owner restores billing.',
       );
     if (link.config.updateRequired || link.session.paused)
       throw new Error('Resume sync or update Ziegel to download this file.');
@@ -1660,8 +1666,8 @@ export class SyncService {
     if (this.active !== link) return;
     const fallback =
       link.config.role === 'owner'
-        ? 'Active Ziegel Sync plan required to sync this project.'
-        : 'Sync is paused until the project owner restores billing.';
+        ? 'Active Ziegel Sync plan required to sync this workspace.'
+        : 'Sync is paused until the workspace owner restores billing.';
     this.status(link, 'billing-paused', reason || fallback);
     void this.stop(link);
     if (link.config.role === 'owner') {
@@ -1672,7 +1678,7 @@ export class SyncService {
   private revoke(link: ActiveLink, reason: string) {
     void this.stop(link);
     this.options.onNotification?.({
-      message: reason || 'Project sync access was removed.',
+      message: reason || 'Workspace sync access was removed.',
       kind: 'error',
     });
     this.status(link, 'revoked', reason);
@@ -1682,7 +1688,7 @@ export class SyncService {
   private async detach(link: ActiveLink) {
     const userId = (await this.getAccount().catch(() => undefined))?.user?.id;
     let detached = false;
-    await this.onProject(link, async () => {
+    await this.onWorkspace(link, async () => {
       await this.stop(link);
       await this.local.detach();
       this.active = undefined;
@@ -1692,7 +1698,7 @@ export class SyncService {
     });
     if (detached) {
       await this.options.manager.localizeSourceReadBy(
-        link.session.projectId,
+        link.session.workspaceId,
         link.session.storage.root,
         userId,
       );
@@ -1729,7 +1735,7 @@ export class SyncService {
   }
 
   private async reserveManagedFolder(parent: string, name: string) {
-    const slug = slugifyProjectName(name);
+    const slug = slugifyWorkspaceName(name);
     for (let suffix = 1; ; suffix++) {
       const path = join(parent, suffix === 1 ? slug : `${slug}-${suffix}`);
       try {
@@ -1762,9 +1768,9 @@ export class SyncService {
         rejectReady(
           !hasManifest
             ? new Error(
-                'This synced project has not finished uploading from its original device yet.',
+                'This synced workspace has not finished uploading from its original device yet.',
               )
-            : new Error('Timed out waiting for project documents.'),
+            : new Error('Timed out waiting for workspace documents.'),
         );
       }, 30_000);
     };
@@ -1776,9 +1782,10 @@ export class SyncService {
           documents.add(docId);
           if (docId === META_DOC_ID) {
             void storage
-              .loadDocument(config.remoteProjectId, docId)
+              .loadDocument(config.remoteWorkspaceId, docId)
               .then((record) => {
-                if (!record) throw new Error('Hosted project has no metadata.');
+                if (!record)
+                  throw new Error('Hosted workspace has no metadata.');
                 const manifest = new MetaCrdtDoc();
                 try {
                   manifest.import(record.snapshot);
@@ -1817,7 +1824,7 @@ export class SyncService {
       clearTimeout(inactivityTimer);
       subscription.client.stop();
       await subscription.client.drain();
-      if (!hasManifest) throw new Error('Hosted project has no metadata.');
+      if (!hasManifest) throw new Error('Hosted workspace has no metadata.');
       await LocalSyncSession.fromRemote(storage, config, documents, () => {});
     } finally {
       clearTimeout(inactivityTimer);

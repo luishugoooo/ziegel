@@ -17,7 +17,7 @@ import {
   appendAttachment,
   formatHighlightEmbed,
   type SourceHighlight,
-  UnsupportedProjectVersionError,
+  UnsupportedWorkspaceVersionError,
 } from '@ziegel/shared';
 import {
   APP_SCHEMA_VERSION,
@@ -26,7 +26,6 @@ import {
   TextCrdtDoc,
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
-import { ProjectManager } from '../src/main/project-manager';
 import {
   type DiskSyncConfig,
   DiskSyncStorage,
@@ -35,10 +34,11 @@ import {
   LocalSyncSession,
 } from '../src/main/sync';
 import { diffSource, ManifestEditor } from '../src/main/sync/metadata';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import type { HighlightInput } from '../src/shared/ipc';
 
 const config = {
-  remoteProjectId: 'remote-project',
+  remoteWorkspaceId: 'remote-workspace',
   endpointUrl: 'https://sync.example.test',
   role: 'owner',
   blobPolicy: 'lazy',
@@ -46,7 +46,7 @@ const config = {
 
 let scratch: string;
 let root: string;
-let manager: ProjectManager;
+let manager: WorkspaceManager;
 let sync: ReturnType<typeof installLocalSync>;
 let storage: DiskSyncStorage;
 let events: LocalSyncEvent[];
@@ -54,12 +54,12 @@ let cleanups: Array<() => Promise<void>>;
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-local-sync-'));
-  root = join(scratch, 'project');
+  root = join(scratch, 'workspace');
   events = [];
   cleanups = [];
   ({ manager, sync } = createManager('registry'));
   storage = new DiskSyncStorage(root);
-  await manager.createProject(root, 'Local Sync');
+  await manager.createWorkspace(root, 'Local Sync');
 });
 
 afterEach(async () => {
@@ -70,21 +70,21 @@ afterEach(async () => {
 
 function createManager(registry: string) {
   const registryDir = join(scratch, registry);
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir,
   });
   const sync = installLocalSync(manager, (event) => events.push(event));
   cleanups.push(async () => {
-    await manager.closeProject();
+    await manager.closeWorkspace();
     await sync.dispose();
   });
   return { manager, sync };
 }
 
 async function enable(syncConfig: DiskSyncConfig = config) {
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await storage.saveConfig(syncConfig);
-  return manager.openProject(root);
+  return manager.openWorkspace(root);
 }
 
 function active() {
@@ -211,7 +211,7 @@ test('quarantines untrusted manifest and source paths while projecting valid sib
     node.data.set('kind', 'folder');
   }
   remote.sources
-    .ensureMergeableMap('../project')
+    .ensureMergeableMap('../workspace')
     .set('title', 'Invalid source');
   remote.setSource({
     id: 'bad-author',
@@ -260,13 +260,13 @@ test('quarantines untrusted manifest and source paths while projecting valid sib
   ).toBeGreaterThanOrEqual(10);
 });
 
-test('repairs an interrupted projection before parsing ProjectManager metadata or starting the watcher', async () => {
+test('repairs an interrupted projection before parsing WorkspaceManager metadata or starting the watcher', async () => {
   await manager.createNote('notes/ideas.md', 'Durable note\n');
   const snapshot = await enable();
-  await manager.closeProject();
-  const count = (await storage.listOutbox(snapshot.project.meta.id)).length;
+  await manager.closeWorkspace();
+  const count = (await storage.listOutbox(snapshot.workspace.meta.id)).length;
   const interrupted = {
-    '.ziegel/project.json': '{"meta":',
+    '.ziegel/workspace.json': '{"meta":',
     'notes/ideas.md': 'Stale note\n',
   };
   await storage.beginProjection({
@@ -281,15 +281,15 @@ test('repairs an interrupted projection before parsing ProjectManager metadata o
     await writeFile(join(root, path), bytes);
   const temporary = 'notes/.ziegel-f0c9fb44-6e28-4a6b-82f9-130ab9e6986a';
   await writeFile(join(root, temporary), 'Interrupted staging');
-  const reopened = await manager.openRecent(snapshot.project.meta.id);
-  expect(reopened.project.meta.name).toBe('Local Sync');
+  const reopened = await manager.openRecent(snapshot.workspace.meta.id);
+  expect(reopened.workspace.meta.name).toBe('Local Sync');
   expect(await readFile(join(root, 'notes/ideas.md'), 'utf8')).toBe(
     'Durable note\n',
   );
   expect(await storage.hasProjectionJournal()).toBe(false);
   await expect(readFile(join(root, temporary))).rejects.toThrow();
   await Bun.sleep(230);
-  expect(await storage.listOutbox(snapshot.project.meta.id)).toHaveLength(
+  expect(await storage.listOutbox(snapshot.workspace.meta.id)).toHaveLength(
     count,
   );
 });
@@ -313,14 +313,14 @@ test('ingests external text and structural edits, keeps empty folders, and ignor
   const note = join(root, 'notes/ideas.md');
   const typst = join(root, 'typst/main.typ');
   const sourcePath = join(root, `.ziegel/sources/${source.id}.json`);
-  const projectPath = join(root, '.ziegel/project.json');
-  const metadata = JSON.parse(await readFile(projectPath, 'utf8'));
+  const workspacePath = join(root, '.ziegel/workspace.json');
+  const metadata = JSON.parse(await readFile(workspacePath, 'utf8'));
   metadata.collections = [{ ...collection, name: 'External collection' }];
   await Promise.all([
     writeFile(note, 'FIRST middle last\n'),
     writeFile(typst, '= New heading\n'),
     writeFile(sourcePath, JSON.stringify({ ...source, tags: ['external'] })),
-    writeFile(projectPath, JSON.stringify(metadata)),
+    writeFile(workspacePath, JSON.stringify(metadata)),
     writeFile(join(root, 'typst/data.csv'), 'x,y\n1,2\n'),
     rm(join(root, 'typst/chapters'), { recursive: true }),
   ]);
@@ -330,10 +330,10 @@ test('ingests external text and structural edits, keeps empty folders, and ignor
     remote.exportUpdates(before),
   );
   await until(async () => {
-    const project = (await manager.getActiveProject())?.project;
+    const workspace = (await manager.getActiveWorkspace())?.workspace;
     return (
-      project?.sources[0]?.tags[0] === 'external' &&
-      project.collections[0]?.name === 'External collection' &&
+      workspace?.sources[0]?.tags[0] === 'external' &&
+      workspace.collections[0]?.name === 'External collection' &&
       (await storage.loadProjectedHashes()).files['typst/data.csv']?.kind ===
         'blob' &&
       (await textReplica('typst/main.typ')).text.toString() ===
@@ -350,16 +350,16 @@ test('ingests external text and structural edits, keeps empty folders, and ignor
   expect(last && after.loro.getCursorPos(last).offset).toBeGreaterThanOrEqual(
     'FIRST middle '.length,
   );
-  const count = (await storage.listOutbox(snapshot.project.meta.id)).length;
+  const count = (await storage.listOutbox(snapshot.workspace.meta.id)).length;
   await Bun.sleep(300);
-  expect(await storage.listOutbox(snapshot.project.meta.id)).toHaveLength(
+  expect(await storage.listOutbox(snapshot.workspace.meta.id)).toHaveLength(
     count,
   );
 
   // A complete edit made while closed is ingested on the next open.
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await writeFile(note, 'FIRST middle remote last\nOffline paragraph\n');
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   expect((await textReplica('notes/ideas.md')).text.toString()).toEndWith(
     'Offline paragraph\n',
   );
@@ -377,12 +377,12 @@ for (const worktree of [false, true]) {
     await writeFile(head, 'ref: refs/heads/main\n');
     await manager.createNote('notes/ideas.md', 'main branch\n');
     const snapshot = await enable();
-    const count = (await storage.listOutbox(snapshot.project.meta.id)).length;
+    const count = (await storage.listOutbox(snapshot.workspace.meta.id)).length;
     const indexLock = join(gitDir, 'index.lock');
     await writeFile(indexLock, '');
     await writeFile(join(root, 'notes/ideas.md'), 'other branch\n');
     await Bun.sleep(280);
-    expect(await storage.listOutbox(snapshot.project.meta.id)).toHaveLength(
+    expect(await storage.listOutbox(snapshot.workspace.meta.id)).toHaveLength(
       count,
     );
     const lock = join(dirname(head), 'HEAD.lock');
@@ -394,14 +394,14 @@ for (const worktree of [false, true]) {
     );
     expect(events).toContainEqual({
       type: 'git-branch-switched',
-      projectId: snapshot.project.meta.id,
+      workspaceId: snapshot.workspace.meta.id,
       previous: 'ref: refs/heads/main',
       next: 'ref: refs/heads/other',
     });
     expect(active().canPush).toBe(false);
     expect((await storage.loadConfig())?.paused).toBe(true);
     await Bun.sleep(250);
-    expect(await storage.listOutbox(snapshot.project.meta.id)).toHaveLength(
+    expect(await storage.listOutbox(snapshot.workspace.meta.id)).toHaveLength(
       count,
     );
     expect((await textReplica('notes/ideas.md')).text.toString()).toBe(
@@ -430,22 +430,22 @@ test('originating highlight edits are targeted and remote highlight and text upd
     formatHighlightEmbed(later.id),
   );
   const snapshot = await enable();
-  const cloneRoot = join(scratch, 'second-project');
+  const cloneRoot = join(scratch, 'second-workspace');
   await cp(root, cloneRoot, { recursive: true });
   const second = createManager('second-registry');
-  await second.manager.openProject(cloneRoot);
+  await second.manager.openWorkspace(cloneRoot);
   const secondSession = second.sync.session;
   if (!secondSession) throw new Error('Missing second session');
   const docId = textAt(path);
   const noteBefore = await readFile(join(root, path), 'utf8');
   const initialCount = (
-    await secondSession.storage.listOutbox(snapshot.project.meta.id)
+    await secondSession.storage.listOutbox(snapshot.workspace.meta.id)
   ).length;
   const beforeMeta = active().meta.versionVector();
   const beforeText = (await textReplica(path)).versionVector();
   const mutations: string[] = [];
   second.manager.addMutationObserver({
-    onProjectMutation(event) {
+    onWorkspaceMutation(event) {
       mutations.push(event.type);
     },
   });
@@ -466,7 +466,8 @@ test('originating highlight edits are targeted and remote highlight and text upd
     active().meta.exportUpdates(beforeMeta),
   );
   expect(
-    (await second.manager.getActiveProject())?.project.sources[0]?.highlights,
+    (await second.manager.getActiveWorkspace())?.workspace.sources[0]
+      ?.highlights,
   ).toEqual(expect.arrayContaining([later, highlight]));
   expect(await readFile(join(cloneRoot, path), 'utf8')).toBe(noteBefore);
   await secondSession.applyRemoteTextUpdate(
@@ -480,11 +481,11 @@ test('originating highlight edits are targeted and remote highlight and text upd
   await Bun.sleep(220);
   expect(mutations).toEqual([]);
   expect(
-    await secondSession.storage.listOutbox(snapshot.project.meta.id),
+    await secondSession.storage.listOutbox(snapshot.workspace.meta.id),
   ).toHaveLength(initialCount);
 });
 
-test('reopening a synced project preserves highlights with omitted undefined fields and rejects null fields', async () => {
+test('reopening a synced workspace preserves highlights with omitted undefined fields and rejects null fields', async () => {
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
@@ -519,7 +520,7 @@ test('reopening a synced project preserves highlights with omitted undefined fie
     id: 'corrupt-null',
     section: null,
   });
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const record = await storage.loadDocument('', META_DOC_ID);
   if (!record) throw new Error('Missing durable metadata');
   await storage.saveDocument('', META_DOC_ID, {
@@ -528,8 +529,8 @@ test('reopening a synced project preserves highlights with omitted undefined fie
   });
   next.free();
 
-  const reopened = await manager.openProject(root);
-  expect(reopened.project.sources[0].highlights).toEqual([highlight]);
+  const reopened = await manager.openWorkspace(root);
+  expect(reopened.workspace.sources[0].highlights).toEqual([highlight]);
   expect(await readFile(join(root, path), 'utf8')).toContain(embed);
 
   await manager.updateHighlight(source.id, highlight.id, { color: 'sage' });
@@ -562,22 +563,24 @@ test('preserves document identity through Typst moves and only deletes previousl
   expect(await readFile(unrelated, 'utf8')).toBe('unrelated user data\n');
 });
 
-test('higher remote schema fences ProjectManager writes and survives reopening', async () => {
+test('higher remote schema fences WorkspaceManager writes and survives reopening', async () => {
   await manager.createNote('notes/ideas.md', 'Original\n');
   await enable();
   const remote = replica();
   remote.meta.set('appSchemaVersion', APP_SCHEMA_VERSION + 1);
-  remote.setProjectMeta({ name: 'Future project' });
+  remote.setWorkspaceMeta({ name: 'Future workspace' });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   await expect(
     manager.writeNote('notes/ideas.md', 'Forbidden'),
   ).rejects.toThrow('read-only');
-  await expect(manager.renameProject('Forbidden')).rejects.toThrow('read-only');
+  await expect(manager.renameWorkspace('Forbidden')).rejects.toThrow(
+    'read-only',
+  );
   expect(await readFile(join(root, 'notes/ideas.md'), 'utf8')).toBe(
     'Original\n',
   );
-  await manager.closeProject();
-  await manager.openProject(root);
+  await manager.closeWorkspace();
+  await manager.openWorkspace(root);
   await expect(manager.createTypstFolder('typst/forbidden')).rejects.toThrow(
     'read-only',
   );
@@ -619,10 +622,10 @@ test('preserves offline duplicate sources and note histories while disambiguatin
   ]) {
     remote.setSource({ ...original, id, title, citekey: 'same2026' });
   }
-  const count = (await storage.listOutbox(snapshot.project.meta.id)).length;
+  const count = (await storage.listOutbox(snapshot.workspace.meta.id)).length;
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
 
-  const sources = (await manager.getActiveProject())?.project.sources ?? [];
+  const sources = (await manager.getActiveWorkspace())?.workspace.sources ?? [];
   expect(sources.map((source) => source.id).sort()).toEqual(
     ['0-duplicate', 'collision-a', 'collision-b', original.id].sort(),
   );
@@ -643,17 +646,17 @@ test('preserves offline duplicate sources and note histories while disambiguatin
   );
   expect(events).toContainEqual({
     type: 'citekey-collision',
-    projectId: snapshot.project.meta.id,
+    workspaceId: snapshot.workspace.meta.id,
     sourceId: 'collision-b',
     previous: 'same2026',
     next: 'same2026a',
   });
   expect(
-    (await storage.listOutbox(snapshot.project.meta.id)).length,
+    (await storage.listOutbox(snapshot.workspace.meta.id)).length,
   ).toBeGreaterThan(count);
 });
 
-test('missing references.bib does not erase offline note edits, empty text files project, and highlights never populate notes', async () => {
+test('missing references.bib does not erase offline note edits, empty text files workspace, and highlights never populate notes', async () => {
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -688,13 +691,13 @@ test('missing references.bib does not erase offline note edits, empty text files
   expect(emptyDocId).toBeDefined();
   expect(await active().exportTextSnapshot(emptyDocId as string)).toBeDefined();
 
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await rm(join(root, 'references.bib'), { force: true });
   await writeFile(
     join(root, notePath),
     '# Custom Note\n\nOffline edit preserved.\n',
   );
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   expect(await readFile(join(root, notePath), 'utf8')).toContain(
     'Offline edit preserved.',
   );
@@ -706,7 +709,7 @@ test('scoped crash recovery repairs only journaled paths and preserves unrelated
   await manager.createNote('notes/a.md', 'Original A\n');
   await manager.createNote('notes/b.md', 'Original B\n');
   const snapshot = await enable();
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const hashes = await storage.loadProjectedHashes();
   await storage.beginProjection({
     files: {
@@ -717,7 +720,7 @@ test('scoped crash recovery repairs only journaled paths and preserves unrelated
     },
   });
   await writeFile(join(root, 'notes/b.md'), 'Offline edit to B\n');
-  await manager.openRecent(snapshot.project.meta.id);
+  await manager.openRecent(snapshot.workspace.meta.id);
   expect(await readFile(join(root, 'notes/a.md'), 'utf8')).toBe('Original A\n');
   expect(await readFile(join(root, 'notes/b.md'), 'utf8')).toBe(
     'Offline edit to B\n',
@@ -761,7 +764,7 @@ test('offline duplicates retain the original source highlight links', async () =
   const content = await readFile(join(root, path), 'utf8');
   expect(content).toContain(`![[hl:${hl.id}]]`);
   expect(
-    (await manager.getActiveProject())?.project.sources.find(
+    (await manager.getActiveWorkspace())?.workspace.sources.find(
       ({ id }) => id === losing.id,
     )?.highlights,
   ).toContainEqual(hl);
@@ -778,10 +781,10 @@ test('registers a snapshot blob before publishing its source and removes the las
   if (result.status !== 'imported' || !result.source.attachments[0])
     throw new Error('Expected a new snapshot source with an attachment');
   const [attachment] = result.source.attachments;
-  const upload = (await storage.listOutbox(active().projectId)).at(-1);
+  const upload = (await storage.listOutbox(active().workspaceId)).at(-1);
   expect(upload?.blobIds).toEqual([attachment.sha256]);
-  await manager.renameProject('Renamed project with attachment');
-  const rename = (await storage.listOutbox(active().projectId)).at(-1);
+  await manager.renameWorkspace('Renamed workspace with attachment');
+  const rename = (await storage.listOutbox(active().workspaceId)).at(-1);
   expect(rename?.blobIds).toEqual([]);
   expect(rename?.clientOpId).not.toBe(upload?.clientOpId);
   const source = await manager.updateSource(result.source.id, {
@@ -790,7 +793,7 @@ test('registers a snapshot blob before publishing its source and removes the las
   const initial = projectMetadata(active().meta);
   const entry = initial.entries.find(({ path }) => path === attachment.path);
   expect(
-    initial.project.sources.find(({ id }) => id === source.id)?.attachments,
+    initial.workspace.sources.find(({ id }) => id === source.id)?.attachments,
   ).toEqual([attachment]);
   expect(entry).toMatchObject({ kind: 'blob', blobId: attachment.sha256 });
   if (!entry) throw new Error('Expected a manifest entry');
@@ -815,17 +818,17 @@ test('registers a snapshot blob before publishing its source and removes the las
   await manager.detachAttachment(source.id);
   const shared = projectMetadata(active().meta);
   expect(
-    shared.project.sources.find(({ id }) => id === source.id)?.attachments,
+    shared.workspace.sources.find(({ id }) => id === source.id)?.attachments,
   ).toEqual([]);
   expect(
-    shared.project.sources.find(({ id }) => id === secondId)?.attachments,
+    shared.workspace.sources.find(({ id }) => id === secondId)?.attachments,
   ).toEqual([attachment]);
   expect(shared.entries.some(({ docId }) => docId === entry.docId)).toBe(true);
 
   await manager.detachAttachment(secondId);
   const detached = projectMetadata(active().meta);
   expect(
-    detached.project.sources.find(({ id }) => id === secondId)?.attachments,
+    detached.workspace.sources.find(({ id }) => id === secondId)?.attachments,
   ).toEqual([]);
   expect(detached.entries.some(({ path }) => path === attachment.path)).toBe(
     false,
@@ -892,7 +895,7 @@ test('a synced note preserves its docId across rename and source deletion', asyn
   expect(
     afterDelete.entries.some(({ path }) => path === 'notes/renamed.md'),
   ).toBe(true);
-  expect(afterDelete.project.sources.some(({ id }) => id === source.id)).toBe(
+  expect(afterDelete.workspace.sources.some(({ id }) => id === source.id)).toBe(
     false,
   );
 });
@@ -900,28 +903,28 @@ test('a synced note preserves its docId across rename and source deletion', asyn
 test('remaps local read state to the sharing user on live bootstrap and merges per-user readBy edits', async () => {
   const source = await manager.addSource({ title: 'Collaborative Paper' });
   await manager.setSourceRead(source.id, true, 'local');
-  const activeProject = await manager.getActiveProject();
-  if (!activeProject) throw new Error('Expected active project');
+  const activeWorkspace = await manager.getActiveWorkspace();
+  if (!activeWorkspace) throw new Error('Expected active workspace');
   await storage.saveConfig(config);
 
-  // Simulate shareActiveProject(): getAuthor returns undefined until active,
+  // Simulate shareActiveWorkspace(): getAuthor returns undefined until active,
   // so the authenticated userId is passed explicitly as bootstrapAuthorId.
   const { session, data: projected } = await sync.start(
     storage,
     config,
     'user-alice',
   );
-  await manager.applySyncProjection(activeProject.project.meta.id, {
+  await manager.applySyncProjection(activeWorkspace.workspace.meta.id, {
     data: projected,
   });
 
   expect(
-    (await manager.getActiveProject())?.project.sources.find(
+    (await manager.getActiveWorkspace())?.workspace.sources.find(
       ({ id }) => id === source.id,
     )?.readBy,
   ).toEqual(['user-alice']);
   expect(
-    projectMetadata(session.meta).project.sources.find(
+    projectMetadata(session.meta).workspace.sources.find(
       ({ id }) => id === source.id,
     )?.readBy,
   ).toEqual(['user-alice']);
@@ -935,12 +938,12 @@ test('remaps local read state to the sharing user on live bootstrap and merges p
     remote.exportUpdates(session.meta.versionVector()),
   );
   expect(
-    projectMetadata(session.meta).project.sources.find(
+    projectMetadata(session.meta).workspace.sources.find(
       ({ id }) => id === source.id,
     )?.readBy,
   ).toEqual(['user-alice', 'user-bob']);
   expect(
-    (await manager.getActiveProject())?.project.sources.find(
+    (await manager.getActiveWorkspace())?.workspace.sources.find(
       ({ id }) => id === source.id,
     )?.readBy,
   ).toEqual(['user-alice', 'user-bob']);
@@ -1023,8 +1026,8 @@ test('preserves an external edit made after the projector prepares a replacement
   } finally {
     session.storage.beginProjection = original;
   }
-  await manager.applySyncProjection(session.projectId, () =>
-    session.projectCachedBlobs(),
+  await manager.applySyncProjection(session.workspaceId, () =>
+    session.workspaceCachedBlobs(),
   );
   expect(await readFile(join(root, path), 'utf8')).toBe(
     'Remote\nHeading\nBody\nExternal\n',
@@ -1064,7 +1067,7 @@ test('merges a newer disk save from the frontier of an ingested edit', async () 
   }
 });
 
-test('refuses to unlink a project with an unreadable outbox operation', async () => {
+test('refuses to unlink a workspace with an unreadable outbox operation', async () => {
   await storage.saveConfig(config);
   const path = join(root, '.ziegel/sync/state.db');
   const db = new DatabaseSync(path);
@@ -1079,17 +1082,17 @@ test('refuses to unlink a project with an unreadable outbox operation', async ()
 
 test('scope confirmed blob uploads by linked remote and history generation across reopen', async () => {
   const hash = 'a'.repeat(64);
-  await storage.confirmUpload('project-one', 'generation-one', hash);
+  await storage.confirmUpload('workspace-one', 'generation-one', hash);
   await storage.close();
-  expect(await storage.hasUploaded('project-one', 'generation-one', hash)).toBe(
-    true,
-  );
-  expect(await storage.hasUploaded('project-one', 'generation-two', hash)).toBe(
-    false,
-  );
-  expect(await storage.hasUploaded('project-two', 'generation-one', hash)).toBe(
-    false,
-  );
+  expect(
+    await storage.hasUploaded('workspace-one', 'generation-one', hash),
+  ).toBe(true);
+  expect(
+    await storage.hasUploaded('workspace-one', 'generation-two', hash),
+  ).toBe(false);
+  expect(
+    await storage.hasUploaded('workspace-two', 'generation-one', hash),
+  ).toBe(false);
 });
 
 test('commits Wire v2 cursor and dirty intent together, and preserves the cursor through local edits', async () => {
@@ -1155,13 +1158,13 @@ test('commits Wire v2 cursor and dirty intent together, and preserves the cursor
   from.free();
 });
 
-test('a rejected linked SQLite commit leaves disk, the project revision, and in-memory state unchanged', async () => {
+test('a rejected linked SQLite commit leaves disk, the workspace revision, and in-memory state unchanged', async () => {
   await enable();
   const note = await manager.createNote('notes/authority.md', '# Before');
-  const before = await manager.getActiveProject();
+  const before = await manager.getActiveWorkspace();
   const changed: string[] = [];
   const stop = manager.addListener({
-    onProjectChange: (event) => changed.push(event.kind),
+    onWorkspaceChange: (event) => changed.push(event.kind),
   });
   const failure = spyOn(active().storage, 'commit').mockImplementationOnce(
     async () => {
@@ -1173,7 +1176,7 @@ test('a rejected linked SQLite commit leaves disk, the project revision, and in-
       'SQLite write failed',
     );
     expect(await readFile(join(root, note.path), 'utf8')).toBe('# Before');
-    expect(await manager.getActiveProject()).toEqual(before);
+    expect(await manager.getActiveWorkspace()).toEqual(before);
     expect(changed).toEqual([]);
     await manager.writeNote(note.path, '# Retried');
     expect(await readFile(join(root, note.path), 'utf8')).toBe('# Retried');
@@ -1269,15 +1272,17 @@ for (const linked of [false, true]) {
       );
     }
 
-    await manager.closeProject();
-    const reopened = await manager.openProject(root);
-    expect(reopened.project.sources).toEqual([merged]);
+    await manager.closeWorkspace();
+    const reopened = await manager.openWorkspace(root);
+    expect(reopened.workspace.sources).toEqual([merged]);
     expect(reopened.notes.map((n) => n.path)).toContain(secondary.path);
     await expect(
       readFile(join(root, `.ziegel/sources/${duplicate.id}.json`)),
     ).rejects.toThrow('ENOENT');
     if (linked)
-      expect(projectMetadata(active().meta).project.sources).toEqual([merged]);
+      expect(projectMetadata(active().meta).workspace.sources).toEqual([
+        merged,
+      ]);
   });
 }
 
@@ -1374,7 +1379,7 @@ test('viewer reconnect after server restore generation resets active replica and
     role: 'viewer',
     payload: seq2,
   });
-  await active().projectCachedBlobs();
+  await active().workspaceCachedBlobs();
   expect(await readFile(join(root, note.path), 'utf8')).toBe(
     'Restored v1 + post-restore v2',
   );
@@ -1404,7 +1409,7 @@ test('viewer reconnect after server restore generation resets active replica and
       });
     }
   }
-  await active().projectCachedBlobs();
+  await active().workspaceCachedBlobs();
 
   expect(resets.some((entry) => entry.reset === true)).toBe(true);
   expect(await readFile(join(root, note.path), 'utf8')).toBe('Restored v1');
@@ -1445,7 +1450,7 @@ test('external deletion of a materialized note is ingested instead of resurrecte
 
   // User deletes the note externally right before projection executes.
   await rm(join(root, note.path));
-  await active().projectCachedBlobs();
+  await active().workspaceCachedBlobs();
 
   // Deletion must be respected and removed from manifest, not overwritten back onto disk.
   await expect(readFile(join(root, note.path), 'utf8')).rejects.toThrow(
@@ -1468,7 +1473,7 @@ test('sync tracks each attachment across primary changes, rename, and removal', 
   const extra = added.attachments[1];
   if (!extra) throw new Error('Missing attachment');
   const projected = () =>
-    projectMetadata(active().meta).project.sources.find(
+    projectMetadata(active().meta).workspace.sources.find(
       (entry) => entry.id === source.id,
     );
   expect(projected()?.attachments).toEqual([source.attachments[0], extra]);
@@ -1514,11 +1519,11 @@ test('adding a PDF to a snapshot-only source automatically promotes the PDF to p
 
   const projected = projectMetadata(active().meta);
   expect(projected.warnings).toEqual([]);
-  const synced = projected.project.sources.find(
+  const synced = projected.workspace.sources.find(
     (entry) => entry.id === source.id,
   );
   expect(synced?.attachments).toEqual(added.attachments);
-  const current = (await manager.getActiveProject())?.project.sources.find(
+  const current = (await manager.getActiveWorkspace())?.workspace.sources.find(
     (entry) => entry.id === source.id,
   );
   expect(current?.attachments).toEqual(added.attachments);
@@ -1611,13 +1616,13 @@ test('stale title edit preserves automatic PDF promotion and detaching duplicate
     ],
   );
   try {
-    const old = projectMetadata(doc).project.sources[0];
+    const old = projectMetadata(doc).workspace.sources[0];
     const promoted = structuredClone(old);
     appendAttachment(promoted, pdf);
     const editor = new ManifestEditor(doc);
     editor.ensure(pdf.path, 'blob', pdf.sha256, 1);
     diffSource(doc, editor, old, promoted);
-    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+    expect(projectMetadata(doc).workspace.sources[0].attachments).toEqual([
       pdf,
       snapshot,
     ]);
@@ -1627,7 +1632,7 @@ test('stale title edit preserves automatic PDF promotion and detaching duplicate
       ...old,
       title: 'Offline title edit',
     });
-    const afterTitle = projectMetadata(doc).project.sources[0];
+    const afterTitle = projectMetadata(doc).workspace.sources[0];
     expect(afterTitle.title).toBe('Offline title edit');
     expect(afterTitle.attachments).toEqual([pdf, snapshot]);
 
@@ -1648,13 +1653,13 @@ test('stale title edit preserves automatic PDF promotion and detaching duplicate
     doc.setAttachment(baseSource.id, 'dup-pdf-doc', pdf);
 
     // Detaching the PDF must remove every docId referencing its hash.
-    const beforeDetach = projectMetadata(doc).project.sources[0];
+    const beforeDetach = projectMetadata(doc).workspace.sources[0];
     expect(beforeDetach.attachments).toEqual([pdf, snapshot]);
     diffSource(doc, new ManifestEditor(doc), beforeDetach, {
       ...beforeDetach,
       attachments: [snapshot],
     });
-    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+    expect(projectMetadata(doc).workspace.sources[0].attachments).toEqual([
       snapshot,
     ]);
   } finally {
@@ -1662,21 +1667,21 @@ test('stale title edit preserves automatic PDF promotion and detaching duplicate
   }
 });
 
-test('reconcileOnStartup rejects unsupported project format versions instead of overwriting them', async () => {
+test('reconcileOnStartup rejects unsupported workspace format versions instead of overwriting them', async () => {
   await enable();
-  await manager.closeProject();
-  const projectJsonPath = join(root, '.ziegel/project.json');
-  const raw = JSON.parse(await readFile(projectJsonPath, 'utf8'));
+  await manager.closeWorkspace();
+  const workspaceJsonPath = join(root, '.ziegel/workspace.json');
+  const raw = JSON.parse(await readFile(workspaceJsonPath, 'utf8'));
   raw.meta.version = 1;
-  await writeFile(projectJsonPath, JSON.stringify(raw, null, 2));
+  await writeFile(workspaceJsonPath, JSON.stringify(raw, null, 2));
 
-  await expect(manager.openProject(root)).rejects.toThrow(
-    UnsupportedProjectVersionError,
+  await expect(manager.openWorkspace(root)).rejects.toThrow(
+    UnsupportedWorkspaceVersionError,
   );
-  // Ensure the unsupported project.json was not overwritten by crash recovery.
-  expect(JSON.parse(await readFile(projectJsonPath, 'utf8')).meta.version).toBe(
-    1,
-  );
+  // Ensure the unsupported workspace.json was not overwritten by crash recovery.
+  expect(
+    JSON.parse(await readFile(workspaceJsonPath, 'utf8')).meta.version,
+  ).toBe(1);
 });
 
 test('stale attachment edits neither drop unrelated filename collisions nor resurrect detached shared blobs', () => {
@@ -1728,7 +1733,7 @@ test('stale attachment edits neither drop unrelated filename collisions nor resu
     ],
   );
   try {
-    const staleBefore = projectMetadata(doc).project.sources[0];
+    const staleBefore = projectMetadata(doc).workspace.sources[0];
     // Concurrent addition with a smaller docId wins 'sources/paper.pdf', suffixing original to '~z-orig'.
     const sourcesRoot = doc.manifest
       .roots()
@@ -1751,18 +1756,20 @@ test('stale attachment edits neither drop unrelated filename collisions nor resu
       attachments: [],
     });
     expect(
-      projectMetadata(doc).project.sources[0].attachments.map((f) => f.sha256),
+      projectMetadata(doc).workspace.sources[0].attachments.map(
+        (f) => f.sha256,
+      ),
     ).toEqual([concurrentPdf.sha256]);
 
     // Detach concurrentPdf while leaving its blob in manifest (referenced elsewhere), then apply a stale title edit.
-    const withConcurrent = projectMetadata(doc).project.sources[0];
+    const withConcurrent = projectMetadata(doc).workspace.sources[0];
     doc.setAttachment('src-1', 'a-concurrent');
-    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([]);
+    expect(projectMetadata(doc).workspace.sources[0].attachments).toEqual([]);
     diffSource(doc, new ManifestEditor(doc), withConcurrent, {
       ...withConcurrent,
       title: 'Stale Title Edit',
     });
-    const afterStaleTitle = projectMetadata(doc).project.sources[0];
+    const afterStaleTitle = projectMetadata(doc).workspace.sources[0];
     expect(afterStaleTitle.title).toBe('Stale Title Edit');
     expect(afterStaleTitle.attachments).toEqual([]);
   } finally {
@@ -1789,16 +1796,18 @@ test('external sync ingestion rejects duplicate highlight IDs owned by another s
     color: 'amber',
   });
   await enable();
-  await manager.closeProject();
+  await manager.closeWorkspace();
 
   const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
   const rawSecond = JSON.parse(await readFile(secondPath, 'utf8'));
   rawSecond.highlights = [{ ...hl, sourceId: second.id }];
   await writeFile(secondPath, JSON.stringify(rawSecond, null, 2));
 
-  const reopened = await manager.openProject(root);
-  const firstAfter = reopened.project.sources.find((s) => s.id === first.id);
-  const secondAfter = reopened.project.sources.find((s) => s.id === second.id);
+  const reopened = await manager.openWorkspace(root);
+  const firstAfter = reopened.workspace.sources.find((s) => s.id === first.id);
+  const secondAfter = reopened.workspace.sources.find(
+    (s) => s.id === second.id,
+  );
   expect(firstAfter?.highlights.map((item) => item.id)).toEqual([hl.id]);
   expect(secondAfter?.highlights).toEqual([]);
   expect(
@@ -1812,7 +1821,7 @@ test('external sync ingestion rejects duplicate highlight IDs owned by another s
 
 test('external attachment arrival retries only its pending source and removal drops the old document', async () => {
   const source = await manager.addSource({ title: 'Waiting' });
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const session = await LocalSyncSession.bootstrapFromDisk(
     storage,
     { ...config },
@@ -1839,7 +1848,7 @@ test('external attachment arrival retries only its pending source and removal dr
     await ingest(json);
     await writeFile(join(root, file.path), content);
     await ingest(file.path);
-    expect(session.getProjection().project.sources[0].attachments).toEqual([
+    expect(session.getProjection().workspace.sources[0].attachments).toEqual([
       file,
     ]);
     expect(write).toHaveBeenCalledTimes(1);
@@ -1852,7 +1861,9 @@ test('external attachment arrival retries only its pending source and removal dr
     await rm(join(root, file.path));
     await writeFile(join(root, json), JSON.stringify(source));
     await ingest(json, file.path);
-    expect(session.getProjection().project.sources[0].attachments).toEqual([]);
+    expect(session.getProjection().workspace.sources[0].attachments).toEqual(
+      [],
+    );
     expect(session.getProjection().warnings).toEqual([]);
   } finally {
     write.mockRestore();
@@ -1869,8 +1880,8 @@ test('same-path replacement and a stale page-label edit keep independent attachm
     name: 'Before',
   };
   const previous = { ...base, attachments: [file] };
-  const data = (await manager.getActiveProject())?.project;
-  if (!data) throw new Error('Missing project');
+  const data = (await manager.getActiveWorkspace())?.workspace;
+  if (!data) throw new Error('Missing workspace');
   const doc = MetaCrdtDoc.bootstrap({ ...data, sources: [previous] }, [
     { path: file.path, kind: 'blob', docId: 'paper', blobId: file.sha256 },
   ]);
@@ -1881,12 +1892,12 @@ test('same-path replacement and a stale page-label edit keep independent attachm
       ...previous,
       attachments: [{ ...file, pageLabels: ['i'] }],
     });
-    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+    expect(projectMetadata(doc).workspace.sources[0].attachments).toEqual([
       { ...file, name: 'Remote', pageLabels: ['i'] },
     ]);
     editor.ensure(file.path, 'blob', 'b'.repeat(64), 15);
     diffSource(doc, editor, previous, base);
-    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([]);
+    expect(projectMetadata(doc).workspace.sources[0].attachments).toEqual([]);
     expect(projectMetadata(doc).warnings).toEqual([]);
   } finally {
     doc.free();
@@ -1897,7 +1908,7 @@ test('repair defers a previously clean missing blob until the cache is populated
   const path = 'typst/picture.png';
   const content = 'image';
   await writeFile(join(root, path), content);
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const session = await LocalSyncSession.bootstrapFromDisk(
     storage,
     { ...config },
@@ -1915,7 +1926,7 @@ test('repair defers a previously clean missing blob until the cache is populated
     await writeFile(blob, content);
     await storage.blobAvailable(hash);
     expect((await storage.dirtyPaths()).has(path)).toBe(true);
-    await session.projectCachedBlobs();
+    await session.workspaceCachedBlobs();
     expect(await readFile(join(root, path), 'utf8')).toBe(content);
   } finally {
     await session.close();
@@ -1924,7 +1935,7 @@ test('repair defers a previously clean missing blob until the cache is populated
 
 test('closing a local sync session releases its loaded documents exactly once', async () => {
   await manager.createNote('notes/close.md', 'Close');
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const session = await LocalSyncSession.bootstrapFromDisk(
     storage,
     { ...config },
@@ -1946,7 +1957,7 @@ test('closing a local sync session releases its loaded documents exactly once', 
 
 test('bulk bootstrap and one watcher batch enforce live source and highlight uniqueness', async () => {
   const template = await manager.addSource({ title: 'Template' });
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const path = (id: string) => `.ziegel/sources/${id}.json`;
   const write = (id: string, withHighlight = false) =>
     writeFile(
@@ -1988,7 +1999,7 @@ test('bulk bootstrap and one watcher batch enforce live source and highlight uni
   );
   try {
     expect(projection.mock.calls.length).toBeLessThan(10);
-    expect(session.getProjection().project.sources).toHaveLength(65);
+    expect(session.getProjection().workspace.sources).toHaveLength(65);
     await rm(join(root, path('bulk0')));
     await write('BULK0', true);
     await write('conflict', true);
@@ -1996,7 +2007,7 @@ test('bulk bootstrap and one watcher batch enforce live source and highlight uni
     await write('BULK1');
     const batch = ['BULK0', 'conflict', 'CONFLICT', 'BULK1', 'bulk0'].map(path);
     await Reflect.get(session, 'ingestExternal').call(session, new Set(batch));
-    const sources = session.getProjection().project.sources;
+    const sources = session.getProjection().workspace.sources;
     expect(sources).toHaveLength(66);
     expect(sources.find((s) => s.id === 'BULK0')?.highlights[0]?.id).toBe(
       'shared',

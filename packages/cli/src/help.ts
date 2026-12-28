@@ -1,15 +1,15 @@
 import { CliError } from './types';
 export const CLI_VERSION = '0.1.0';
 
-export const ROOT_HELP = `ziegel — CLI for Ziegel academic research projects
+export const ROOT_HELP = `ziegel — CLI for Ziegel academic research workspaces
 
 Usage:
   ziegel <command> [subcommand] [options]
 
 Global Options:
-  --project <path>        Project folder (or ZIEGEL_PROJECT, nearest project, active desktop project)
+  --workspace <path>        Workspace folder (or ZIEGEL_WORKSPACE, nearest workspace, active desktop workspace)
   --json                  Output structured JSON
-  --standalone            Operate directly on disk (refuses if project is open in Ziegel unless --force)
+  --standalone            Operate directly on disk (refuses if workspace is open in Ziegel unless --force)
   --force                 Override conflict safety checks
   --bridge-url <url>      Override desktop bridge URL (or ZIEGEL_BRIDGE_URL)
   --bridge-token <token>  Override desktop bridge token (or ZIEGEL_BRIDGE_TOKEN)
@@ -17,8 +17,8 @@ Global Options:
   -V, --version           Show version
 
 Commands:
-  create <directory>      Create a research project
-  status                  Show project info, active mode (bridge|standalone), and counts
+  create <directory>      Create a research workspace
+  status                  Show workspace info, active mode (bridge|standalone), and counts
   sources                 Add, import, inspect, update, tag and delete sources. Read PDFs with sources text
   highlights              List, add (with PDF bbox anchoring), update, and delete highlights
   smart-collections       List, create, update, delete, and evaluate smart filters
@@ -28,7 +28,7 @@ Commands:
   notes                   List, read, create, and append Markdown notes
   search                  Search across sources, highlights, notes, and PDFs
   bib                     Print or regenerate references.bib
-  init                    Write or update minimal AGENTS.md in the project (alias: agents-md)
+  init                    Write or update minimal AGENTS.md in the workspace (alias: agents-md)
 
 Examples:
   ziegel search "working memory" --json
@@ -44,9 +44,9 @@ success from stdout and errors from stderr (exit 2 for usage, 1 for failure).
 `;
 
 const COMMAND_HELP: Record<string, string> = {
-  create: `ziegel create <directory> [--name <project name>]
-Create a local Ziegel project with notes/, sources/, typst/ and AGENTS.md.
-Existing project metadata, references.bib and custom AGENTS.md are protected.
+  create: `ziegel create <directory> [--name <workspace name>]
+Create a local Ziegel workspace with notes/, sources/, typst/ and AGENTS.md.
+Existing workspace metadata, references.bib and custom AGENTS.md are protected.
 `,
   cite: `ziegel cite <source> [--page <physical page> | --highlight <id>] [--format markdown|typst|link|bibtex]
 Return a ready-to-paste citation. Uses PDF page labels when available.
@@ -65,15 +65,15 @@ To edit selected sources, use ziegel sources tag --help.
 `,
   'tags delete': `ziegel tags delete <tag> — Remove a tag from all sources. Saved rules are kept.
 `,
-  status: `ziegel status — Show project status, active mode, and counts
+  status: `ziegel status — Show workspace status, active mode, and counts
 
 Usage:
   ziegel status [options]
 
 Reports whether the CLI is connected to a running Ziegel desktop app (bridge)
-or reading/writing the project folder directly (standalone).
+or reading/writing the workspace folder directly (standalone).
 `,
-  init: `ziegel init (alias: agents-md) — Write minimal project AGENTS.md
+  init: `ziegel init (alias: agents-md) — Write minimal workspace AGENTS.md
 
 Usage:
   ziegel init [--stdout] [--force]
@@ -87,7 +87,7 @@ Options:
 Usage:
   ziegel agents-md [--stdout] [--force]
 `,
-  sources: `ziegel sources — Inspect and manage project sources
+  sources: `ziegel sources — Inspect and manage workspace sources
 
 Subcommands:
   list                    List sources with optional filters
@@ -107,7 +107,7 @@ Subcommands:
 Run "ziegel sources <subcommand> --help" for flags.
 `,
   'sources lookup': `ziegel sources lookup <DOI|arXiv ID|ISBN|PMID|URL|BibTeX>
-Preview metadata without changing a project. Uses online providers for identifiers and URLs.
+Preview metadata without changing a workspace. Uses online providers for identifiers and URLs.
 Save with ziegel sources add --lookup <identifier>.
 `,
   'sources add': `ziegel sources add [--title <title>] [--lookup <identifier or URL>] [--author "First Last"] [--year <year>] [--type <type>]
@@ -122,7 +122,7 @@ Import reference metadata from BibTeX, RIS or CSL-JSON, or copy a local PDF.
 File paths inside reference records are ignored. Duplicate keys stop the batch.
 For a PDF with explicit metadata use ziegel sources add --pdf <path> --title <title>.
 `,
-  'sources attach': `ziegel sources attach <source> <file.pdf> — Copy a PDF into the project.
+  'sources attach': `ziegel sources attach <source> <file.pdf> — Copy a PDF into the workspace.
 `,
   'sources delete': `ziegel sources delete <exact-id|citekey> --yes
 Removes the source, highlights and unshared attachments. Notes remain.
@@ -133,7 +133,7 @@ List top-level sections with nested headings from the desktop Nosco index.
   'sources references': `ziegel sources references <source> [--attachment <file>] [--offset N] [--limit N]
 Show references extracted by Nosco from the PDF, including identifiers in --json.
 `,
-  'sources list': `ziegel sources list — List sources in the project
+  'sources list': `ziegel sources list — List sources in the workspace
 
 Usage:
   ziegel sources list [options]
@@ -161,7 +161,7 @@ Usage:
   ziegel sources text <id|citekey|query> [options]
 
 Options:
-  --attachment <file>     Select by project path, filename or hash prefix (6+ chars)
+  --attachment <file>     Select by workspace path, filename or hash prefix (6+ chars)
   --raw                   Read the PDF directly, bypassing Nosco
   --passage <index>       Read one zero-based passage (also accepted by highlights add)
   --offset <n>            Skip n matching passages
@@ -361,7 +361,7 @@ Remove membership without deleting any files.
 `,
   'collections delete': `ziegel collections delete <id|name> [--notes] — Keeps sources and notes.
 `,
-  notes: `ziegel notes — Read and edit project Markdown notes
+  notes: `ziegel notes — Read and edit workspace Markdown notes
 
 Subcommands:
   list                    List Markdown notes in notes/
@@ -369,7 +369,7 @@ Subcommands:
   create <path>           Create a new note (optionally from a source or embedding highlights)
   append <note>           Append Markdown text and/or live highlight embeds to a note
 `,
-  'notes list': `ziegel notes list — List notes in the project
+  'notes list': `ziegel notes list — List notes in the workspace
 
 Usage:
   ziegel notes list [--collection <name>] [--query <path or title>] [--limit N] [--offset N]

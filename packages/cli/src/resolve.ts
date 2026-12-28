@@ -4,9 +4,9 @@ import {
   LOCAL_READ_KEY,
   matchesRules,
   type NoteSummary,
-  type ProjectData,
   type SmartCollection,
   type SourceItem,
+  type WorkspaceData,
 } from '@ziegel/shared/cli';
 import { CliError } from './types';
 
@@ -134,11 +134,11 @@ export function resolveSource(
 }
 
 export function evaluateSmartCollection(
-  project: ProjectData,
+  workspace: WorkspaceData,
   smartCollection: SmartCollection,
   readerKey: string | null = LOCAL_READ_KEY,
 ): SourceItem[] {
-  return project.sources.filter((source) => {
+  return workspace.sources.filter((source) => {
     if (
       smartCollection.collection &&
       !source.collectionIds.includes(smartCollection.collection)
@@ -160,7 +160,7 @@ export function evaluateSmartCollection(
 }
 
 export function filterSources(
-  project: ProjectData,
+  workspace: WorkspaceData,
   options: {
     tags?: string[];
     collection?: string;
@@ -172,18 +172,18 @@ export function filterSources(
 ): SourceItem[] {
   const readerKey =
     options.readerKey === undefined ? LOCAL_READ_KEY : options.readerKey;
-  let sources = [...project.sources];
+  let sources = [...workspace.sources];
 
   if (options.smartCollection) {
     const filter = resolveSmartCollection(
-      project.smartCollections,
+      workspace.smartCollections,
       options.smartCollection,
     );
-    sources = evaluateSmartCollection(project, filter, readerKey);
+    sources = evaluateSmartCollection(workspace, filter, readerKey);
   }
 
   if (options.collection) {
-    const col = resolveCollection(project.collections, options.collection);
+    const col = resolveCollection(workspace.collections, options.collection);
     sources = sources.filter((s) => s.collectionIds.includes(col.id));
   }
 

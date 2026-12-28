@@ -134,7 +134,7 @@ try {
     await page.setContent(html);
   }
   await launch();
-  await button('New project').click();
+  await button('New workspace').click();
   await page.getByLabel('Name').fill('Literature');
   await button('Create').click();
   await button('Import PDF').click();

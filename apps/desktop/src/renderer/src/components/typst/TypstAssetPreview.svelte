@@ -21,7 +21,7 @@
   let revision = $state(0);
 
   let asset = $derived(
-    workbench.project.snapshot?.typstAssets.find((entry) => entry.path === filePath),
+    workbench.workspace.snapshot?.typstAssets.find((entry) => entry.path === filePath),
   );
   let displayPath = $derived(
     filePath.startsWith('typst/') ? filePath.slice('typst/'.length) : filePath,
@@ -63,11 +63,11 @@
   });
 
   function openExternal() {
-    void workbench.project.run(() => window.ziegel.typst.openExternal(filePath));
+    void workbench.workspace.run(() => window.ziegel.typst.openExternal(filePath));
   }
 
   function reveal() {
-    void workbench.project.run(() => window.ziegel.typst.reveal(filePath));
+    void workbench.workspace.run(() => window.ziegel.typst.reveal(filePath));
   }
 </script>
 

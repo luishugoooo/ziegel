@@ -24,7 +24,6 @@ import {
   type NoscoAvailability,
   PDF_FETCH_STATUS,
   PDF_INDEX_UPDATED,
-  PROJECT_UPDATED,
   SOURCE_UPGRADED,
   SPELLCHECK_UPDATED,
   SYNC_ACCOUNT_UPDATED,
@@ -36,6 +35,7 @@ import {
   TYPST_DIAGNOSTICS,
   TYPST_PREVIEW_STATUS,
   TYPST_SHOW_DOCUMENT,
+  WORKSPACE_UPDATED,
 } from '../shared/ipc';
 import { CitationEnrichmentService } from './citation-enrichment-service';
 import { ensureBundledCliOnPath } from './cli-installer';
@@ -46,8 +46,6 @@ import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
 import { LibraryImportService } from './library-import-service';
 import { NoscoInstaller } from './nosco-installer';
 import { NoscoService } from './nosco-service';
-import { ProjectIndexService } from './project-index-service';
-import { ProjectManager } from './project-manager';
 import { SettingsStore } from './settings-store';
 import { SpellcheckService } from './spellcheck-service';
 import { SyncAuthStore } from './sync/auth-store';
@@ -62,6 +60,8 @@ import {
   installWindowLifecycle,
 } from './window-lifecycle';
 import { WindowSession } from './window-session';
+import { WorkspaceIndexService } from './workspace-index-service';
+import { WorkspaceManager } from './workspace-manager';
 
 const devSandbox = resolveDevSandbox({
   isPackaged: app.isPackaged,
@@ -397,8 +397,8 @@ if (!app.requestSingleInstanceLock()) {
     .then(async () => {
       if (quitting) return;
       const registryDir = app.getPath('userData');
-      const defaultProjectsDir = devSandbox
-        ? devSandbox.projectsDir
+      const defaultWorkspacesDir = devSandbox
+        ? devSandbox.workspacesDir
         : join(app.getPath('documents'), 'Ziegel');
       windowSession = new WindowSession(registryDir);
       const settings = new SettingsStore(registryDir);
@@ -456,45 +456,47 @@ if (!app.requestSingleInstanceLock()) {
       });
       tinymistLsp = lsp;
       typst = new TypstService(bundle);
-      const projects = new ProjectManager({
+      const workspaces = new WorkspaceManager({
         registryDir,
-        getProjectsDir: async () =>
-          (await settings.get()).projectsDir ?? defaultProjectsDir,
+        getWorkspacesDir: async () =>
+          (await settings.get()).workspacesDir ?? defaultWorkspacesDir,
         nosco,
-        onPdfAttached: (projectId, sourceId) => {
-          void projectIndex
-            .indexSource(sourceId, { projectId })
+        onPdfAttached: (workspaceId, sourceId) => {
+          void workspaceIndex
+            .indexSource(sourceId, { workspaceId })
             .catch(console.warn);
         },
         onPdfFetchStatus: (event) =>
           mainWindow?.webContents.send(PDF_FETCH_STATUS, event),
         onSourceUpgraded: (event) =>
           mainWindow?.webContents.send(SOURCE_UPGRADED, event),
-        onProjectChange: (event) => {
+        onWorkspaceChange: (event) => {
           if (quitting) return;
           if (
             event.kind === 'closed' ||
-            event.projectId === event.activeProjectId
+            event.workspaceId === event.activeWorkspaceId
           ) {
-            windowSession.setProject(event.activeProjectId);
+            windowSession.setWorkspace(event.activeWorkspaceId);
           }
-          if (!event.activeProjectId) lsp.stop();
+          if (!event.activeWorkspaceId) lsp.stop();
           else if (
             event.snapshot &&
-            event.activeProjectId === event.projectId
+            event.activeWorkspaceId === event.workspaceId
           ) {
-            lsp.switchProject(event.activeProjectId, event.snapshot.path);
+            lsp.switchWorkspace(event.activeWorkspaceId, event.snapshot.path);
           }
-          mainWindow?.webContents.send(PROJECT_UPDATED, event);
+          mainWindow?.webContents.send(WORKSPACE_UPDATED, event);
         },
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
-        onTypstFilesCreated: (projectId, root, paths) => {
-          void lsp.invalidateFiles(projectId, root, paths).catch(console.warn);
+        onTypstFilesCreated: (workspaceId, root, paths) => {
+          void lsp
+            .invalidateFiles(workspaceId, root, paths)
+            .catch(console.warn);
         },
       });
       const sync = new SyncService({
-        manager: projects,
+        manager: workspaces,
         settings,
         authStore: new SyncAuthStore(registryDir, {
           isEncryptionAvailable: async () =>
@@ -505,8 +507,8 @@ if (!app.requestSingleInstanceLock()) {
           decryptString: async (value) =>
             (await safeStorage.decryptStringAsync(value)).result,
         }),
-        getProjectsDir: async () =>
-          (await settings.get()).projectsDir ?? defaultProjectsDir,
+        getWorkspacesDir: async () =>
+          (await settings.get()).workspacesDir ?? defaultWorkspacesDir,
         openExternal: (url) => shell.openExternal(url),
         appVersion: app.getVersion(),
         onAccount: (account) =>
@@ -534,7 +536,7 @@ if (!app.requestSingleInstanceLock()) {
             .then(async ({ response }) => {
               if (
                 response === 1 &&
-                syncService?.getStatus().projectId === event.projectId
+                syncService?.getStatus().workspaceId === event.workspaceId
               )
                 await syncService.resumePaused();
             })
@@ -557,13 +559,17 @@ if (!app.requestSingleInstanceLock()) {
       });
       deepLinks.setSyncService(sync);
       deepLinks.handleArgv(process.argv);
-      const projectIndex = new ProjectIndexService(projects, nosco, (event) => {
-        mainWindow?.webContents.send(PDF_INDEX_UPDATED, event);
-      });
-      const citationEnrichment = new CitationEnrichmentService({
-        projects,
+      const workspaceIndex = new WorkspaceIndexService(
+        workspaces,
         nosco,
-        projectIndex,
+        (event) => {
+          mainWindow?.webContents.send(PDF_INDEX_UPDATED, event);
+        },
+      );
+      const citationEnrichment = new CitationEnrichmentService({
+        workspaces,
+        nosco,
+        workspaceIndex,
         onStatusUpdated: (event) =>
           mainWindow?.webContents.send(CITATION_ENRICHMENT_UPDATED, event),
       });
@@ -573,7 +579,7 @@ if (!app.requestSingleInstanceLock()) {
         settings.get(),
       ]);
       if (quitting) return;
-      connector = new ConnectorServer(projects, {
+      connector = new ConnectorServer(workspaces, {
         ...(devSandbox ? { port: 0 } : {}),
         runtimeFilePath: join(registryDir, 'cli-bridge.json'),
         version: app.getVersion(),
@@ -597,10 +603,10 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow?.webContents.send(SPELLCHECK_UPDATED, state),
       });
       spellcheckService = spellcheck;
-      projects.addMutationObserver(spellcheck);
+      workspaces.addMutationObserver(spellcheck);
       void spellcheck.initialize().catch(console.warn);
       const libraryImport = new LibraryImportService(
-        projects,
+        workspaces,
         (event) => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send(IMPORT_PROGRESS, event);
@@ -608,22 +614,24 @@ if (!app.requestSingleInstanceLock()) {
         },
         () => {
           if (!quitting) {
-            void projectIndex.indexProjectInBackground().catch(console.warn);
+            void workspaceIndex
+              .indexWorkspaceInBackground()
+              .catch(console.warn);
           }
         },
       );
       libraryImportService = libraryImport;
       registerIpcHandlers(
         () => mainWindow,
-        projects,
+        workspaces,
         typst,
         lsp,
         connector,
         settings,
         nosco,
-        projectIndex,
+        workspaceIndex,
         noscoInstaller,
-        defaultProjectsDir,
+        defaultWorkspacesDir,
         citationEnrichment,
         sync,
         spellcheck,
@@ -639,17 +647,19 @@ if (!app.requestSingleInstanceLock()) {
         !quitting &&
         launchSettings.setupCompleted &&
         launchSettings.startupBehavior !== 'welcome' &&
-        windowSession.projectId !== null
+        windowSession.workspaceId !== null
       ) {
         // Queue atomically ahead of renderer IPCs without blocking window creation.
-        void projects
-          .reopenLastProject(windowSession.projectId)
-          .then((project) => {
-            if (project && !quitting)
-              void projectIndex.indexProjectInBackground().catch(console.warn);
+        void workspaces
+          .reopenLastWorkspace(windowSession.workspaceId)
+          .then((workspace) => {
+            if (workspace && !quitting)
+              void workspaceIndex
+                .indexWorkspaceInBackground()
+                .catch(console.warn);
           })
           .catch((error) =>
-            console.warn('Could not reopen the last project:', error),
+            console.warn('Could not reopen the last workspace:', error),
           );
       }
       if (!quitting) {
@@ -672,7 +682,7 @@ if (!app.requestSingleInstanceLock()) {
               if (quitting || availability.source !== 'managed') return;
               publishNoscoAvailability(availability);
               if (availability.canInspect)
-                await projectIndex.indexProjectInBackground();
+                await workspaceIndex.indexWorkspaceInBackground();
             })
             .catch((error) => console.warn('Ziegel Nosco update:', error));
         }

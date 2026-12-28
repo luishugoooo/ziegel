@@ -10,7 +10,7 @@ In *Typst*, choose *+ → From template…*, pick a preset, enter your title and
 
 Click *Preview* to open the live PDF next to your draft. Type `= Introduction` on its own line for a heading, and add another `=` for a subsection. The preview updates as you write.
 
-Type `@` to cite any paper in your project, or use [Cite from note](/docs/citations) to quote a highlighted passage. Ziegel keeps your bibliography in sync with *Sources*, so if an author’s name needs fixing, correct it once there.
+Type `@` to cite any paper in your workspace, or use [Cite from note](/docs/citations) to quote a highlighted passage. Ziegel keeps your bibliography in sync with *Sources*, so if an author’s name needs fixing, correct it once there.
 
 ## Format text and add tables
 
@@ -20,4 +20,4 @@ Click *Insert table* to start a two-column table. Type the first heading, press 
 
 ## Export your paper
 
-When you’re ready to share or submit, click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in your project as a `.typ` file.
+When you’re ready to share or submit, click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in your workspace as a `.typ` file.

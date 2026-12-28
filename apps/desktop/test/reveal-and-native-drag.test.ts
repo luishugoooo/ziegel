@@ -6,7 +6,7 @@ import {
   createDragIconResolver,
   resolveDragFilePath,
 } from '../src/main/native-drag';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import {
   clearInternalFileDrag,
   getActiveInternalDrag,
@@ -25,25 +25,27 @@ afterEach(async () => {
   await removeTempDirs();
 });
 
-describe('ProjectManager reveal and drag path resolution', () => {
-  test('resolves note and PDF paths inside the active project and rejects missing or invalid paths', async () => {
+describe('WorkspaceManager reveal and drag path resolution', () => {
+  test('resolves note and PDF paths inside the active workspace and rejects missing or invalid paths', async () => {
     const root = await makeTempDir('ziegel-reveal-drag-');
-    const projectDir = join(root, 'workspace');
+    const workspaceDir = join(root, 'workspace');
     const samplePdf = join(root, 'paper.pdf');
     await writeFile(samplePdf, '%PDF-1.4\n%ziegel test\n');
 
-    const manager = new ProjectManager({ registryDir: join(root, 'registry') });
-    await manager.createProject(projectDir, 'Test Project');
+    const manager = new WorkspaceManager({
+      registryDir: join(root, 'registry'),
+    });
+    await manager.createWorkspace(workspaceDir, 'Test Workspace');
 
     await manager.createNote('notes/reading.md', '# Reading');
     const resolvedNote = await manager.resolveNotePath('notes/reading.md');
-    expect(resolvedNote).toBe(join(projectDir, 'notes', 'reading.md'));
+    expect(resolvedNote).toBe(join(workspaceDir, 'notes', 'reading.md'));
 
     await expect(manager.resolveNotePath('notes/missing.md')).rejects.toThrow(
       'Note not found',
     );
     await expect(manager.resolveNotePath('../outside.md')).rejects.toThrow(
-      'Invalid project path',
+      'Invalid workspace path',
     );
 
     const source = await manager.addSource({
@@ -57,7 +59,7 @@ describe('ProjectManager reveal and drag path resolution', () => {
     expect(attached.attachments[0]?.path).toBeTruthy();
     const resolvedPdf = await manager.resolveAttachmentPath(source.id);
     expect(resolvedPdf).toBe(
-      join(projectDir, ...(attached.attachments[0]?.path ?? '').split('/')),
+      join(workspaceDir, ...(attached.attachments[0]?.path ?? '').split('/')),
     );
 
     expect(
@@ -78,9 +80,9 @@ describe('ProjectManager reveal and drag path resolution', () => {
       kind: 'typst',
       path: 'typst/main.typ',
     });
-    expect(resolvedTypst).toBe(join(projectDir, 'typst', 'main.typ'));
+    expect(resolvedTypst).toBe(join(workspaceDir, 'typst', 'main.typ'));
 
-    await manager.closeProject();
+    await manager.closeWorkspace();
   });
 });
 

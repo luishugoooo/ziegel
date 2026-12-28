@@ -12,8 +12,8 @@ Use Ziegel's built-in dev-only UI harness for non-native desktop UI (layout, lig
    - Serves `apps/desktop/src/renderer` with full HMR on port `4179` (`--strictPort`, override with `PORT=4180 bun run dev:ui` or `bun run dev:ui -- --port 4180`).
    - Automatically injects a typed in-memory `window.ziegel` mock, `window.__ziegelHarness`, and a mock Typst preview bridge at `/__harness/preview.html`.
 2. **Pick a seeded scenario** via query string (or switch at runtime with `window.__ziegelHarness.loadScenario(name)`):
-   - `?scenario=default` — rich project with Library, Notes with and without live embeds, multi-file Typst, and PDFs.
-   - `?scenario=empty` — active project with no sources, collections, notes, or Typst files.
+   - `?scenario=default` — rich workspace with Library, Notes with and without live embeds, multi-file Typst, and PDFs.
+   - `?scenario=empty` — active workspace with no sources, collections, notes, or Typst files.
    - `?scenario=typst` — split pane with `typst/main.typ` (`chapter.typ`, `empty.typ`) and live mock Typst preview.
    - `?scenario=notes` — Markdown notes with live highlights and long-form writing.
    - `?scenario=pdf` — PDF reader with rendered 2-page fixture, colored highlights, PDF index, and a note with live embeds.
@@ -22,7 +22,7 @@ Use Ziegel's built-in dev-only UI harness for non-native desktop UI (layout, lig
 3. **Inspect & exercise in `preview_*`**:
    - Call `preview_status`, then `preview_open` with `target: { kind: 'environment-port', port: 4179, path: '/?scenario=...' }` if no usable tab exists.
    - Use `preview_snapshot` (`includeImage: true` for visual checks), `preview_act` for real interactions, `preview_resize` and `preview_set_appearance` for narrow/wide viewports and light/dark themes, and `preview_evaluate` for assertions or `window.__ziegelHarness` hooks:
-     - Push events: `window.__ziegelHarness.emit.diagnostics(path, [...])`, `.previewStatus(path, 'compiling'|'ready'|'error', msg)`, `.showDocument(path, line, col)`, `.projectUpdated()`, `.noteUpdated(path, content)`, `.noscoInstallProgress(...)`, `.pdfIndexUpdated(sourceId, index)`.
+     - Push events: `window.__ziegelHarness.emit.diagnostics(path, [...])`, `.previewStatus(path, 'compiling'|'ready'|'error', msg)`, `.showDocument(path, line, col)`, `.workspaceUpdated()`, `.noteUpdated(path, content)`, `.noscoInstallProgress(...)`, `.pdfIndexUpdated(sourceId, index)`.
      - Fault injection & logs: `window.__ziegelHarness.fail('notes.write', 'Disk full', { once: true })`, `window.__ziegelHarness.logs.{savedLog, externalLinks, lspCalls}`.
 4. **Iterate via HMR & clean up**:
    - Edit renderer components and verify live HMR updates.

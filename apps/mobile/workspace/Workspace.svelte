@@ -22,7 +22,7 @@
     Plus,
   } from 'lucide-svelte';
   import { device } from './bridge';
-  import { collectionTree, type Pin as PinKey, type Project, pdfFiles } from './project';
+  import { collectionTree, type Pin as PinKey, type Workspace, pdfFiles } from './workspace';
   import NameDialog from './NameDialog.svelte';
   import Tool from './Tool.svelte';
   import Note from './Note.svelte';
@@ -34,10 +34,10 @@
   const compact = () => window.innerWidth < 900 || window.innerWidth < window.innerHeight;
 
   let {
-    project: p,
+    workspace: p,
     exit,
   }: {
-    project: Project;
+    workspace: Workspace;
     exit: () => void;
   } = $props();
   let sourceId = $state.raw('');
@@ -62,7 +62,7 @@
   $effect(() => {
     if (needsCatalog) void p.prepareCatalog();
   });
-  const data = $derived($p.projection?.project);
+  const data = $derived($p.projection?.workspace);
   let fileHash = $state.raw<string>();
   const source = $derived(data?.sources.find((s) => s.id === sourceId));
   const files = $derived(source ? pdfFiles(source) : []);
@@ -176,7 +176,7 @@
   {#if library || !wide}
     <aside class={wide ? 'side' : ''}>
       <header>
-        <Tool label="Projects" icon={ChevronLeft} onclick={exit} />
+        <Tool label="Workspaces" icon={ChevronLeft} onclick={exit} />
         <strong>{$p.ref.name}</strong>
         {@render pin('all')}
         {#if wide}
@@ -240,7 +240,7 @@
           </div>
         {/if}
         {#if !data}
-          <p>Waiting for project data…</p>
+          <p>Waiting for workspace data…</p>
         {:else}
           {#if notes}
             {#if !$p.noteEntries.length}
@@ -359,7 +359,7 @@
             <Reader
               {source}
               attachment={activeFile}
-              project={p}
+              workspace={p}
               {jump}
               annotate={(mark) => (annotation = { mark })}
             />
@@ -389,7 +389,7 @@
             <Note
               {reveal}
               id={note}
-              project={p}
+              workspace={p}
               {confirmDelete}
               open={openFromNote}
               {show}
@@ -404,7 +404,7 @@
     </div>
   {/if}
   {#if dialog === 'from-source' && source}
-    <SourceNote {source} project={p} close={() => (dialog = '')} {show} />
+    <SourceNote {source} workspace={p} close={() => (dialog = '')} {show} />
   {/if}
   {#if dialog === 'collection'}
     <NameDialog
@@ -424,14 +424,14 @@
   {/if}
   {#if dialog.startsWith('source:')}
     {#each data?.sources.filter((s) => s.id === dialog.slice(7)) as s (s.id)}
-      <Metadata project={p} source={s} close={() => (dialog = '')} />
+      <Metadata workspace={p} source={s} close={() => (dialog = '')} />
     {/each}
   {/if}
   {#if annotation}
     <Annotation
       h={annotation.mark}
       confirmDelete={annotation.deleting}
-      project={p}
+      workspace={p}
       close={() => (annotation = undefined)}
       show={(id) => show(id, annotation!.mark.id)}
     />

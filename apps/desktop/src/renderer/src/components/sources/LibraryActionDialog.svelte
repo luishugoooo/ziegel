@@ -23,18 +23,18 @@
   let busy = $state(false);
   let removing = $state(false);
   const sources = $derived(
-    ids.map((id) => workbench.project.sourcesById.get(id)).filter((s) => s !== undefined),
+    ids.map((id) => workbench.workspace.sourcesById.get(id)).filter((s) => s !== undefined),
   );
   const tags = $derived(
     kind === 'manage' ? workbench.sources.tags : [...new Set(sources.flatMap((s) => s.tags))].sort(),
   );
   const collections = $derived.by(() => {
     const included = new Set(sources.flatMap((s) => s.collectionIds));
-    return collectionOptions(workbench.project.collections, '')
+    return collectionOptions(workbench.workspace.collections, '')
       .slice(1)
       .filter((o) => kind !== 'remove' || included.has(o.value));
   });
-  const affected = $derived(workbench.project.sources.filter((s) => s.tags.includes(tag)).length);
+  const affected = $derived(workbench.workspace.sources.filter((s) => s.tags.includes(tag)).length);
   const action = $derived(
     kind === 'manage'
       ? removing
@@ -105,12 +105,12 @@
     {#if kind === 'manage' && tag}
       {#if removing}<p>
           Remove “{tag}” from {affected}
-          {affected === 1 ? 'source' : 'sources'} across the project?
+          {affected === 1 ? 'source' : 'sources'} across the workspace?
         </p>
       {:else}<TagInput tags={workbench.sources.tags} bind:value label="New or existing tag" />
         <p class="text-xs text-muted-foreground">
           {affected}
-          {affected === 1 ? 'source' : 'sources'} in this project
+          {affected === 1 ? 'source' : 'sources'} in this workspace
         </p>{/if}
     {/if}
   {:else}

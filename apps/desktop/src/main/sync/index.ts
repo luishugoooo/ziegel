@@ -1,6 +1,6 @@
 import { type FileRevisionAuthor, projectMetadata } from '@ziegel/sync-core';
-import type { ProjectMutationObserver } from '../project-events';
-import type { ProjectManager } from '../project-manager';
+import type { WorkspaceMutationObserver } from '../workspace-events';
+import type { WorkspaceManager } from '../workspace-manager';
 import { type LocalSyncEvent, LocalSyncSession } from './local-sync-session';
 import { type DiskSyncConfig, DiskSyncStorage } from './storage';
 
@@ -11,22 +11,22 @@ interface LocalSyncLifecycle {
   activated?: (session: LocalSyncSession) => void | Promise<void>;
   closed?: () => void | Promise<void>;
   renamed?: (name: string) => void;
-  ensureAttachmentAvailable?: ProjectMutationObserver['ensureAttachmentAvailable'];
+  ensureAttachmentAvailable?: WorkspaceMutationObserver['ensureAttachmentAvailable'];
   getAuthor?: () => Promise<FileRevisionAuthor | undefined>;
 }
 
 export function installLocalSync(
-  manager: ProjectManager,
+  manager: WorkspaceManager,
   emit: (event: LocalSyncEvent) => void,
   lifecycle: LocalSyncLifecycle = {},
 ) {
   let active: LocalSyncSession | undefined;
   let opening: LocalSyncSession | undefined;
-  async function prepareOpening(projectPath: string) {
+  async function prepareOpening(workspacePath: string) {
     await opening?.close();
     await opening?.storage.close();
     opening = undefined;
-    const storage = new DiskSyncStorage(projectPath);
+    const storage = new DiskSyncStorage(workspacePath);
     let session: LocalSyncSession | undefined;
     try {
       const config = await storage.loadConfig();
@@ -53,17 +53,17 @@ export function installLocalSync(
   const remove = manager.addMutationObserver({
     ensureAttachmentAvailable: lifecycle.ensureAttachmentAvailable,
     assertWritable: (id, path) => {
-      if (active?.projectId === id && active.storage.root === path)
+      if (active?.workspaceId === id && active.storage.root === path)
         active.assertWritable();
     },
     commit: async (command, data) => {
       if (
-        active?.projectId === command.projectId &&
-        active.storage.root === command.projectPath
+        active?.workspaceId === command.workspaceId &&
+        active.storage.root === command.workspacePath
       ) {
         await active.commitCommand(command, data);
         for (const mutation of command.mutations) {
-          if (mutation.type === 'project:renamed') {
+          if (mutation.type === 'workspace:renamed') {
             try {
               lifecycle.renamed?.(mutation.name);
             } catch (error) {
@@ -73,7 +73,7 @@ export function installLocalSync(
         }
         return true;
       }
-      const storage = new DiskSyncStorage(command.projectPath);
+      const storage = new DiskSyncStorage(command.workspacePath);
       try {
         const config = await storage.loadConfig();
         if (!config) return false;
@@ -93,13 +93,13 @@ export function installLocalSync(
         await storage.close();
       }
     },
-    onProjectOpening: async ({ projectPath, currentData }) => {
-      if (active?.storage.root === projectPath && currentData)
+    onWorkspaceOpening: async ({ workspacePath, currentData }) => {
+      if (active?.storage.root === workspacePath && currentData)
         return { data: currentData };
-      return prepareOpening(projectPath);
+      return prepareOpening(workspacePath);
     },
-    onProjectMutation: async (event, data) => {
-      if (event.type === 'project:closed') {
+    onWorkspaceMutation: async (event, data) => {
+      if (event.type === 'workspace:closed') {
         const session = active;
         active = undefined;
         try {
@@ -113,13 +113,13 @@ export function installLocalSync(
             if (session) manager.setExternalWatcherManaged(false);
           }
         }
-      } else if (event.type === 'project:activated') {
+      } else if (event.type === 'workspace:activated') {
         if (
-          opening?.storage.root !== event.projectPath ||
-          opening.projectId !== event.projectId
+          opening?.storage.root !== event.workspacePath ||
+          opening.workspaceId !== event.workspaceId
         ) {
           // A cancelled deletion can restore the previous activation.
-          await prepareOpening(event.projectPath);
+          await prepareOpening(event.workspacePath);
         }
         active = opening;
         opening = undefined;
@@ -147,7 +147,7 @@ export function installLocalSync(
         bootstrapAuthorId,
       );
       try {
-        const projected = projectMetadata(session.meta).project;
+        const projected = projectMetadata(session.meta).workspace;
         manager.setExternalWatcherManaged(true);
         await session.start(manager, projected);
         active = session;
@@ -176,7 +176,7 @@ export function installLocalSync(
       try {
         if (session)
           await manager.applySyncProjection(
-            session.projectId,
+            session.workspaceId,
             async ({ path }) => {
               await session.close(path === session.storage.root);
               return undefined;

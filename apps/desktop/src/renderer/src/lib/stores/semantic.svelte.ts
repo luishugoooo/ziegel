@@ -1,10 +1,10 @@
 import {
   type BibliographicFields,
-  type ProjectCitationGraph,
   type SemanticPdfIndex,
   type SourceItem,
   sourceAttachment,
   type VisualCitationGraph,
+  type WorkspaceCitationGraph,
 } from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
@@ -12,8 +12,8 @@ import type {
   PromoteGraphNodeResult,
 } from '../../../../shared/ipc';
 import type { LayoutStore } from './layout.svelte';
-import type { ProjectStore } from './project.svelte';
-import { errorMessage } from './project.svelte';
+import type { WorkspaceStore } from './workspace.svelte';
+import { errorMessage } from './workspace.svelte';
 export function sameCitationFields(before: SourceItem, after: SourceItem) {
   return (
     before.citekey === after.citekey &&
@@ -70,11 +70,11 @@ export function sameCitationFields(before: SourceItem, after: SourceItem) {
 
 export class SemanticStore {
   constructor(
-    private readonly project: ProjectStore,
+    private readonly workspace: WorkspaceStore,
     private readonly layout: LayoutStore,
   ) {}
   semanticIndices = $state.raw<Record<string, SemanticPdfIndex | null>>({});
-  citationGraph = $state.raw<ProjectCitationGraph | null>(null);
+  citationGraph = $state.raw<WorkspaceCitationGraph | null>(null);
   noscoFullStatus = $state<'unknown' | 'available' | 'unavailable'>('unknown');
   visualCitationGraph = $state.raw<VisualCitationGraph | null>(null);
   citationEnrichmentStatus = $state.raw<CitationEnrichmentStatusEvent | null>(
@@ -100,7 +100,7 @@ export class SemanticStore {
 
   ensureSemanticIndex(
     sourceId: string,
-    hash = this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256,
+    hash = this.workspace.sourcesById.get(sourceId)?.attachments[0]?.sha256,
   ) {
     if (!hash || Object.hasOwn(this.semanticIndices, hash)) return;
     if (this.indexRequests.has(hash)) return this.indexRequests.get(hash);
@@ -121,12 +121,12 @@ export class SemanticStore {
 
   async refreshCitationGraph() {
     const request = ++this.graphRequest;
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     try {
       const graph = await window.ziegel.nosco.getCitationGraph();
       if (
         request === this.graphRequest &&
-        generation === this.project.generation
+        generation === this.workspace.generation
       )
         this.citationGraph = graph;
     } catch {
@@ -152,7 +152,7 @@ export class SemanticStore {
       this.visualCitationGraph = null;
       this.citationEnrichmentStatus = null;
       this.layout.closeGraphTabs();
-    } else if (this.project.snapshot && this.shouldRefreshVisualGraph()) {
+    } else if (this.workspace.snapshot && this.shouldRefreshVisualGraph()) {
       void this.refreshVisualCitationGraph();
     }
   }
@@ -172,14 +172,14 @@ export class SemanticStore {
   }
 
   async refreshVisualCitationGraph() {
-    if (!this.project.snapshot || !this.noscoFullAvailable) return;
+    if (!this.workspace.snapshot || !this.noscoFullAvailable) return;
     const request = ++this.visualGraphRequest;
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     try {
       const graph = await window.ziegel.nosco.getVisualCitationGraph();
       if (
         request === this.visualGraphRequest &&
-        generation === this.project.generation
+        generation === this.workspace.generation
       ) {
         this.visualCitationGraph = graph;
       }
@@ -196,59 +196,60 @@ export class SemanticStore {
     focusSourceId?: string;
     quiet?: boolean;
   } = {}) {
-    const projectId = this.project.snapshot?.project.meta.id;
+    const workspaceId = this.workspace.snapshot?.workspace.meta.id;
     if (
-      !projectId ||
+      !workspaceId ||
       !this.noscoFullAvailable ||
       this.citationEnrichmentStatus?.state === 'enriching'
     )
       return;
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     this.citationEnrichmentStatus = {
-      projectId,
+      workspaceId,
       state: 'enriching',
       message: 'Enriching citation graph…',
     };
     try {
       const result = await window.ziegel.nosco.enrichCitationGraph(options);
-      if (generation !== this.project.generation || !this.noscoFullAvailable)
+      if (generation !== this.workspace.generation || !this.noscoFullAvailable)
         return;
       this.citationEnrichmentStatus = result;
       if (result.state === 'error') {
-        if (!quiet && result.error) this.project.notify(result.error, 'error');
+        if (!quiet && result.error)
+          this.workspace.notify(result.error, 'error');
       } else {
         await this.refreshVisualCitationGraph();
       }
     } catch (error) {
-      if (generation !== this.project.generation || !this.noscoFullAvailable)
+      if (generation !== this.workspace.generation || !this.noscoFullAvailable)
         return;
       const message = errorMessage(error);
       this.citationEnrichmentStatus = {
-        projectId,
+        workspaceId,
         state: 'error',
         error: message,
       };
-      if (!quiet) this.project.notify(message, 'error');
+      if (!quiet) this.workspace.notify(message, 'error');
     }
   }
 
   async promoteGraphNode(
     payload: BibliographicFields,
   ): Promise<PromoteGraphNodeResult | null> {
-    const projectId = this.project.snapshot?.project.meta.id;
-    if (!projectId || !this.noscoFullAvailable) return null;
-    const generation = this.project.generation;
-    const result = await this.project.run(() =>
+    const workspaceId = this.workspace.snapshot?.workspace.meta.id;
+    if (!workspaceId || !this.noscoFullAvailable) return null;
+    const generation = this.workspace.generation;
+    const result = await this.workspace.run(() =>
       window.ziegel.nosco.promoteGraphNode({
-        projectId,
+        workspaceId,
         payload,
       }),
     );
-    if (!result || generation !== this.project.generation) return null;
-    this.project.notify(
+    if (!result || generation !== this.workspace.generation) return null;
+    this.workspace.notify(
       result.created
-        ? 'Added paper to project'
-        : 'Paper is already in this project',
+        ? 'Added paper to workspace'
+        : 'Paper is already in this workspace',
       result.created ? 'success' : 'info',
     );
     await this.refreshVisualCitationGraph();
@@ -258,7 +259,7 @@ export class SemanticStore {
   indexUpdated(sourceId: string, index: SemanticPdfIndex | null) {
     const key =
       index?.sha256 ??
-      this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256;
+      this.workspace.sourcesById.get(sourceId)?.attachments[0]?.sha256;
     if (!key) return;
     this.indexRequests.delete(key);
     this.semanticIndices = {
@@ -270,7 +271,7 @@ export class SemanticStore {
   }
 
   invalidateIndex(sourceId: string) {
-    const id = this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256;
+    const id = this.workspace.sourcesById.get(sourceId)?.attachments[0]?.sha256;
     if (!id) return;
     if (Object.hasOwn(this.semanticIndices, id)) {
       const next = { ...this.semanticIndices };

@@ -41,7 +41,7 @@ export async function fileInfo(path: string) {
   }
 }
 
-export type ProjectFileKind =
+export type WorkspaceFileKind =
   | 'notes'
   | 'typst'
   | 'typstFile'
@@ -53,7 +53,7 @@ export type ProjectFileKind =
   | 'sourceData'
   | 'assets'
   | 'cache';
-const fileKinds: Record<ProjectFileKind, [string, string?]> = {
+const fileKinds: Record<WorkspaceFileKind, [string, string?]> = {
   notes: ['notes', '.md'],
   typst: ['typst', '.typ'],
   typstFile: ['typst'],
@@ -90,10 +90,10 @@ export async function computeFileSha256(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-export async function projectPath(
+export async function workspacePath(
   root: string,
   path: string,
-  kind?: ProjectFileKind,
+  kind?: WorkspaceFileKind,
   options?: { directory?: boolean },
 ) {
   const parts = path.split('/');
@@ -113,12 +113,12 @@ export async function projectPath(
     (kind === 'sources' && !storedAttachmentKindForPath(path)) ||
     (extension && posix.extname(path).toLowerCase() !== extension)
   ) {
-    throw new Error(`Invalid project path: ${path}`);
+    throw new Error(`Invalid workspace path: ${path}`);
   }
 
   const rootInfo = await fileInfo(root);
   if (!rootInfo?.isDirectory())
-    throw new Error('The project directory is unavailable.');
+    throw new Error('The workspace directory is unavailable.');
   let absolute = root;
   for (const [index, part] of parts.entries()) {
     absolute = join(absolute, part);
@@ -211,7 +211,7 @@ export interface FileChange {
 
 const transactionPath = '.ziegel/.ziegel-file-transaction';
 const journalPath = `${transactionPath}/rollback.json`;
-export const PROJECT_LOCK_PATH = '.ziegel/.ziegel-project.lock';
+export const WORKSPACE_LOCK_PATH = '.ziegel/.ziegel-workspace.lock';
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 const DEFAULT_LOCK_RETRY_MS = 20;
 const MAX_LOCK_RETRY_MS = 100;
@@ -220,40 +220,40 @@ const DEFAULT_CORRUPT_GRACE_MS = 2_000;
 
 type RollbackEntry = { path: string; existed: boolean };
 
-interface ProjectLockPayload {
+interface WorkspaceLockPayload {
   pid: number;
   hostname: string;
   createdAt: number;
   token: string;
 }
 
-interface HeldProjectLock {
+interface HeldWorkspaceLock {
   lockPath: string;
   token: string;
   refCount: number;
 }
 
-export interface ProjectLockOptions {
+export interface WorkspaceLockOptions {
   timeoutMs?: number;
   retryMs?: number;
   staleForeignMs?: number;
   corruptGraceMs?: number;
 }
 
-export class ProjectLockError extends Error {
-  readonly code = 'PROJECT_BUSY';
+export class WorkspaceLockError extends Error {
+  readonly code = 'WORKSPACE_BUSY';
   constructor(
     message: string,
     readonly lockPath?: string,
   ) {
     super(message);
-    this.name = 'ProjectLockError';
+    this.name = 'WorkspaceLockError';
   }
 }
 
-const projectFileQueue = new Map<string, Promise<unknown>>();
+const workspaceFileQueue = new Map<string, Promise<unknown>>();
 const activeFileQueueKeys = new AsyncLocalStorage<Set<string>>();
-const heldProcessLocks = new Map<string, HeldProjectLock>();
+const heldProcessLocks = new Map<string, HeldWorkspaceLock>();
 const inProcessLockPending = new Set<string>();
 let exitCleanupRegistered = false;
 
@@ -268,7 +268,7 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
-export function releaseHeldProjectLocksSync(): void {
+export function releaseHeldWorkspaceLocksSync(): void {
   for (const [key, entry] of [...heldProcessLocks.entries()]) {
     heldProcessLocks.delete(key);
     inProcessLockPending.delete(key);
@@ -287,7 +287,7 @@ export function releaseHeldProjectLocksSync(): void {
 function registerExitCleanup() {
   if (exitCleanupRegistered) return;
   exitCleanupRegistered = true;
-  process.once('exit', releaseHeldProjectLocksSync);
+  process.once('exit', releaseHeldWorkspaceLocksSync);
 }
 
 async function canonicalLockKey(root: string): Promise<string> {
@@ -301,9 +301,9 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-function parseLockPayload(raw: string): ProjectLockPayload | undefined {
+function parseLockPayload(raw: string): WorkspaceLockPayload | undefined {
   try {
-    const parsed = JSON.parse(raw) as Partial<ProjectLockPayload> | null;
+    const parsed = JSON.parse(raw) as Partial<WorkspaceLockPayload> | null;
     if (
       parsed &&
       typeof parsed === 'object' &&
@@ -316,7 +316,7 @@ function parseLockPayload(raw: string): ProjectLockPayload | undefined {
       typeof parsed.token === 'string' &&
       parsed.token.length > 0
     ) {
-      return parsed as ProjectLockPayload;
+      return parsed as WorkspaceLockPayload;
     }
   } catch {
     // Handled as legacy or partial lock content by caller.
@@ -420,14 +420,14 @@ function makeLockRelease(key: string, token: string): () => Promise<void> {
 }
 
 /**
- * Acquire an exclusive cross-process lock on a Ziegel project directory.
+ * Acquire an exclusive cross-process lock on a Ziegel workspace directory.
  * Multiple callers in the same process serialize on this lock; nested
- * `commitFiles` / `withRecoveredProjectFiles` calls in the holding process
+ * `commitFiles` / `withRecoveredWorkspaceFiles` calls in the holding process
  * re-enter cleanly without deadlocking.
  */
-export async function acquireProjectLock(
+export async function acquireWorkspaceLock(
   root: string,
-  options: ProjectLockOptions = {},
+  options: WorkspaceLockOptions = {},
 ): Promise<() => Promise<void>> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   const baseRetryMs = options.retryMs ?? DEFAULT_LOCK_RETRY_MS;
@@ -435,11 +435,11 @@ export async function acquireProjectLock(
   const corruptGraceMs = options.corruptGraceMs ?? DEFAULT_CORRUPT_GRACE_MS;
 
   const key = await canonicalLockKey(root);
-  const ziegelDir = await projectPath(root, '.ziegel', undefined, {
+  const ziegelDir = await workspacePath(root, '.ziegel', undefined, {
     directory: true,
   });
   await mkdir(ziegelDir, { recursive: true });
-  const lockPath = await projectPath(root, PROJECT_LOCK_PATH);
+  const lockPath = await workspacePath(root, WORKSPACE_LOCK_PATH);
 
   const deadline = Date.now() + timeoutMs;
   let retryMs = baseRetryMs;
@@ -449,7 +449,7 @@ export async function acquireProjectLock(
     if (!heldProcessLocks.has(key) && !inProcessLockPending.has(key)) {
       inProcessLockPending.add(key);
       try {
-        const payload: ProjectLockPayload = {
+        const payload: WorkspaceLockPayload = {
           pid: process.pid,
           hostname: hostname(),
           createdAt: Date.now(),
@@ -471,7 +471,7 @@ export async function acquireProjectLock(
       const info = await fileInfo(lockPath);
       if (info) {
         if (!info.isFile())
-          throw new Error(`Invalid project lock: ${lockPath}`);
+          throw new Error(`Invalid workspace lock: ${lockPath}`);
         const raw = await readFile(lockPath, 'utf8').catch((error: unknown) => {
           if (!isMissing(error)) throw error;
         });
@@ -486,8 +486,8 @@ export async function acquireProjectLock(
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new ProjectLockError(
-        `Another project write is in progress. Retry after it finishes (${lockPath}).`,
+      throw new WorkspaceLockError(
+        `Another workspace write is in progress. Retry after it finishes (${lockPath}).`,
         lockPath,
       );
     }
@@ -499,17 +499,17 @@ export async function acquireProjectLock(
 async function acquireReentrantOrOsLock(
   root: string,
   key: string,
-  options?: ProjectLockOptions,
+  options?: WorkspaceLockOptions,
 ): Promise<() => Promise<void>> {
   const existing = heldProcessLocks.get(key);
   if (existing && !inProcessLockPending.has(key)) {
     existing.refCount++;
     return makeLockRelease(key, existing.token);
   }
-  return acquireProjectLock(root, options);
+  return acquireWorkspaceLock(root, options);
 }
 
-async function serializeProjectFiles<T>(
+async function serializeWorkspaceFiles<T>(
   key: string,
   operation: () => Promise<T>,
 ): Promise<T> {
@@ -519,32 +519,32 @@ async function serializeProjectFiles<T>(
   }
   const nextActive = new Set(active);
   nextActive.add(key);
-  const running = (projectFileQueue.get(key) ?? Promise.resolve())
+  const running = (workspaceFileQueue.get(key) ?? Promise.resolve())
     .catch(() => undefined)
     .then(() => activeFileQueueKeys.run(nextActive, operation));
-  projectFileQueue.set(key, running);
+  workspaceFileQueue.set(key, running);
   try {
     return await running;
   } finally {
     nextActive.delete(key);
-    if (projectFileQueue.get(key) === running) projectFileQueue.delete(key);
+    if (workspaceFileQueue.get(key) === running) workspaceFileQueue.delete(key);
   }
 }
 
 function transactionFile(root: string, path: string) {
   if (
-    !/^(?:references\.bib$|\.ziegel\/project\.json$|(?:notes|typst|sources|\.ziegel\/(?:sources|cache))\/)/.test(
+    !/^(?:references\.bib$|\.ziegel\/workspace\.json$|(?:notes|typst|sources|\.ziegel\/(?:sources|cache))\/)/.test(
       path,
     ) ||
     path.split('/').some((part) => /^\.(?:git$|ziegel-)/i.test(part))
   ) {
-    throw new Error(`Invalid project transaction path: ${path}`);
+    throw new Error(`Invalid workspace transaction path: ${path}`);
   }
-  return projectPath(root, path);
+  return workspacePath(root, path);
 }
 
 async function clearTransaction(root: string) {
-  const directory = await projectPath(root, transactionPath, undefined, {
+  const directory = await workspacePath(root, transactionPath, undefined, {
     directory: true,
   });
   await rm(directory, { recursive: true, force: true }).catch(() => {});
@@ -552,7 +552,7 @@ async function clearTransaction(root: string) {
 
 async function recoverTransaction(root: string) {
   if (!(await fileInfo(join(root, transactionPath)))) return;
-  const journal = await projectPath(root, journalPath);
+  const journal = await workspacePath(root, journalPath);
   const stored = await readFile(journal, 'utf8').catch((error: unknown) => {
     if (!isMissing(error)) throw error;
   });
@@ -568,7 +568,7 @@ async function recoverTransaction(root: string) {
         typeof entry?.path === 'string' && typeof entry.existed === 'boolean',
     )
   ) {
-    throw new Error('Invalid project file rollback journal.');
+    throw new Error('Invalid workspace file rollback journal.');
   }
 
   // Keep the journal and backups until every restore succeeds. A second
@@ -579,7 +579,7 @@ async function recoverTransaction(root: string) {
       await rm(path, { force: true });
       continue;
     }
-    const backup = await projectPath(root, `${transactionPath}/${index}`);
+    const backup = await workspacePath(root, `${transactionPath}/${index}`);
     const temporary = sibling(path);
     try {
       await copyFile(backup, temporary, COPYFILE_EXCL | COPYFILE_FICLONE);
@@ -594,12 +594,12 @@ async function recoverTransaction(root: string) {
   await clearTransaction(root);
 }
 
-export async function withRecoveredProjectFiles<T>(
+export async function withRecoveredWorkspaceFiles<T>(
   root: string,
   operation: () => Promise<T>,
 ): Promise<T> {
   const key = await canonicalLockKey(root);
-  return serializeProjectFiles(key, async () => {
+  return serializeWorkspaceFiles(key, async () => {
     const release = await acquireReentrantOrOsLock(root, key);
     try {
       await recoverTransaction(root);
@@ -610,16 +610,16 @@ export async function withRecoveredProjectFiles<T>(
   });
 }
 
-export async function recoverProjectFiles(root: string): Promise<void> {
+export async function recoverWorkspaceFiles(root: string): Promise<void> {
   if (!(await fileInfo(join(root, '.ziegel')))) return;
-  return withRecoveredProjectFiles(root, async () => {});
+  return withRecoveredWorkspaceFiles(root, async () => {});
 }
 
 async function install(change: FileChange, pending?: string) {
   await change.validate?.();
   if (pending) {
     if (!(await fileInfo(pending))?.isFile())
-      throw new Error('Invalid staged project file');
+      throw new Error('Invalid staged workspace file');
     await rename(pending, change.path);
   } else {
     await rm(change.path, { force: true });
@@ -629,7 +629,7 @@ async function install(change: FileChange, pending?: string) {
 /** Atomically replace single files and roll back interrupted batches on opening. */
 export async function commitFiles(root: string, changes: FileChange[]) {
   if (!changes.length) return;
-  await withRecoveredProjectFiles(root, async () => {
+  await withRecoveredWorkspaceFiles(root, async () => {
     if (changes.length === 1) {
       const [change] = changes;
       if (change.content !== undefined) {
@@ -654,7 +654,7 @@ export async function commitFiles(root: string, changes: FileChange[]) {
 
     const entries: RollbackEntry[] = [];
     const pending: Array<string | undefined> = [];
-    const journal = await projectPath(root, journalPath);
+    const journal = await workspacePath(root, journalPath);
     const directory = dirname(journal);
     let journaled = false;
     try {
@@ -666,7 +666,10 @@ export async function commitFiles(root: string, changes: FileChange[]) {
         const existed = Boolean(await fileInfo(change.path));
         entries.push({ path, existed });
         if (existed) {
-          const backup = await projectPath(root, `${transactionPath}/${index}`);
+          const backup = await workspacePath(
+            root,
+            `${transactionPath}/${index}`,
+          );
           await copyFile(change.path, backup, COPYFILE_EXCL | COPYFILE_FICLONE);
         }
         pending[index] = change.staged;
@@ -697,7 +700,7 @@ export async function commitFiles(root: string, changes: FileChange[]) {
         } catch (recoveryError) {
           throw new AggregateError(
             [error, recoveryError],
-            'Could not commit or restore project files.',
+            'Could not commit or restore workspace files.',
           );
         }
       }

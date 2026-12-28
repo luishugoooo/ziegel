@@ -16,12 +16,12 @@ import {
 import { CLI_VERSION, getHelpText } from './help';
 import { runLookupCommand } from './library';
 import { CliError, type CliIo } from './types';
-import { ProjectWorkspace } from './workspace';
+import { Workspace } from './workspace';
 
 export * from './pdf-anchor';
-export * from './project-fs';
 export * from './types';
 export * from './workspace';
+export * from './workspace-fs';
 
 const groups = new Map([
   ['sources', runSourcesCommand],
@@ -113,12 +113,7 @@ export async function runCli(
       ? action !== 'list' && !readOnlyActions.has(`${command} ${action}`)
       : command === 'bib' &&
         args.some((a) => a === '-w' || a.startsWith('--write'));
-    const workspace = await ProjectWorkspace.open(
-      globals,
-      io.cwd,
-      io.env,
-      writable,
-    );
+    const workspace = await Workspace.open(globals, io.cwd, io.env, writable);
     try {
       if (group) await group(action, args, globals, io, workspace);
       else if (single) await single(args, globals, io, workspace);

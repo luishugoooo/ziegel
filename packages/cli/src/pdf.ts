@@ -9,7 +9,7 @@ import type {
 import { paragraphs, rootSections } from '@ziegel/shared/cli';
 import type { PdfPageBox } from './pdf-anchor';
 import { CliError } from './types';
-import type { ProjectWorkspace } from './workspace';
+import type { Workspace } from './workspace';
 
 export function selectPdf(source: SourceItem, selector?: string) {
   const pdfs = source.attachments.filter((a) => a.kind === 'pdf');
@@ -39,7 +39,7 @@ export interface PdfText {
   boxes?: Map<number, PdfPageBox>;
 }
 
-async function openPdf(workspace: ProjectWorkspace, pdf: SourceAttachment) {
+async function openPdf(workspace: Workspace, pdf: SourceAttachment) {
   const path = await workspace.attachmentAbsolutePath(pdf.path);
   const data = new Uint8Array(await readFile(path));
   if (createHash('sha256').update(data).digest('hex') !== pdf.sha256)
@@ -58,7 +58,7 @@ async function openPdf(workspace: ProjectWorkspace, pdf: SourceAttachment) {
 }
 
 export async function readPdfLabels(
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
   pdf: SourceAttachment,
 ) {
   if (pdf.pageLabels) return pdf.pageLabels;
@@ -74,7 +74,7 @@ export async function readPdfLabels(
 
 // Keep fallback text in memory. Desktop owns the structured Nosco cache.
 export async function readPdfText(
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
   pdf: SourceAttachment,
   raw = false,
 ): Promise<PdfText> {
@@ -159,7 +159,7 @@ export async function readPdfText(
 }
 
 export async function pdfGeometry(
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
   pdf: SourceAttachment,
   pages: Set<number>,
 ) {

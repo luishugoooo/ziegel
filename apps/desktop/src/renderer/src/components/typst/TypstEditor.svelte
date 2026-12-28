@@ -12,7 +12,7 @@
 
 <script lang="ts">
   import { savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
   import { openSearchPanel } from '@codemirror/search';
@@ -113,7 +113,7 @@
   }>();
   let noteSource = $derived(
     citeFromNote?.sourceId
-      ? (workbench.project.sourcesById.get(citeFromNote.sourceId) ??
+      ? (workbench.workspace.sourcesById.get(citeFromNote.sourceId) ??
         sources.find((source) => source.id === citeFromNote?.sourceId))
       : undefined,
   );
@@ -133,11 +133,11 @@
     column = 1;
     liveDoc = '';
     selectionRange = null;
-    const [projectKey, projectId] = untrack(() => [workbench.project.projectKey, workbench.project.snapshot?.project.meta.id]);
-    if (!projectId) return;
-    const positionKey = projectViewKey(projectId, 'typst', path);
+    const [workspaceKey, workspaceId] = untrack(() => [workbench.workspace.workspaceKey, workbench.workspace.snapshot?.workspace.meta.id]);
+    if (!workspaceId) return;
+    const positionKey = workspaceViewKey(workspaceId, 'typst', path);
     let position: ReturnType<typeof trackEditorPosition> | undefined;
-    const isCurrentProject = () => workbench.project.projectKey === projectKey;
+    const isCurrentWorkspace = () => workbench.workspace.workspaceKey === workspaceKey;
     const api = window.ziegel.typst;
     let active = true;
     let opened = false;
@@ -151,7 +151,7 @@
 
     function queue(update: () => Promise<void>) {
       pending = pending.then(async () => {
-        if (!isCurrentProject()) return false;
+        if (!isCurrentWorkspace()) return false;
         await update();
         return true;
       }).catch((error) => { console.error(error); return false; });
@@ -188,7 +188,7 @@
       const text = state.doc.toString();
       const analysis = analyzeTypstFile(path, text);
       liveDoc = text;
-      liveTypstAnalysis.set(`${projectKey}:${path}`, instanceId, analysis);
+      liveTypstAnalysis.set(`${workspaceKey}:${path}`, instanceId, analysis);
       workbench.typst.setLiveDependencies(path, instanceId, [
         ...new Set([...analysis.includes, ...analysis.imports]),
       ]);
@@ -198,10 +198,10 @@
       async (content) => {
         await workbench.layout.fileMutation(instanceId);
         const target = workbench.layout.currentFilePath(instanceId);
-        if (!target || !isCurrentProject())
-          throw new Error('The project has closed.');
+        if (!target || !isCurrentWorkspace())
+          throw new Error('The workspace has closed.');
         await api.write(target, content);
-        if (await awaitSynced() && isCurrentProject()) await api.lspSave(target, content).catch(console.error);
+        if (await awaitSynced() && isCurrentWorkspace()) await api.lspSave(target, content).catch(console.error);
       },
       (status) => {
         if (active) onDirtyChange?.(status !== 'saved');
@@ -215,14 +215,14 @@
       if (collaboration.mirror) {
         const saved = await collaboration.mirror.flush();
         if (!saved) return false;
-        if (await awaitSynced() && isCurrentProject()) {
+        if (await awaitSynced() && isCurrentWorkspace()) {
           await api.lspSave(path, view.state.doc.toString()).catch(console.error);
         }
         return true;
       }
       let doc = view.state.doc;
       while (await controller.flush()) {
-        if (!active || !isCurrentProject()) return false;
+        if (!active || !isCurrentWorkspace()) return false;
         if (doc === view.state.doc) return true;
         doc = view.state.doc;
       }
@@ -234,9 +234,9 @@
       formatting ??= (async () => {
         const { state } = view;
         try {
-          if (await awaitSynced() && active && isCurrentProject() && view.state.doc === state.doc) {
+          if (await awaitSynced() && active && isCurrentWorkspace() && view.state.doc === state.doc) {
             const edits = await api.lspFormat(path);
-            if (active && isCurrentProject() && view.state.doc === state.doc && edits.length) {
+            if (active && isCurrentWorkspace() && view.state.doc === state.doc && edits.length) {
               view.dispatch({ changes: lspChanges(state, edits), userEvent: 'input.format' });
             }
           }
@@ -250,7 +250,7 @@
     }
 
     function citationSource(key: string) {
-      return workbench.project.sourcesByCitekey.get(key) ?? sources.find((entry) => entry.citekey === key);
+      return workbench.workspace.sourcesByCitekey.get(key) ?? sources.find((entry) => entry.citekey === key);
     }
 
     async function openCitation(key: string, locator: string) {
@@ -268,7 +268,7 @@
           // A physical page locator still works without indexed page labels.
         }
       }
-      if (!active || !isCurrentProject() || citationSource(key)?.attachments[0]?.sha256 !== primary.sha256) return false;
+      if (!active || !isCurrentWorkspace() || citationSource(key)?.attachments[0]?.sha256 !== primary.sha256) return false;
       const page = resolveLocatorPage(locator, workbench.semantic.pageLabels(source));
       if (page === undefined) workbench.sources.openSource(source);
       else workbench.jumpToLocation(source.id, { page }, { target: 'focused' });
@@ -276,7 +276,7 @@
     }
 
     function onDefinition(result: TypstDefinitionTarget, clicked: boolean) {
-      if (!active || !isCurrentProject()) return;
+      if (!active || !isCurrentWorkspace()) return;
       if (result.kind === 'typst' && result.path) {
         if (result.path === path) jump(result.line, result.column);
         else workbench.typst.jumpToTypst(result.path, result.line, result.column);
@@ -321,14 +321,14 @@
         imageInput({
           acceptsFile: isTypstImageAsset,
           acceptsMime: (mime) => /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/.test(mime),
-          isActive: () => active && ready && filePath === path && isCurrentProject(),
-          canInsert: () => !workbench.project.loading,
+          isActive: () => active && ready && filePath === path && isCurrentWorkspace(),
+          canInsert: () => !workbench.workspace.loading,
           async importImage(image) {
-            if (workbench.project.loading) return;
+            if (workbench.workspace.loading) return;
             let assetPath: string;
             if (image.kind === 'clipboard') {
               const png = await imageAsPng(image.file);
-              if (!active || filePath !== path || !isCurrentProject() || workbench.project.loading) return;
+              if (!active || filePath !== path || !isCurrentWorkspace() || workbench.workspace.loading) return;
               assetPath = await api.importImage(path, png);
             } else if (image.kind === 'file') {
               const [asset] = await api.importPaths(
@@ -339,9 +339,9 @@
               assetPath = asset.path;
             } else {
               assetPath = image.path;
-              if (!workbench.project.snapshot?.typstAssets.some(
+              if (!workbench.workspace.snapshot?.typstAssets.some(
                 (asset) => asset.path === assetPath,
-              )) throw new Error('The image is no longer in the project.');
+              )) throw new Error('The image is no longer in the workspace.');
             }
             return `#image("${escapeTypstString(relativeDocumentPath(path, assetPath))}")`;
           },
@@ -349,7 +349,7 @@
         }),
         writingExtensions('typst', (report) => { writingReport = report; }),
         collabCompartment.of([]),
-        typstLsp({ path: () => path, synced: async () => await awaitSynced() && active && isCurrentProject(), openCitation, onDefinition }),
+        typstLsp({ path: () => path, synced: async () => await awaitSynced() && active && isCurrentWorkspace(), openCitation, onDefinition }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged && !update.selectionSet) return;
           position?.save();
@@ -379,7 +379,7 @@
           if (workbench.typst.typstSyncScroll && workbench.typst.hasTypstPreview &&
             !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
             scrollTimer = setTimeout(async () => {
-              if (!(await awaitSynced()) || !active || !isCurrentProject() ||
+              if (!(await awaitSynced()) || !active || !isCurrentWorkspace() ||
                 !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
                 view.state.selection.main.head !== head) return;
               const targets = workbench.typst.openPreviewsFor(path);
@@ -418,7 +418,7 @@
       view,
       compartment: collabCompartment,
       flushLocal: controller.flushLatest,
-      onText: (content) => { if (active && isCurrentProject()) queueDocumentChange(content); },
+      onText: (content) => { if (active && isCurrentWorkspace()) queueDocumentChange(content); },
       onDirtyChange: (dirty) => { if (active) onDirtyChange?.(dirty); },
       onDetach: (content, saved) => {
         if (saved) controller.accept(content, (_base, _draft, incoming) => incoming);
@@ -431,7 +431,7 @@
       },
     });
     collabSession = collaboration;
-    const session = `${projectKey}\0${path}`;
+    const session = `${workspaceKey}\0${path}`;
     const previousClose = closingEditors.get(session);
     let unregister: (() => void) | undefined;
     let jumped = false;
@@ -443,8 +443,8 @@
       path = next;
       position?.save();
       position?.destroy();
-      position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'typst', next), value), {}, () => false);
-      liveTypstAnalysis.delete(`${projectKey}:${previous}`, instanceId);
+      position = trackEditorPosition(view, (value) => saveViewState(workspaceViewKey(workspaceId, 'typst', next), value), {}, () => false);
+      liveTypstAnalysis.delete(`${workspaceKey}:${previous}`, instanceId);
       workbench.typst.clearLiveDependencies(previous, instanceId);
       updateDocSnapshot(view.state);
       queue(async () => {
@@ -455,10 +455,10 @@
     };
     void (async () => {
       await previousClose;
-      if (!active || !isCurrentProject()) return;
+      if (!active || !isCurrentWorkspace()) return;
       const saved = readViewState(positionKey);
       const contents = await api.read(path);
-      if (!active || !isCurrentProject()) return;
+      if (!active || !isCurrentWorkspace()) return;
       const diskContent = contents.replace(/\r\n?/g, '\n');
       controller.accept(diskContent, (_base, _draft, incoming) => incoming);
       const initialContent = diskContent;
@@ -470,7 +470,7 @@
       });
       const initialPath = path;
       queue(async () => {
-        if (!active || !isCurrentProject()) return;
+        if (!active || !isCurrentWorkspace()) return;
         await api.lspOpen(initialPath, initialContent, ++documentVersion);
         opened = true;
       });
@@ -526,7 +526,7 @@
       clearTimeout(scrollTimer);
       clearTimeout(wordCountTimer);
       flushDocumentChange();
-      const liveKey = `${projectKey}:${path}`;
+      const liveKey = `${workspaceKey}:${path}`;
       view.dom.removeEventListener('keydown', onTab, true);
       liveTypstAnalysis.delete(liveKey, instanceId);
       workbench.typst.clearLiveDependencies(path, instanceId);
@@ -534,13 +534,13 @@
       unregister?.();
       jumpObserver?.disconnect();
       rebindPath = undefined;
-      if (isCurrentProject()) {
+      if (isCurrentWorkspace()) {
         const flushed = controller.flush();
         controller.close();
-        const closingKey = `${projectKey}\0${path}`;
+        const closingKey = `${workspaceKey}\0${path}`;
         const closing = Promise.all([mirrorFlushed, flushed]).then(async () => {
           await pending;
-          if (opened && isCurrentProject()) await api.lspClose(path);
+          if (opened && isCurrentWorkspace()) await api.lspClose(path);
         }).catch(console.error);
         closingEditors.set(closingKey, closing);
         void closing.then(() => {
@@ -567,8 +567,8 @@
   });
 
   let academicWords = $derived(
-    sources === workbench.project.citationSources
-      ? workbench.project.academicWords
+    sources === workbench.workspace.citationSources
+      ? workbench.workspace.academicWords
       : buildAcademicAllowlist(sources),
   );
 
@@ -578,12 +578,12 @@
 
   let documentGraph = $derived.by(() => {
     void liveTypstVersion;
-    const projectKey = workbench.project.projectKey;
-    const snapshotFiles = workbench.project.typstFiles;
+    const workspaceKey = workbench.workspace.workspaceKey;
+    const snapshotFiles = workbench.workspace.typstFiles;
     const analyses = new Map<string, TypstFileAnalysis>();
 
     for (const summary of snapshotFiles) {
-      const live = liveTypstAnalysis.get(`${projectKey}:${summary.path}`);
+      const live = liveTypstAnalysis.get(`${workspaceKey}:${summary.path}`);
       if (live) {
         analyses.set(summary.path, live);
         continue;
@@ -592,7 +592,7 @@
     }
 
     const currentAnalysis =
-      liveTypstAnalysis.get(`${projectKey}:${filePath}`, instanceId) ??
+      liveTypstAnalysis.get(`${workspaceKey}:${filePath}`, instanceId) ??
       analyzeTypstFile(filePath, liveDoc);
     analyses.set(filePath, currentAnalysis);
 
@@ -667,7 +667,7 @@
 
   let documentLanguage = $derived(documentGraph.language ?? null);
   let proofScope = $derived({
-    projectId: workbench.project.projectId,
+    workspaceId: workbench.workspace.workspaceId,
     path: filePath,
   });
 
@@ -843,7 +843,7 @@
     diagnosticIndex = index;
     if (inCurrentFile(diagnostic, filePath)) jump(diagnostic.line, diagnostic.column);
     else if (diagnostic.file?.endsWith('.typ')) {
-      const file = workbench.project.snapshot?.typstFiles.find(({ path }) => inCurrentFile(diagnostic, path));
+      const file = workbench.workspace.snapshot?.typstFiles.find(({ path }) => inCurrentFile(diagnostic, path));
       if (file) workbench.typst.jumpToTypst(file.path, diagnostic.line, diagnostic.column);
     }
   }
@@ -906,7 +906,7 @@
     editor={ready ? editor : undefined}
     onCiteFromNote={() => openCiteFromNote()}
     onCitation={startCitation}
-    onHistory={workbench.syncRemoteProjectId && onOpenHistory ? () => onOpenHistory?.(filePath) : undefined}
+    onHistory={workbench.syncRemoteWorkspaceId && onOpenHistory ? () => onOpenHistory?.(filePath) : undefined}
     onPreview={() => {
       onOpenPreview(filePath);
       editor?.focus();
@@ -965,7 +965,7 @@
       bind:this={menu}
     >
       {#if citeFromNote}
-        <CiteFromNote mode="typst" typstCodeMode={citeFromNote.codeMode} sources={workbench.project.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
+        <CiteFromNote mode="typst" typstCodeMode={citeFromNote.codeMode} sources={workbench.workspace.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
       {:else if cite}
         <CitationMenu
           query={cite.query}

@@ -18,26 +18,29 @@ import {
   formatNoteLink,
   withNoteIdentity,
 } from '@ziegel/editor/markdown/syntax';
-import { LEGACY_PROJECT_AGENTS_MD, PROJECT_AGENTS_MD } from '@ziegel/shared';
 import {
-  ProjectManager,
-  slugifyProjectName,
-} from '../src/main/project-manager';
+  LEGACY_WORKSPACE_AGENTS_MD,
+  WORKSPACE_AGENTS_MD,
+} from '@ziegel/shared';
 import { SettingsStore } from '../src/main/settings-store';
-import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
+import {
+  slugifyWorkspaceName,
+  WorkspaceManager,
+} from '../src/main/workspace-manager';
+import type { NoteUpdatedEvent, WorkspaceChangeEvent } from '../src/shared/ipc';
 
 let scratch: string;
 let root: string;
 let registryDir: string;
-let manager: ProjectManager;
+let manager: WorkspaceManager;
 let noteEvents: NoteUpdatedEvent[];
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'ziegel-project-test-'));
-  root = join(scratch, 'project');
+  scratch = await mkdtemp(join(tmpdir(), 'ziegel-workspace-test-'));
+  root = join(scratch, 'workspace');
   registryDir = join(scratch, 'registry');
   noteEvents = [];
-  manager = new ProjectManager({
+  manager = new WorkspaceManager({
     registryDir,
     onNoteUpdated: (event) => noteEvents.push(event),
   });
@@ -47,9 +50,9 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
-test('creates and reopens a portable project with collections, unique citekeys, and current BibTeX', async () => {
-  const snapshot = await manager.createProject(root, 'Research');
-  expect(snapshot.project.meta.name).toBe('Research');
+test('creates and reopens a portable workspace with collections, unique citekeys, and current BibTeX', async () => {
+  const snapshot = await manager.createWorkspace(root, 'Research');
+  expect(snapshot.workspace.meta.name).toBe('Research');
   expect(snapshot.typstFiles).toEqual([]);
   expect((await stat(join(root, 'typst'))).isDirectory()).toBe(true);
 
@@ -84,17 +87,17 @@ test('creates and reopens a portable project with collections, unique citekeys, 
   await manager.deleteSource(second.id);
   expect(await manager.deriveBibliography()).not.toContain('smith2024ziegela');
 
-  const revived = new ProjectManager({ registryDir });
-  expect(await revived.listRecentProjects()).toMatchObject([
+  const revived = new WorkspaceManager({ registryDir });
+  expect(await revived.listRecentWorkspaces()).toMatchObject([
     { name: 'Research', path: root },
   ]);
   expect(
-    (await revived.openRecent(snapshot.project.meta.id)).project.sources,
+    (await revived.openRecent(snapshot.workspace.meta.id)).workspace.sources,
   ).toMatchObject([{ id: source.id, collectionIds: [collection.id] }]);
 });
 
 test('highlight lifecycle never writes Markdown, including on delete and restore', async () => {
-  const snapshot = await manager.createProject(root, 'Research');
+  const snapshot = await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -103,7 +106,7 @@ test('highlight lifecycle never writes Markdown, including on delete and restore
   });
   const sha = source.attachments[0]?.sha256 ?? '';
   const relative = `notes/${source.citekey}.md`;
-  expect((await manager.getActiveProject())?.notes).toEqual([]);
+  expect((await manager.getActiveWorkspace())?.notes).toEqual([]);
   const highlight = await manager.addHighlight(source.id, {
     attachmentSha256: sha,
     anchor: {
@@ -155,9 +158,9 @@ test('highlight lifecycle never writes Markdown, including on delete and restore
   });
   const restoredNote = await manager.readNote(relative);
   expect(restoredNote).toContain(`![[hl:${highlight.id}]]`);
-  const reopened = new ProjectManager({ registryDir });
-  const persisted = await reopened.openRecent(snapshot.project.meta.id);
-  expect(persisted.project.sources[0].highlights).toEqual([restored]);
+  const reopened = new WorkspaceManager({ registryDir });
+  const persisted = await reopened.openRecent(snapshot.workspace.meta.id);
+  expect(persisted.workspace.sources[0].highlights).toEqual([restored]);
   expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
   await expect(
     manager.addHighlight(source.id, annotated, restored),
@@ -171,7 +174,7 @@ test('highlight lifecycle never writes Markdown, including on delete and restore
 });
 
 test('reusing a deleted note path does not redirect an annotation link', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const target = await manager.createNote('notes/Methods.md', '# Methods');
   const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
@@ -208,7 +211,7 @@ test('reusing a deleted note path does not redirect an annotation link', async (
 });
 
 test('copying a source remaps highlights without bringing notes along', async () => {
-  const project = await manager.createProject(root, 'Research');
+  const workspace = await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'copy.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -227,11 +230,11 @@ test('copying a source remaps highlights without bringing notes along', async ()
     color: 'amber',
   });
   await manager.createNote('notes/example.md', `![[hl:${highlight.id}]]`);
-  await manager.createProject(join(scratch, 'copy-project'), 'Copy');
+  await manager.createWorkspace(join(scratch, 'copy-workspace'), 'Copy');
   const {
     copied: [copy],
-  } = await manager.copySourcesFromProject({
-    fromProjectId: project.project.meta.id,
+  } = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: workspace.workspace.meta.id,
     sourceIds: [source.id],
     includeHighlights: true,
   });
@@ -261,8 +264,8 @@ function addComment(
   });
 }
 
-test('source copies remap comment citations in either order and detach project-local note links', async () => {
-  const project = await manager.createProject(root, 'Research');
+test('source copies remap comment citations in either order and detach workspace-local note links', async () => {
+  const workspace = await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'passage.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const owner = await manager.addSource({
@@ -287,12 +290,12 @@ test('source copies remap comment citations in either order and detach project-l
     [owner.id, cited.id],
     [cited.id, owner.id],
   ]) {
-    await manager.createProject(join(scratch, order[0]), 'Destination');
+    await manager.createWorkspace(join(scratch, order[0]), 'Destination');
     const unrelated = await manager.addSource({ title: 'Another topic' });
     await manager.updateSource(unrelated.id, { citekey: cited.citekey });
     await manager.createNote('notes/method.md', '# Unrelated note');
-    const { copied } = await manager.copySourcesFromProject({
-      fromProjectId: project.project.meta.id,
+    const { copied } = await manager.copySourcesFromWorkspace({
+      fromWorkspaceId: workspace.workspace.meta.id,
       sourceIds: order,
       includeHighlights: true,
     });
@@ -303,16 +306,16 @@ test('source copies remap comment citations in either order and detach project-l
     expect(
       copied.find((s) => s.title === owner.title)?.highlights[0].annotation,
     ).toBe(expected);
-    const saved = await manager.getActiveProject();
+    const saved = await manager.getActiveWorkspace();
     expect(
-      saved?.project.sources.find((s) => s.title === owner.title)?.highlights[0]
-        .annotation,
+      saved?.workspace.sources.find((s) => s.title === owner.title)
+        ?.highlights[0].annotation,
     ).toBe(expected);
   }
 });
 
 test('merging a duplicate rewrites citations on moved highlights and unrelated sources, preserving literals', async () => {
-  const project = await manager.createProject(root, 'Research');
+  const workspace = await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'paper.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const target = await manager.addSource({ title: 'Target' });
@@ -332,18 +335,18 @@ test('merging a duplicate rewrites citations on moved highlights and unrelated s
     );
   }
   await manager.mergeSources(target.id, duplicate.id);
-  const reopened = await new ProjectManager({ registryDir }).openRecent(
-    project.project.meta.id,
+  const reopened = await new WorkspaceManager({ registryDir }).openRecent(
+    workspace.workspace.meta.id,
   );
-  expect(reopened.project.sources).toHaveLength(2);
-  for (const source of reopened.project.sources)
+  expect(reopened.workspace.sources).toHaveLength(2);
+  for (const source of reopened.workspace.sources)
     expect(source.highlights[0]?.annotation).toBe(
       `See [@${target.citekey}] and @${target.citekey}. ${literal}`,
     );
 });
 
 test('freehand highlights with and without comments stay on the source', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'sketch.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -375,7 +378,7 @@ test('freehand highlights with and without comments stay on the source', async (
   expect(freehand.anchor.kind === 'pdf' && freehand.anchor.strokes).toEqual(
     strokes,
   );
-  expect((await manager.getActiveProject())?.notes).toEqual([]);
+  expect((await manager.getActiveWorkspace())?.notes).toEqual([]);
 
   const annotated = await manager.updateHighlight(source.id, freehand.id, {
     annotation: 'Key derivation step',
@@ -402,8 +405,8 @@ test('freehand highlights with and without comments stay on the source', async (
   ).rejects.toThrow('Invalid highlight payload.');
 });
 
-test('rejects traversal, wrong document types, and symlinks outside the project', async () => {
-  await manager.createProject(root, 'Research');
+test('rejects traversal, wrong document types, and symlinks outside the workspace', async () => {
+  await manager.createWorkspace(root, 'Research');
   const outside = join(scratch, 'outside.md');
   await writeFile(outside, 'Outside');
   await symlink(outside, join(root, 'notes', 'escape.md'));
@@ -414,16 +417,16 @@ test('rejects traversal, wrong document types, and symlinks outside the project'
   );
 
   await expect(manager.readNote('notes/../../outside.md')).rejects.toThrow(
-    'Invalid project path',
+    'Invalid workspace path',
   );
   await expect(manager.createNote(outside)).rejects.toThrow(
-    'Invalid project path',
+    'Invalid workspace path',
   );
   await expect(
     manager.createTypstFile('typst\\..\\outside.typ'),
-  ).rejects.toThrow('Invalid project path');
+  ).rejects.toThrow('Invalid workspace path');
   await expect(manager.createTypstFile('notes/manuscript.typ')).rejects.toThrow(
-    'Invalid project path',
+    'Invalid workspace path',
   );
   await expect(manager.readNote('notes/escape.md')).rejects.toThrow(
     'Symbolic links',
@@ -435,7 +438,7 @@ test('rejects traversal, wrong document types, and symlinks outside the project'
 });
 
 test('creates a Typst template with its components and preserves existing files on collision', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const path = 'typst/main.typ';
   const layout = 'typst/components/main-layout.typ';
   const title = 'typst/components/main-title.typ';
@@ -461,16 +464,16 @@ test('creates a Typst template with its components and preserves existing files 
 });
 
 test('keeps the current source and bibliography when a PDF download fails', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   await expect(
     manager.addSource({ title: 'Bad URL', pdfUrl: 'file:///research.pdf' }),
   ).rejects.toThrow('HTTP or HTTPS');
-  expect((await manager.getActiveProject())?.project.sources).toEqual([]);
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toEqual([]);
   expect(await manager.deriveBibliography()).not.toContain('Bad URL');
 });
 
 test('renaming notes updates only a matching leading H1', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   await manager.createNote('notes/Draft.md', '# Draft  \r\n\r\n# Draft\r\n');
   await manager.createNote('notes/Other.md', '# Custom title\n\n# Other\n');
 
@@ -488,7 +491,7 @@ test('renaming notes updates only a matching leading H1', async () => {
 });
 
 test('keeps note links across repeated renames, path reuse, and reopening', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const target = await manager.createNote('notes/First.md', '# First\n');
   const link = formatNoteLink(target);
   const related = await manager.createNote(
@@ -499,8 +502,8 @@ test('keeps note links across repeated renames, path reuse, and reopening', asyn
   const replacement = await manager.createNote(target.path, '# Replacement\n');
   const renamed = await manager.renameNote('notes/Second.md', 'notes/Third.md');
 
-  const reopened = new ProjectManager({ registryDir });
-  const { notes } = await reopened.openProject(root);
+  const reopened = new WorkspaceManager({ registryDir });
+  const { notes } = await reopened.openWorkspace(root);
   const index = createNoteLinkIndex(notes);
   expect(renamed.title).toBe('Third');
   expect(index.resolve({ id: target.path, title: target.title })?.path).toBe(
@@ -530,9 +533,9 @@ test('keeps note links across repeated renames, path reuse, and reopening', asyn
 });
 
 test('autosaves documents without touching metadata and caches note summaries by mtime', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const source = await manager.addSource({ title: 'Paper' });
-  const metadata = join(root, '.ziegel/project.json');
+  const metadata = join(root, '.ziegel/workspace.json');
   const sourceMetadata = join(root, `.ziegel/sources/${source.id}.json`);
   const metadataBefore = await readFile(metadata, 'utf8');
   const sourceBefore = await readFile(sourceMetadata, 'utf8');
@@ -540,9 +543,9 @@ test('autosaves documents without touching metadata and caches note summaries by
   await manager.createTypstFile('typst/main.typ', '= Original');
   expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
   expect(await readFile(sourceMetadata, 'utf8')).toBe(sourceBefore);
-  const updates: ProjectChangeEvent[] = [];
+  const updates: WorkspaceChangeEvent[] = [];
   const unsubscribe = manager.addListener({
-    onProjectChange: (event) => updates.push(event),
+    onWorkspaceChange: (event) => updates.push(event),
   });
   const sentinel = new Date('2020-01-01');
   await utimes(metadata, sentinel, sentinel);
@@ -570,24 +573,24 @@ test('autosaves documents without touching metadata and caches note summaries by
   expect(updates).toHaveLength(2);
 });
 
-test('creates, discovers and resolves managed projects independently of recents', async () => {
+test('creates, discovers and resolves managed workspaces independently of recents', async () => {
   const managedDir = join(scratch, 'managed');
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir,
-    getProjectsDir: () => managedDir,
+    getWorkspacesDir: () => managedDir,
   });
-  const first = await projects.createManagedProject('  Étude n° 2  ');
-  const source = await projects.addSource({ title: 'Managed paper' });
-  await projects.deriveBibliography();
-  const second = await projects.createManagedProject('Étude n° 2');
-  const third = await projects.createManagedProject('Étude n° 2');
+  const first = await workspaces.createManagedWorkspace('  Étude n° 2  ');
+  const source = await workspaces.addSource({ title: 'Managed paper' });
+  await workspaces.deriveBibliography();
+  const second = await workspaces.createManagedWorkspace('Étude n° 2');
+  const third = await workspaces.createManagedWorkspace('Étude n° 2');
   expect([first.path, second.path, third.path]).toEqual(
     ['etude-n-2', 'etude-n-2-2', 'etude-n-2-3'].map((slug) =>
       join(managedDir, slug),
     ),
   );
-  expect(slugifyProjectName('森林')).toBe('project');
-  expect(slugifyProjectName('a'.repeat(100))).toHaveLength(64);
+  expect(slugifyWorkspaceName('森林')).toBe('workspace');
+  expect(slugifyWorkspaceName('a'.repeat(100))).toHaveLength(64);
   expect((await stat(join(first.path, 'sources'))).isDirectory()).toBe(true);
   expect((await stat(join(first.path, 'notes'))).isDirectory()).toBe(true);
   expect((await stat(join(first.path, 'typst'))).isDirectory()).toBe(true);
@@ -595,73 +598,75 @@ test('creates, discovers and resolves managed projects independently of recents'
   expect(await readFile(join(first.path, 'references.bib'), 'utf8')).toContain(
     source.citekey,
   );
-  const custom = await projects.createProject(root, 'Custom');
-  const customSource = await projects.addSource({ title: 'Custom paper' });
-  expect(await projects.listRecentProjects()).toContainEqual(
-    expect.objectContaining({ id: custom.project.meta.id, managed: false }),
+  const custom = await workspaces.createWorkspace(root, 'Custom');
+  const customSource = await workspaces.addSource({ title: 'Custom paper' });
+  expect(await workspaces.listRecentWorkspaces()).toContainEqual(
+    expect.objectContaining({ id: custom.workspace.meta.id, managed: false }),
   );
-  await projects.closeProject();
-  expect(await projects.listProjectSources(custom.project.meta.id)).toEqual([
-    customSource,
-  ]);
-  await rm(join(registryDir, 'recent-projects.json'));
-  expect(await projects.listRecentProjects()).toHaveLength(3);
+  await workspaces.closeWorkspace();
   expect(
-    (await projects.listRecentProjects()).every(({ managed }) => managed),
+    await workspaces.listWorkspaceSources(custom.workspace.meta.id),
+  ).toEqual([customSource]);
+  await rm(join(registryDir, 'recent-workspaces.json'));
+  expect(await workspaces.listRecentWorkspaces()).toHaveLength(3);
+  expect(
+    (await workspaces.listRecentWorkspaces()).every(({ managed }) => managed),
   ).toBe(true);
-  expect(await projects.listProjectSources(first.project.meta.id)).toEqual([
-    source,
-  ]);
   expect(
-    (await projects.getConnectorStatus('test')).projects.map(({ id }) => id),
-  ).toContain(first.project.meta.id);
-  expect((await projects.openRecent(first.project.meta.id)).path).toBe(
+    await workspaces.listWorkspaceSources(first.workspace.meta.id),
+  ).toEqual([source]);
+  expect(
+    (await workspaces.getConnectorStatus('test')).workspaces.map(
+      ({ id }) => id,
+    ),
+  ).toContain(first.workspace.meta.id);
+  expect((await workspaces.openRecent(first.workspace.meta.id)).path).toBe(
     first.path,
   );
-  await projects.deleteProject(second.project.meta.id, async (path) => {
+  await workspaces.deleteWorkspace(second.workspace.meta.id, async (path) => {
     await rm(path, { recursive: true });
     return true;
   });
   await rm(first.path, { recursive: true });
-  expect((await projects.listRecentProjects()).map(({ id }) => id)).toEqual([
-    third.project.meta.id,
-  ]);
+  expect((await workspaces.listRecentWorkspaces()).map(({ id }) => id)).toEqual(
+    [third.workspace.meta.id],
+  );
 });
 
 test('reconciles a managed move with the recent timestamp through a symlinked root', async () => {
-  const projectsDir = join(scratch, 'managed');
+  const workspacesDir = join(scratch, 'managed');
   const alias = join(scratch, 'alias');
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir,
-    getProjectsDir: () => `${alias}/`,
+    getWorkspacesDir: () => `${alias}/`,
   });
-  const creator = new ProjectManager({
+  const creator = new WorkspaceManager({
     registryDir,
-    getProjectsDir: () => projectsDir,
+    getWorkspacesDir: () => workspacesDir,
   });
-  const created = await creator.createManagedProject('Original');
-  await creator.closeProject();
+  const created = await creator.createManagedWorkspace('Original');
+  await creator.closeWorkspace();
   await symlink(
-    projectsDir,
+    workspacesDir,
     alias,
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  const [recent] = await projects.listRecentProjects();
-  const destination = join(projectsDir, 'moved');
+  const [recent] = await workspaces.listRecentWorkspaces();
+  const destination = join(workspacesDir, 'moved');
   await rename(created.path, destination);
-  const metadata = join(destination, '.ziegel/project.json');
-  const { sources: _sources, ...projectFile } = created.project;
+  const metadata = join(destination, '.ziegel/workspace.json');
+  const { sources: _sources, ...workspaceFile } = created.workspace;
   await writeFile(
     metadata,
     JSON.stringify({
-      ...projectFile,
-      meta: { ...projectFile.meta, name: 'Moved' },
+      ...workspaceFile,
+      meta: { ...workspaceFile.meta, name: 'Moved' },
     }),
   );
-  expect(await projects.listRecentProjects()).toEqual([
+  expect(await workspaces.listRecentWorkspaces()).toEqual([
     { ...recent, path: destination, name: 'Moved', managed: true },
   ]);
-  expect((await projects.openRecent(created.project.meta.id)).path).toBe(
+  expect((await workspaces.openRecent(created.workspace.meta.id)).path).toBe(
     destination,
   );
 });
@@ -669,7 +674,7 @@ test('reconciles a managed move with the recent timestamp through a symlinked ro
 test('settings preserve independent updates', async () => {
   const settings = new SettingsStore(registryDir);
   await Promise.all([
-    settings.update({ projectsDir: root }),
+    settings.update({ workspacesDir: root }),
     settings.update({
       noscoSource: 'external',
       noscoBinaryPath: '/nosco',
@@ -678,14 +683,14 @@ test('settings preserve independent updates', async () => {
   ]);
   const reopened = new SettingsStore(registryDir);
   expect(await reopened.get()).toEqual({
-    projectsDir: root,
+    workspacesDir: root,
     noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
   });
-  await reopened.update({ projectsDir: undefined });
+  await reopened.update({ workspacesDir: undefined });
   expect(await settings.get()).toEqual({
-    projectsDir: undefined,
+    workspacesDir: undefined,
     noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
@@ -693,7 +698,7 @@ test('settings preserve independent updates', async () => {
 });
 
 test('edits citation keys and tags with atomic updates to the bibliography and note citations', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const source = await manager.addSource({
     title: 'Original title',
     year: '2025',
@@ -740,28 +745,28 @@ test('edits citation keys and tags with atomic updates to the bibliography and n
 });
 
 test('stores sources in canonical per-source JSON files with minimal writes', async () => {
-  await manager.createProject(root, 'Split');
-  const projectJsonPath = join(root, '.ziegel/project.json');
-  const initialProjectRaw = await readFile(projectJsonPath, 'utf8');
-  const initialProject = JSON.parse(initialProjectRaw) as Record<
+  await manager.createWorkspace(root, 'Split');
+  const workspaceJsonPath = join(root, '.ziegel/workspace.json');
+  const initialWorkspaceRaw = await readFile(workspaceJsonPath, 'utf8');
+  const initialWorkspace = JSON.parse(initialWorkspaceRaw) as Record<
     string,
     unknown
   >;
-  expect(Object.keys(initialProject)).toEqual([
+  expect(Object.keys(initialWorkspace)).toEqual([
     'collections',
     'meta',
     'noteCollectionIds',
     'noteCollections',
   ]);
-  expect('sources' in initialProject).toBe(false);
+  expect('sources' in initialWorkspace).toBe(false);
 
   const sentinel = new Date('2020-01-01');
-  await utimes(projectJsonPath, sentinel, sentinel);
+  await utimes(workspaceJsonPath, sentinel, sentinel);
 
   const first = await manager.addSource({ title: 'First paper' });
   const second = await manager.addSource({ title: 'Second paper' });
-  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
-  expect(await readFile(projectJsonPath, 'utf8')).toBe(initialProjectRaw);
+  expect((await stat(workspaceJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect(await readFile(workspaceJsonPath, 'utf8')).toBe(initialWorkspaceRaw);
 
   const firstPath = join(root, `.ziegel/sources/${first.id}.json`);
   const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
@@ -774,29 +779,29 @@ test('stores sources in canonical per-source JSON files with minimal writes', as
     [`${first.id}.json`, `${second.id}.json`].sort(),
   );
 
-  // Updating one source does not touch project.json or the sibling source file.
+  // Updating one source does not touch workspace.json or the sibling source file.
   await utimes(secondPath, sentinel, sentinel);
   await manager.updateSource(first.id, { title: 'Revised first' });
-  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect((await stat(workspaceJsonPath)).mtimeMs).toBe(sentinel.getTime());
   expect((await stat(secondPath)).mtimeMs).toBe(sentinel.getTime());
 
-  // Adding a collection updates project.json without touching existing source files.
+  // Adding a collection updates workspace.json without touching existing source files.
   await utimes(firstPath, sentinel, sentinel);
   await manager.addCollection({ name: 'Background' });
   expect((await stat(firstPath)).mtimeMs).toBe(sentinel.getTime());
   expect((await stat(secondPath)).mtimeMs).toBe(sentinel.getTime());
 
-  // Deleting a source removes its per-source file and leaves project.json untouched.
-  await utimes(projectJsonPath, sentinel, sentinel);
+  // Deleting a source removes its per-source file and leaves workspace.json untouched.
+  await utimes(workspaceJsonPath, sentinel, sentinel);
   await manager.deleteSource(second.id);
-  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect((await stat(workspaceJsonPath)).mtimeMs).toBe(sentinel.getTime());
   expect(await readdir(join(root, '.ziegel/sources'))).toEqual([
     `${first.id}.json`,
   ]);
 });
 
 test('a note named after a source is independent of its metadata and attachment', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ title: 'Study', localFilePath });
@@ -816,7 +821,7 @@ test('a note named after a source is independent of its metadata and attachment'
 });
 
 test('keeps note collections strictly disjoint from citation collections', async () => {
-  const created = await manager.createProject(root, 'NoteCollections');
+  const created = await manager.createWorkspace(root, 'NoteCollections');
   const citationCol = await manager.addCollection({ name: 'Citations' });
   const ideas = await manager.addNoteCollection({ name: 'Ideas' });
   const drafts = await manager.addNoteCollection({
@@ -856,7 +861,7 @@ test('keeps note collections strictly disjoint from citation collections', async
     (await manager.listNotes()).find((n) => n.path === 'notes/draft-v2.md'),
   ).toMatchObject({ collectionIds: [drafts.id] });
   expect(
-    (await manager.getActiveProject())?.project.noteCollectionIds[
+    (await manager.getActiveWorkspace())?.workspace.noteCollectionIds[
       'notes/draft.md'
     ],
   ).toBeUndefined();
@@ -867,8 +872,8 @@ test('keeps note collections strictly disjoint from citation collections', async
     drafts.id,
   ]);
   await manager.deleteNoteCollection(ideas.id);
-  const afterDeleteIdeas = await manager.getActiveProject();
-  expect(afterDeleteIdeas?.project.noteCollections).toEqual([
+  const afterDeleteIdeas = await manager.getActiveWorkspace();
+  expect(afterDeleteIdeas?.workspace.noteCollections).toEqual([
     expect.objectContaining({ id: drafts.id, parentId: undefined }),
   ]);
   expect(
@@ -877,7 +882,7 @@ test('keeps note collections strictly disjoint from citation collections', async
   ).toEqual([drafts.id]);
 
   // Bulk-imported standalone notes land unfiled.
-  await manager.bulkImportIntoProject(created.project.meta.id, {
+  await manager.bulkImportIntoWorkspace(created.workspace.meta.id, {
     collections: [{ key: 'z-col', name: 'Imported' }],
     sources: [],
     standaloneNotes: [
@@ -892,9 +897,9 @@ test('keeps note collections strictly disjoint from citation collections', async
   });
 
   // Persists across reopen.
-  const reopened = new ProjectManager({ registryDir });
-  const reloaded = await reopened.openRecent(created.project.meta.id);
-  expect(reloaded.project.noteCollections).toEqual([
+  const reopened = new WorkspaceManager({ registryDir });
+  const reloaded = await reopened.openRecent(created.workspace.meta.id);
+  expect(reloaded.workspace.noteCollections).toEqual([
     expect.objectContaining({ id: drafts.id, name: 'Drafts' }),
   ]);
   expect(
@@ -903,7 +908,7 @@ test('keeps note collections strictly disjoint from citation collections', async
 });
 
 test('ignores dangling and citation collection IDs on load while preserving valid assignments', async () => {
-  const created = await manager.createProject(root, 'Dangling');
+  const created = await manager.createWorkspace(root, 'Dangling');
   const validCit = await manager.addCollection({ name: 'Valid Cit' });
   const validNoteCol = await manager.addNoteCollection({ name: 'Valid Note' });
   const source = await manager.addSource({
@@ -915,26 +920,26 @@ test('ignores dangling and citation collection IDs on load while preserving vali
     '# Standalone\n',
     validNoteCol.id,
   );
-  await manager.closeProject();
+  await manager.closeWorkspace();
 
-  // Simulate an external edit leaving dangling/citation IDs in project.json and per-source JSON.
-  const projectJsonPath = join(root, '.ziegel/project.json');
-  const projectFile = JSON.parse(await readFile(projectJsonPath, 'utf8'));
-  projectFile.noteCollectionIds[standalone.path] = [
+  // Simulate an external edit leaving dangling/citation IDs in workspace.json and per-source JSON.
+  const workspaceJsonPath = join(root, '.ziegel/workspace.json');
+  const workspaceFile = JSON.parse(await readFile(workspaceJsonPath, 'utf8'));
+  workspaceFile.noteCollectionIds[standalone.path] = [
     'ghost-col',
     validCit.id,
     validNoteCol.id,
   ];
-  await writeFile(projectJsonPath, JSON.stringify(projectFile));
+  await writeFile(workspaceJsonPath, JSON.stringify(workspaceFile));
 
   const sourceJsonPath = join(root, `.ziegel/sources/${source.id}.json`);
   const sourceFile = JSON.parse(await readFile(sourceJsonPath, 'utf8'));
   sourceFile.collectionIds = ['ghost-cit', validCit.id];
   await writeFile(sourceJsonPath, JSON.stringify(sourceFile));
 
-  const reopened = new ProjectManager({ registryDir });
-  const snapshot = await reopened.openRecent(created.project.meta.id);
-  expect(snapshot.project.noteCollectionIds).toEqual({
+  const reopened = new WorkspaceManager({ registryDir });
+  const snapshot = await reopened.openRecent(created.workspace.meta.id);
+  expect(snapshot.workspace.noteCollectionIds).toEqual({
     [standalone.path]: [validNoteCol.id],
   });
   expect(snapshot.notes.find((n) => n.path === standalone.path)).toMatchObject({
@@ -942,16 +947,16 @@ test('ignores dangling and citation collection IDs on load while preserving vali
     collectionIds: [validNoteCol.id],
   });
 
-  // Saving also persists the normalized map back to .ziegel/project.json.
-  await reopened.renameProject('Dangling Cleaned');
-  const persisted = JSON.parse(await readFile(projectJsonPath, 'utf8'));
+  // Saving also persists the normalized map back to .ziegel/workspace.json.
+  await reopened.renameWorkspace('Dangling Cleaned');
+  const persisted = JSON.parse(await readFile(workspaceJsonPath, 'utf8'));
   expect(persisted.noteCollectionIds).toEqual({
     [standalone.path]: [validNoteCol.id],
   });
 });
 
 test('resolves attached files and rejects missing attachments and unsafe paths', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'original.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ title: 'Attached', localFilePath });
@@ -983,19 +988,19 @@ test('resolves attached files and rejects missing attachments and unsafe paths',
       ],
     }),
   );
-  await expect(manager.openProject(root)).rejects.toThrow(
+  await expect(manager.openWorkspace(root)).rejects.toThrow(
     'Invalid source metadata',
   );
 });
 
 test('creates nested and empty Typst folders and validates all path segments', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const path = 'typst/chapters/appendix';
   expect(await manager.createTypstFolder(path)).toEqual({
     path,
     name: 'appendix',
   });
-  const active = await manager.getActiveProject();
+  const active = await manager.getActiveWorkspace();
   expect(active?.typstFolders).toEqual([
     { path: 'typst/chapters', name: 'chapters' },
     { path, name: 'appendix' },
@@ -1018,7 +1023,7 @@ test('creates nested and empty Typst folders and validates all path segments', a
     'typst/trailing.',
   ]) {
     await expect(manager.createTypstFolder(invalid)).rejects.toThrow(
-      'Invalid project path',
+      'Invalid workspace path',
     );
   }
   await symlink(scratch, join(root, 'typst', 'linked'), 'dir');
@@ -1027,23 +1032,23 @@ test('creates nested and empty Typst folders and validates all path segments', a
       'Symbolic links are unsupported',
     );
   }
-  expect((await manager.getActiveProject())?.typstFolders).toEqual(
+  expect((await manager.getActiveWorkspace())?.typstFolders).toEqual(
     active?.typstFolders,
   );
 });
 
 test('publishes external changes to the Typst workspace tree', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
 
   async function expectUpdate(
     change: () => Promise<unknown>,
     matches: (
-      snapshot: NonNullable<ProjectChangeEvent['typstEntries']>,
+      snapshot: NonNullable<WorkspaceChangeEvent['typstEntries']>,
     ) => boolean,
   ) {
     const { promise, resolve } = Promise.withResolvers<void>();
     const unsubscribe = manager.addListener({
-      onProjectChange: ({ typstEntries }) => {
+      onWorkspaceChange: ({ typstEntries }) => {
         if (typstEntries && matches(typstEntries)) resolve();
       },
     });
@@ -1118,12 +1123,12 @@ test('publishes external changes to the Typst workspace tree', async () => {
         snapshot.typstAssets.some(({ path }) => path === 'typst/new.csv'),
     );
   } finally {
-    await manager.closeProject();
+    await manager.closeWorkspace();
   }
 });
 
 test('imports binary and text Typst entries with collision suffixes and preserves bytes', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const inputs = [
     ['diagram.PNG', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 255, 0])],
     ['paper.pdf', new TextEncoder().encode('%PDF-1.7\n% sample')],
@@ -1162,14 +1167,14 @@ test('imports binary and text Typst entries with collision suffixes and preserve
     'Only files can be imported',
   );
   await expect(manager.readTypstAsset('typst/../original.pdf')).rejects.toThrow(
-    'Invalid project path',
+    'Invalid workspace path',
   );
   await symlink(paths[0], join(root, 'typst', 'linked.png'));
   await writeFile(join(root, 'typst', '.ziegel-stage.typ'), 'ignored');
   await expect(manager.readTypstAsset('typst/linked.png')).rejects.toThrow(
     'Symbolic links are unsupported',
   );
-  const snapshot = await manager.getActiveProject();
+  const snapshot = await manager.getActiveWorkspace();
   expect(snapshot?.typstFiles.map(({ path }) => path)).toEqual([
     'typst/chapters/assets/intro.typ',
     'typst/intro.typ',
@@ -1188,7 +1193,7 @@ test('imports binary and text Typst entries with collision suffixes and preserve
 });
 
 test('moves and deletes Typst files, assets and folder trees without rewriting bytes', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   await manager.createTypstFolder('typst/draft/empty');
   await manager.createTypstFile('typst/draft/text.typ', '= Draft');
   const bytes = new Uint8Array([0, 255, 128, 10]);
@@ -1244,17 +1249,17 @@ test('moves and deletes Typst files, assets and folder trees without rewriting b
     'File not found',
   );
   await expect(manager.deleteTypstFile('typst')).rejects.toThrow(
-    'Invalid project path',
+    'Invalid workspace path',
   );
-  expect(await manager.getActiveProject()).toMatchObject({
+  expect(await manager.getActiveWorkspace()).toMatchObject({
     typstAssets: [],
     typstFiles: [],
     typstFolders: [{ path: 'typst/papers', name: 'papers' }],
   });
 });
 
-test('tracks per-user readBy via setSourceRead without rewriting references.bib, bumping updatedAt, or leaking across project copies', async () => {
-  const created = await manager.createProject(root, 'ReadState');
+test('tracks per-user readBy via setSourceRead without rewriting references.bib, bumping updatedAt, or leaking across workspace copies', async () => {
+  const created = await manager.createWorkspace(root, 'ReadState');
   const added = await manager.addSource({ title: 'Attention Is All You Need' });
   expect(added.readBy).toBeUndefined();
   const initialUpdatedAt = added.updatedAt;
@@ -1268,26 +1273,30 @@ test('tracks per-user readBy via setSourceRead without rewriting references.bib,
   expect(markedBoth.updatedAt).toBe(initialUpdatedAt);
   expect(await readFile(bibPath, 'utf8')).toBe(bibBefore);
 
-  // Copying a source into another project does not carry over readBy IDs.
-  const otherRoot = join(scratch, 'other-project');
-  await manager.createProject(otherRoot, 'Target');
-  const copyResult = await manager.copySourcesFromProject({
-    fromProjectId: created.project.meta.id,
+  // Copying a source into another workspace does not carry over readBy IDs.
+  const otherRoot = join(scratch, 'other-workspace');
+  await manager.createWorkspace(otherRoot, 'Target');
+  const copyResult = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: created.workspace.meta.id,
     sourceIds: [added.id],
   });
   expect(copyResult.copied).toHaveLength(1);
   expect(copyResult.copied[0].readBy).toBeUndefined();
 
-  // Persists across project reload and supports detaching to local read state.
-  const reopened = new ProjectManager({ registryDir });
-  const reloaded = await reopened.openProject(root);
+  // Persists across workspace reload and supports detaching to local read state.
+  const reopened = new WorkspaceManager({ registryDir });
+  const reloaded = await reopened.openWorkspace(root);
   expect(
-    reloaded.project.sources.find((s) => s.id === added.id)?.readBy,
+    reloaded.workspace.sources.find((s) => s.id === added.id)?.readBy,
   ).toEqual(['user-a', 'user-b']);
 
-  await reopened.localizeSourceReadBy(created.project.meta.id, root, 'user-a');
+  await reopened.localizeSourceReadBy(
+    created.workspace.meta.id,
+    root,
+    'user-a',
+  );
   expect(
-    (await reopened.getActiveProject())?.project.sources.find(
+    (await reopened.getActiveWorkspace())?.workspace.sources.find(
       (s) => s.id === added.id,
     )?.readBy,
   ).toEqual(['local']);
@@ -1302,7 +1311,7 @@ test('tracks per-user readBy via setSourceRead without rewriting references.bib,
 });
 
 test('reports Typst word counts, local includes, and language in workspace summaries', async () => {
-  await manager.createProject(root, 'Typst analysis');
+  await manager.createWorkspace(root, 'Typst analysis');
   const main = await manager.createTypstFile(
     'typst/main.typ',
     '#set text(lang: "en", region: "GB")\n#include "chapter.typ"\nWelcome here.',
@@ -1322,16 +1331,16 @@ test('reports Typst word counts, local includes, and language in workspace summa
 });
 
 test('listener failures cannot reject or hide a committed plain note edit', async () => {
-  await manager.createProject(root, 'Listener isolation');
+  await manager.createWorkspace(root, 'Listener isolation');
   const note = await manager.createNote('notes/listener.md', '# Before');
-  const observed: ProjectChangeEvent[] = [];
+  const observed: WorkspaceChangeEvent[] = [];
   const fail = manager.addListener({
-    onProjectChange() {
+    onWorkspaceChange() {
       throw new Error('test listener failure');
     },
   });
   const observe = manager.addListener({
-    onProjectChange(event) {
+    onWorkspaceChange(event) {
       observed.push(event);
     },
   });
@@ -1342,7 +1351,7 @@ test('listener failures cannot reject or hide a committed plain note edit', asyn
     expect(await manager.readNote(note.path)).toBe('# After');
     expect(observed).toHaveLength(1);
     expect(observed[0].revision).toBe(
-      (await manager.getActiveProject())?.revision ?? -1,
+      (await manager.getActiveWorkspace())?.revision ?? -1,
     );
   } finally {
     fail();
@@ -1351,7 +1360,7 @@ test('listener failures cannot reject or hide a committed plain note edit', asyn
 });
 
 test('sources.merge preserves highlights on a different attachment, rewrites links in standalone notes, and finds SHA-identical duplicates', async () => {
-  await manager.createProject(root, 'Merge integrity');
+  await manager.createWorkspace(root, 'Merge integrity');
   const pdfA = join(scratch, 'edition-a.pdf');
   const pdfB = join(scratch, 'edition-b.pdf');
   await writeFile(pdfA, '%PDF-1.7\nEdition A bytes\n');
@@ -1416,7 +1425,7 @@ test('sources.merge preserves highlights on a different attachment, rewrites lin
     updatedTypstFiles?: Array<{ path: string; content: string }>;
   }> = [];
   const off = manager.addListener({
-    onProjectChange: (event) => {
+    onWorkspaceChange: (event) => {
       if (event.kind === 'delta') deltas.push(event);
     },
   });
@@ -1444,31 +1453,31 @@ test('sources.merge preserves highlights on a different attachment, rewrites lin
 });
 
 test('deriveBibliography does not reuse cache across close and reopen after external source edit', async () => {
-  const projectDir = join(root, 'bib-reopen-cache');
-  await manager.createProject(projectDir, 'Bib Reopen');
+  const workspaceDir = join(root, 'bib-reopen-cache');
+  await manager.createWorkspace(workspaceDir, 'Bib Reopen');
   const source = await manager.addSource({
     title: 'Original Title',
     type: 'article',
     authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
     year: '2024',
   });
-  await manager.closeProject();
-  const opened = await manager.openProject(projectDir);
+  await manager.closeWorkspace();
+  const opened = await manager.openWorkspace(workspaceDir);
   const firstBib = await manager.deriveBibliography(
-    opened.project.meta.id,
+    opened.workspace.meta.id,
     true,
   );
   expect(firstBib).toContain('Original Title');
 
-  await manager.closeProject();
-  const sourceFile = join(projectDir, `.ziegel/sources/${source.id}.json`);
+  await manager.closeWorkspace();
+  const sourceFile = join(workspaceDir, `.ziegel/sources/${source.id}.json`);
   const onDisk = JSON.parse(await readFile(sourceFile, 'utf8'));
   onDisk.title = 'Externally Edited Title';
   await writeFile(sourceFile, `${JSON.stringify(onDisk, null, 2)}\n`);
 
-  const reopened = await manager.openProject(projectDir);
+  const reopened = await manager.openWorkspace(workspaceDir);
   const secondBib = await manager.deriveBibliography(
-    reopened.project.meta.id,
+    reopened.workspace.meta.id,
     true,
   );
   expect(secondBib).toContain('Externally Edited Title');
@@ -1476,8 +1485,8 @@ test('deriveBibliography does not reuse cache across close and reopen after exte
 });
 
 test('bulk edits preserve other readers, track tag merges in saved rules and reject stale selections atomically', async () => {
-  const { project } = await manager.createProject(root, 'Library');
-  const projectId = project.meta.id;
+  const { workspace } = await manager.createWorkspace(root, 'Library');
+  const workspaceId = workspace.meta.id;
   const first = await manager.addSource({
     title: 'One',
     type: 'dataset',
@@ -1488,26 +1497,30 @@ test('bulk edits preserve other readers, track tag merges in saved rules and rej
   const other = await manager.addSource({ title: 'Other' });
   const ids = [first.id, second.id];
   const group = await manager.addCollection({ name: 'Folder' });
-  await manager.bulkSources(projectId, {
+  await manager.bulkSources(workspaceId, {
     kind: 'collection',
     ids,
     value: group.id,
     remove: false,
   });
-  await manager.bulkSources(projectId, {
+  await manager.bulkSources(workspaceId, {
     kind: 'tag',
     ids,
     value: 'recent',
     remove: false,
   });
   await manager.setSourceRead(first.id, true, 'peer');
-  await manager.bulkSources(projectId, { kind: 'read', ids, read: true }, 'me');
   await manager.bulkSources(
-    projectId,
+    workspaceId,
+    { kind: 'read', ids, read: true },
+    'me',
+  );
+  await manager.bulkSources(
+    workspaceId,
     { kind: 'read', ids, read: false },
     'me',
   );
-  await manager.bulkSources(projectId, {
+  await manager.bulkSources(workspaceId, {
     kind: 'saveFilter',
     filter: {
       name: 'Recent',
@@ -1518,7 +1531,7 @@ test('bulk edits preserve other readers, track tag merges in saved rules and rej
       rules: [{ field: 'tag', operator: 'is', value: 'recent' }],
     },
   });
-  await manager.bulkSources(projectId, {
+  await manager.bulkSources(workspaceId, {
     kind: 'renameTag',
     tag: 'recent',
     replacement: 'existing',
@@ -1526,35 +1539,42 @@ test('bulk edits preserve other readers, track tag merges in saved rules and rej
   expect(await manager.deriveBibliography()).toContain('version = {1}');
   await manager.updateSource(first.id, { version: '2' });
   expect(await manager.deriveBibliography()).toContain('version = {2}');
-  await manager.closeProject();
-  const reopened = await manager.openProject(root);
-  expect(reopened.project.smartCollections?.[0].rules[0].value).toBe(
+  await manager.closeWorkspace();
+  const reopened = await manager.openWorkspace(root);
+  expect(reopened.workspace.smartCollections?.[0].rules[0].value).toBe(
     'existing',
   );
   expect(
-    reopened.project.sources.find((s) => s.id === first.id)?.readBy,
+    reopened.workspace.sources.find((s) => s.id === first.id)?.readBy,
   ).toEqual(['peer']);
   for (const id of ids)
-    expect(reopened.project.sources.find((s) => s.id === id)).toMatchObject({
+    expect(reopened.workspace.sources.find((s) => s.id === id)).toMatchObject({
       tags: ['existing'],
       collectionIds: [group.id],
     });
   await expect(
-    manager.bulkSources(projectId, {
+    manager.bulkSources(workspaceId, {
       kind: 'delete',
       ids: [first.id, 'missing'],
     }),
   ).rejects.toThrow('selection changed');
-  expect(await manager.bulkSources(projectId, { kind: 'delete', ids })).toBe(2);
-  expect((await manager.getActiveProject())?.project.sources).toEqual([other]);
-  await manager.bulkSources(projectId, { kind: 'deleteFilter', id: 'recent' });
+  expect(await manager.bulkSources(workspaceId, { kind: 'delete', ids })).toBe(
+    2,
+  );
+  expect((await manager.getActiveWorkspace())?.workspace.sources).toEqual([
+    other,
+  ]);
+  await manager.bulkSources(workspaceId, {
+    kind: 'deleteFilter',
+    id: 'recent',
+  });
   expect(
-    (await manager.getActiveProject())?.project.smartCollections ?? [],
+    (await manager.getActiveWorkspace())?.workspace.smartCollections ?? [],
   ).toEqual([]);
 });
 
 test('editing a citekey rewrites note, Typst and source comments together', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const localFilePath = join(scratch, 'cite.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const cited = await manager.addSource({ title: 'Original' });
@@ -1571,33 +1591,33 @@ test('editing a citekey rewrites note, Typst and source comments together', asyn
     '@new-key #cite(<new-key>)',
   );
   expect(
-    (await manager.getActiveProject())?.project.sources.find(
+    (await manager.getActiveWorkspace())?.workspace.sources.find(
       (s) => s.id === owner.id,
     )?.highlights[0].annotation,
   ).toBe(expected);
 });
 
-test('rejects unsupported project versions and legacy source files on open', async () => {
-  await manager.createProject(root, 'Research');
-  await manager.closeProject();
-  const projectFilePath = join(root, '.ziegel', 'project.json');
-  const projectJson = JSON.parse(await readFile(projectFilePath, 'utf8'));
-  expect(projectJson.meta.version).toBe(2);
+test('rejects unsupported workspace versions and legacy source files on open', async () => {
+  await manager.createWorkspace(root, 'Research');
+  await manager.closeWorkspace();
+  const workspaceFilePath = join(root, '.ziegel', 'workspace.json');
+  const workspaceJson = JSON.parse(await readFile(workspaceFilePath, 'utf8'));
+  expect(workspaceJson.meta.version).toBe(2);
 
   for (const version of [1, 999]) {
     await writeFile(
-      projectFilePath,
+      workspaceFilePath,
       JSON.stringify({
-        ...projectJson,
-        meta: { ...projectJson.meta, version },
+        ...workspaceJson,
+        meta: { ...workspaceJson.meta, version },
       }),
     );
-    await expect(manager.openProject(root)).rejects.toThrow(
-      `Unsupported project format version ${version}`,
+    await expect(manager.openWorkspace(root)).rejects.toThrow(
+      `Unsupported workspace format version ${version}`,
     );
   }
 
-  await writeFile(projectFilePath, JSON.stringify(projectJson));
+  await writeFile(workspaceFilePath, JSON.stringify(workspaceJson));
   await writeFile(
     join(root, '.ziegel', 'sources', 'legacy.json'),
     JSON.stringify({
@@ -1614,13 +1634,13 @@ test('rejects unsupported project versions and legacy source files on open', asy
       updatedAt: '2026-01-01T00:00:00Z',
     }),
   );
-  await expect(manager.openProject(root)).rejects.toThrow(
+  await expect(manager.openWorkspace(root)).rejects.toThrow(
     'Invalid source metadata: legacy.json',
   );
 });
 
 test('adding a PDF or EPUB to a snapshot-only source promotes it to primary', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const snapPath = join(scratch, 'article.html');
   const pdfPath = join(scratch, 'paper.pdf');
   const secondPdfPath = join(scratch, 'appendix.pdf');
@@ -1654,8 +1674,8 @@ test('adding a PDF or EPUB to a snapshot-only source promotes it to primary', as
   );
 });
 
-test('copySourcesFromProject rejects unavailable attachments instead of silently skipping them', async () => {
-  const project = await manager.createProject(root, 'Origin');
+test('copySourcesFromWorkspace rejects unavailable attachments instead of silently skipping them', async () => {
+  const workspace = await manager.createWorkspace(root, 'Origin');
   const pdfPath = join(scratch, 'missing-later.pdf');
   await writeFile(pdfPath, '%PDF-1.7\nBody');
   const source = await manager.addSource({
@@ -1663,10 +1683,10 @@ test('copySourcesFromProject rejects unavailable attachments instead of silently
     localFilePath: pdfPath,
   });
   await rm(join(root, source.attachments[0].path));
-  await manager.createProject(join(scratch, 'dest-copy'), 'Dest');
+  await manager.createWorkspace(join(scratch, 'dest-copy'), 'Dest');
   await expect(
-    manager.copySourcesFromProject({
-      fromProjectId: project.project.meta.id,
+    manager.copySourcesFromWorkspace({
+      fromWorkspaceId: workspace.workspace.meta.id,
       sourceIds: [source.id],
       includeHighlights: true,
     }),
@@ -1674,7 +1694,7 @@ test('copySourcesFromProject rejects unavailable attachments instead of silently
 });
 
 test('addHighlight restore rejects highlight IDs already owned by another source', async () => {
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const pdfPath = join(scratch, 'restore-hl.pdf');
   await writeFile(pdfPath, '%PDF-1.7\nRestore');
   const first = await manager.addSource({
@@ -1709,8 +1729,8 @@ test('addHighlight restore rejects highlight IDs already owned by another source
   ).rejects.toThrow('Could not restore the highlight identity.');
 });
 
-test('openProject rejects duplicate highlight IDs across sources', async () => {
-  await manager.createProject(root, 'Research');
+test('openWorkspace rejects duplicate highlight IDs across sources', async () => {
+  await manager.createWorkspace(root, 'Research');
   const pdfPath = join(scratch, 'dup-hl.pdf');
   await writeFile(pdfPath, '%PDF-1.7\nDup');
   const first = await manager.addSource({
@@ -1728,94 +1748,96 @@ test('openProject rejects duplicate highlight IDs across sources', async () => {
     text: 'Quote',
     color: 'amber',
   });
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
   const rawSecond = JSON.parse(await readFile(secondPath, 'utf8'));
   rawSecond.highlights = [{ ...hl, sourceId: second.id }];
   await writeFile(secondPath, JSON.stringify(rawSecond, null, 2));
-  await expect(manager.openProject(root)).rejects.toThrow(
+  await expect(manager.openWorkspace(root)).rejects.toThrow(
     `Duplicate highlight ID: ${hl.id}`,
   );
 });
 
-test('creates AGENTS.md only on project creation, never resurrects deleted files on open, refreshes existing managed files when writable, and skips read-only/custom/symlink files', async () => {
-  expect(PROJECT_AGENTS_MD).not.toContain('Edit plain text (Markdown, Typst)');
-  expect(PROJECT_AGENTS_MD).toContain('typst/');
-  expect(PROJECT_AGENTS_MD).toContain('ziegel');
+test('creates AGENTS.md only on workspace creation, never resurrects deleted files on open, refreshes existing managed files when writable, and skips read-only/custom/symlink files', async () => {
+  expect(WORKSPACE_AGENTS_MD).not.toContain(
+    'Edit plain text (Markdown, Typst)',
+  );
+  expect(WORKSPACE_AGENTS_MD).toContain('typst/');
+  expect(WORKSPACE_AGENTS_MD).toContain('ziegel');
 
-  await manager.createProject(root, 'Research');
+  await manager.createWorkspace(root, 'Research');
   const agentsPath = join(root, 'AGENTS.md');
-  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+  expect(await readFile(agentsPath, 'utf8')).toBe(WORKSPACE_AGENTS_MD);
 
-  // Deleting AGENTS.md and reopening the project must NOT resurrect it.
-  await manager.closeProject();
+  // Deleting AGENTS.md and reopening the workspace must NOT resurrect it.
+  await manager.closeWorkspace();
   await rm(agentsPath);
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   await expect(readFile(agentsPath, 'utf8')).rejects.toMatchObject({
     code: 'ENOENT',
   });
 
   // Outdated Ziegel-managed AGENTS.md (legacy and previous templates) refreshes on open when writable.
-  await manager.closeProject();
-  await writeFile(agentsPath, LEGACY_PROJECT_AGENTS_MD);
-  await manager.openProject(root);
-  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+  await manager.closeWorkspace();
+  await writeFile(agentsPath, LEGACY_WORKSPACE_AGENTS_MD);
+  await manager.openWorkspace(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(WORKSPACE_AGENTS_MD);
 
-  await manager.closeProject();
+  await manager.closeWorkspace();
   const previousManaged =
-    "# Ziegel Research Project\n\nEdit plain text (Markdown, Typst) directly. Never edit `.ziegel/` or `references.bib`.\nPrefer `ziegel` for PDFs and project data. It's faster and preserves more structure than `pdftotext`. Use `--help` and `--json`.\n";
+    "# Ziegel Research Workspace\n\nEdit plain text (Markdown, Typst) directly. Never edit `.ziegel/` or `references.bib`.\nPrefer `ziegel` for PDFs and workspace data. It's faster and preserves more structure than `pdftotext`. Use `--help` and `--json`.\n";
   await writeFile(agentsPath, previousManaged);
-  await manager.openProject(root);
-  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+  await manager.openWorkspace(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(WORKSPACE_AGENTS_MD);
 
-  // Read-only projects (e.g. synced viewer) must NOT have AGENTS.md written or refreshed on open.
-  await manager.closeProject();
-  await writeFile(agentsPath, LEGACY_PROJECT_AGENTS_MD);
+  // Read-only workspaces (e.g. synced viewer) must NOT have AGENTS.md written or refreshed on open.
+  await manager.closeWorkspace();
+  await writeFile(agentsPath, LEGACY_WORKSPACE_AGENTS_MD);
   const removeObserver = manager.addMutationObserver({
     assertWritable: () => {
-      throw new Error('This synced project is read-only.');
+      throw new Error('This synced workspace is read-only.');
     },
   });
   try {
-    await manager.openProject(root);
-    expect(await readFile(agentsPath, 'utf8')).toBe(LEGACY_PROJECT_AGENTS_MD);
+    await manager.openWorkspace(root);
+    expect(await readFile(agentsPath, 'utf8')).toBe(LEGACY_WORKSPACE_AGENTS_MD);
   } finally {
     removeObserver();
   }
 
   // Custom user AGENTS.md is never overwritten on open.
-  await manager.closeProject();
-  const customContent = `${PROJECT_AGENTS_MD}\nCustom instructions.\n`;
+  await manager.closeWorkspace();
+  const customContent = `${WORKSPACE_AGENTS_MD}\nCustom instructions.\n`;
   await writeFile(agentsPath, customContent);
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   expect(await readFile(agentsPath, 'utf8')).toBe(customContent);
 
   // Symlinked AGENTS.md is safely skipped without modifying its target.
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await rm(agentsPath);
   const externalFile = join(scratch, 'external-agents.md');
   await writeFile(externalFile, '# External\n');
   await symlink(externalFile, agentsPath);
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   expect(await readFile(externalFile, 'utf8')).toBe('# External\n');
 
-  // Creating a project inside a folder with a custom AGENTS.md preserves it.
+  // Creating a workspace inside a folder with a custom AGENTS.md preserves it.
   const existingRepo = join(scratch, 'existing-repo');
   await mkdir(existingRepo, { recursive: true });
   await writeFile(join(existingRepo, 'AGENTS.md'), customContent);
-  await manager.createProject(existingRepo, 'Existing Repo');
+  await manager.createWorkspace(existingRepo, 'Existing Repo');
   expect(await readFile(join(existingRepo, 'AGENTS.md'), 'utf8')).toBe(
     customContent,
   );
 });
 
 test('copy recognizes a duplicate inserted earlier in the same batch', async () => {
-  const origin = await manager.createProject(root, 'Origin');
+  const origin = await manager.createWorkspace(root, 'Origin');
   const first = await manager.addSource({ title: 'A study of cognition' });
   const second = await manager.addSource({ title: 'Study of cognition' });
-  await manager.createProject(join(scratch, 'copy-batch'), 'Destination');
-  const { copied, skipped } = await manager.copySourcesFromProject({
-    fromProjectId: origin.project.meta.id,
+  await manager.createWorkspace(join(scratch, 'copy-batch'), 'Destination');
+  const { copied, skipped } = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: origin.workspace.meta.id,
     sourceIds: [first.id, second.id],
   });
   expect(copied).toHaveLength(1);

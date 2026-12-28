@@ -10,18 +10,18 @@ export interface DragPathResolver {
 }
 
 export async function resolveDragFilePath(
-  projects: DragPathResolver,
+  workspaces: DragPathResolver,
   target: NativeDragTarget,
 ): Promise<string> {
   switch (target.kind) {
     case 'source':
-      return projects.prepareExternalAttachmentPath
-        ? projects.prepareExternalAttachmentPath(target.sourceId)
-        : projects.resolveAttachmentPath(target.sourceId);
+      return workspaces.prepareExternalAttachmentPath
+        ? workspaces.prepareExternalAttachmentPath(target.sourceId)
+        : workspaces.resolveAttachmentPath(target.sourceId);
     case 'note':
-      return projects.resolveNotePath(target.path);
+      return workspaces.resolveNotePath(target.path);
     case 'typst':
-      return projects.resolveTypstPath(target.path);
+      return workspaces.resolveTypstPath(target.path);
     default:
       throw new Error('Unsupported drag target.');
   }

@@ -3,7 +3,7 @@
   import { canEmbedHighlight, type SourceHighlight, scanHighlightEmbeds } from '@ziegel/shared';
   import { Trash2 } from 'lucide-svelte';
 
-  import { type Project } from './project';
+  import { type Workspace } from './workspace';
   import Dialog from './Dialog.svelte';
   import Tool from './Tool.svelte';
   import Swatches from './Swatches.svelte';
@@ -11,13 +11,13 @@
   let {
     h,
     confirmDelete,
-    project,
+    workspace,
     close,
     show,
   }: {
     h: SourceHighlight;
     confirmDelete?: boolean;
-    project: Project;
+    workspace: Workspace;
     close: () => void;
     show: (id: string) => void;
   } = $props();
@@ -27,10 +27,10 @@
   let color = $state.raw(untrack(() => h.color));
   let comment = $state.raw(untrack(() => h.annotation ?? ''));
   let confirm = $state.raw(untrack(() => confirmDelete));
-  const s = $derived($project.projection?.project.sources.find((s) => s.id === h.sourceId));
+  const s = $derived($workspace.projection?.workspace.sources.find((s) => s.id === h.sourceId));
   const saveChanges = () => {
-    if (s && $project.writable && (color !== h.color || comment !== (h.annotation ?? ''))) {
-      project.highlight(s, {
+    if (s && $workspace.writable && (color !== h.color || comment !== (h.annotation ?? ''))) {
+      workspace.highlight(s, {
         ...h,
         color,
         annotation: comment,
@@ -39,14 +39,14 @@
     }
   };
   const destinations = $derived(
-    $project.noteEntries.flatMap((entry) => {
-      const text = project.noteText(entry.docId);
+    $workspace.noteEntries.flatMap((entry) => {
+      const text = workspace.noteText(entry.docId);
       if (text === undefined) return [];
       const used = scanHighlightEmbeds(text).some((embed) => embed.id === h.id);
       return [
         {
           id: entry.docId,
-          title: project.noteTitle(entry),
+          title: workspace.noteTitle(entry),
           used,
         },
       ];
@@ -66,7 +66,7 @@
       {#if h.text}
         <blockquote>{h.text}</blockquote>
       {/if}
-      {#if $project.writable}
+      {#if $workspace.writable}
         <Swatches {color} choose={(c) => (color = c)} />
       {/if}
       <textarea
@@ -75,15 +75,15 @@
         placeholder="Add a comment…"
         value={comment}
         oninput={(event) => (comment = event.currentTarget.value)}
-        readonly={!$project.writable}></textarea>
+        readonly={!$workspace.writable}></textarea>
       <div class="row">
-        {#if $project.writable}
+        {#if $workspace.writable}
           {#if confirm}
             <button
               type="button"
               class="error"
               onclick={() => {
-                project.highlight(s!, h, true);
+                workspace.highlight(s!, h, true);
                 close();
               }}
             >
@@ -93,7 +93,7 @@
             <Tool icon={Trash2} label="Delete annotation" onclick={() => (confirm = true)} />
           {/if}
         {/if}
-        {#if $project.writable}
+        {#if $workspace.writable}
           <button type="submit" class="primary"> Save </button>
         {/if}
       </div>
@@ -110,7 +110,7 @@
           Show in {item.title}
         </button>
       {/each}
-      {#if $project.writable && canEmbedHighlight(h) && destinations.length > 0}
+      {#if $workspace.writable && canEmbedHighlight(h) && destinations.length > 0}
         <div class="row">
           <select aria-label="Destination note" name="destination">
             {#each destinations as item (item.id)}
@@ -128,12 +128,12 @@
               saveChanges();
               adding = true;
               try {
-                await project.embedInNote(id, h, lifetime.signal);
+                await workspace.embedInNote(id, h, lifetime.signal);
                 if (lifetime.signal.aborted) return;
                 show(id);
                 close();
               } catch (error) {
-                if (!lifetime.signal.aborted) project.fail(error);
+                if (!lifetime.signal.aborted) workspace.fail(error);
               } finally {
                 adding = false;
               }

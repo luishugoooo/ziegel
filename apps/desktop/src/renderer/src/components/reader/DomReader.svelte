@@ -5,7 +5,7 @@
   import { tick, untrack } from 'svelte';
   import { computeSnapshotScrollMetrics, type AutoReadSample } from '../../lib/auto-read';
   import { collectReaderFontFaceCss } from '../../lib/reader-fonts';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
@@ -42,7 +42,7 @@
 
   let manifest = $state.raw<ReaderManifest>();
   let content = $state.raw<ReaderSectionContent>();
-  const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'reader', source.id, sha));
+  const positionKey = untrack(() => workspaceViewKey(workbench.workspace.snapshot?.workspace.meta.id ?? '', 'reader', source.id, sha));
   const savedPosition = readViewState(positionKey);
   const savedSection = typeof savedPosition.sectionIndex === 'number' && Number.isSafeInteger(savedPosition.sectionIndex)
     ? Math.max(0, savedPosition.sectionIndex) : 0;
@@ -79,7 +79,7 @@
     isCurrent,
     clearSelection: () => frameDoc?.getSelection()?.removeAllRanges(),
     focusContent: () => frame?.focus({ preventScroll: true }),
-    notify: (message) => workbench.project.notify(message, 'error'),
+    notify: (message) => workbench.workspace.notify(message, 'error'),
   });
   const highlights = $derived(controller.highlights);
   const { dismiss } = controller;
@@ -397,7 +397,7 @@
   export function jump(target: ReaderJumpLocation) {
     const highlight = highlights.find(({ id }) => id === target.highlightId);
     if (highlight && !isCurrent(highlight)) {
-      workbench.project.notify('Original attachment changed; highlight location unavailable', 'info');
+      workbench.workspace.notify('Original attachment changed; highlight location unavailable', 'info');
     } else {
       const anchor = highlight?.anchor;
       navigate({
@@ -441,7 +441,7 @@
             ], { duration: 700, iterations: 2 });
           }
         }
-        if (!visibleMark && next.highlightId) workbench.project.notify('Highlight location unavailable', 'info');
+        if (!visibleMark && next.highlightId) workbench.workspace.notify('Highlight location unavailable', 'info');
       } else if (next.fragment) {
         (doc.getElementById(next.fragment) ?? doc.getElementsByName(next.fragment)[0])?.scrollIntoView({ block: 'start' });
       } else {
@@ -483,7 +483,7 @@
         hits = results;
         if (results.length) navigate({ sectionIndex: results[0].sectionIndex, hit: results[0] });
       }).catch(() => {
-        if (current) workbench.project.notify('Could not search this attachment.', 'error');
+        if (current) workbench.workspace.notify('Could not search this attachment.', 'error');
       }).finally(() => { if (current) searching = false; });
     }, 140);
     return () => { current = false; clearTimeout(timer); };
@@ -723,7 +723,7 @@
     try {
       const url = new URL(value);
       if (url.protocol === 'http:' || url.protocol === 'https:') {
-        void workbench.project.run(() => window.ziegel.shell.openExternal(url.href));
+        void workbench.workspace.run(() => window.ziegel.shell.openExternal(url.href));
       }
     } catch {
       // A malformed link has no destination.

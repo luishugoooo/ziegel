@@ -173,7 +173,7 @@ export function drawGraphCanvas(
     ctx.fillStyle = palette.background;
     ctx.fill();
     ctx.globalAlpha = dimmed(id) ? 0.22 : 1;
-    if (node.kind === 'project') {
+    if (node.kind === 'workspace') {
       ctx.fillStyle = node.hasNoscoIndex
         ? palette.foreground
         : palette.mutedForeground;
@@ -194,7 +194,7 @@ export function drawGraphCanvas(
     (item.id === hoveredId ? 10000 : 0) +
     (item.id === selectedId ? 5000 : 0) +
     (matchedIds?.has(item.id) ? 2000 : 0) +
-    (item.node.kind === 'project' ? 100 : 0) +
+    (item.node.kind === 'workspace' ? 100 : 0) +
     item.scopedDegree;
   nodes.sort((a, b) => priority(b) - priority(a));
 
@@ -255,7 +255,7 @@ export function drawGraphCanvas(
       ctx.globalAlpha = 1;
       ctx.fillStyle = active(id)
         ? palette.primary
-        : node.kind === 'project'
+        : node.kind === 'workspace'
           ? palette.foreground
           : palette.mutedForeground;
       ctx.strokeText(shortLabel, lx, ly);

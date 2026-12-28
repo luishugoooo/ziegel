@@ -10,18 +10,18 @@ import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
 
-async function setupSyncedProject(options?: {
+async function setupSyncedWorkspace(options?: {
   role?: 'owner' | 'editor' | 'viewer';
   user?: { id: string; email: string; name: string };
 }) {
   const root = await makeTempDir('ziegel-history-');
   const registryDir = join(root, 'registry');
-  const projectsDir = join(root, 'projects');
-  const projectDir = join(projectsDir, 'paper');
+  const workspacesDir = join(root, 'workspaces');
+  const workspaceDir = join(workspacesDir, 'paper');
 
   const { manager, authStore, sync } = createSyncHarness(
     registryDir,
-    projectsDir,
+    workspacesDir,
     { endpointOverride: 'http://127.0.0.1:41999' },
   );
   if (options?.user !== undefined) {
@@ -46,21 +46,21 @@ async function setupSyncedProject(options?: {
 
   await sync.setOnline(false);
 
-  await manager.createProject(projectDir, 'History Paper');
+  await manager.createWorkspace(workspaceDir, 'History Paper');
   await manager.createNote('notes/draft.md', '# Draft\n\nVersion 1\n');
   await manager.createTypstFile('typst/main.typ', '= Title\n\nTypst v1\n');
-  await manager.closeProject();
+  await manager.closeWorkspace();
 
-  const storage = new DiskSyncStorage(projectDir);
+  const storage = new DiskSyncStorage(workspaceDir);
   await storage.saveConfig({
-    remoteProjectId: 'remote-history-1',
+    remoteWorkspaceId: 'remote-history-1',
     role: options?.role ?? 'owner',
     endpointUrl: 'http://127.0.0.1:41999',
     blobPolicy: 'lazy',
   });
 
-  await manager.openProject(projectDir);
-  return { root, projectDir, manager, sync, storage, authStore };
+  await manager.openWorkspace(workspaceDir);
+  return { root, workspaceDir, manager, sync, storage, authStore };
 }
 
 afterEach(async () => {
@@ -69,7 +69,7 @@ afterEach(async () => {
 
 describe('per-file edit history & restore (desktop main)', () => {
   test('lists, previews, and restores .md and .typ files and notifies open mirrors', async () => {
-    const { projectDir, manager, sync } = await setupSyncedProject();
+    const { workspaceDir, manager, sync } = await setupSyncedWorkspace();
     try {
       // Open a mirror on the note and apply two edits separated by >5 min via Loro timestamps.
       const noteMirror = await sync.openMirror('notes/draft.md');
@@ -132,7 +132,7 @@ describe('per-file edit history & restore (desktop main)', () => {
         restored: true,
         content: '# Draft\n\nVersion 2\n',
       });
-      expect(await readFile(join(projectDir, 'notes/draft.md'), 'utf8')).toBe(
+      expect(await readFile(join(workspaceDir, 'notes/draft.md'), 'utf8')).toBe(
         '# Draft\n\nVersion 2\n',
       );
 
@@ -178,17 +178,17 @@ describe('per-file edit history & restore (desktop main)', () => {
         restored: true,
         content: '= Title\n\nTypst v1\n',
       });
-      expect(await readFile(join(projectDir, 'typst/main.typ'), 'utf8')).toBe(
+      expect(await readFile(join(workspaceDir, 'typst/main.typ'), 'utf8')).toBe(
         '= Title\n\nTypst v1\n',
       );
     } finally {
       await sync.dispose();
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 
   test('records peerId -> author idempotently without redundant meta outbox ops', async () => {
-    const { manager, sync, storage } = await setupSyncedProject();
+    const { manager, sync, storage } = await setupSyncedWorkspace();
     try {
       const mirror = await sync.openMirror('notes/draft.md');
       if (!mirror) throw new Error('Expected mirror');
@@ -226,12 +226,12 @@ describe('per-file edit history & restore (desktop main)', () => {
       expect(metaOpsAfterSecond).toBe(metaOpsAfterFirst);
     } finally {
       await sync.dispose();
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 
   test('viewer role can list and preview history but is rejected on restore', async () => {
-    const { manager, sync } = await setupSyncedProject({ role: 'viewer' });
+    const { manager, sync } = await setupSyncedWorkspace({ role: 'viewer' });
     try {
       const history = await sync.listFileHistory('notes/draft.md');
       expect(history.readOnly).toBe(true);
@@ -251,14 +251,14 @@ describe('per-file edit history & restore (desktop main)', () => {
       ).rejects.toThrow(/read-only/i);
     } finally {
       await sync.dispose();
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 
   test('text-only restore on a note with highlights leaves source highlight JSON intact', async () => {
-    const { projectDir, manager, sync } = await setupSyncedProject();
+    const { workspaceDir, manager, sync } = await setupSyncedWorkspace();
     try {
-      const localFilePath = join(projectDir, 'highlight.pdf');
+      const localFilePath = join(workspaceDir, 'highlight.pdf');
       await writeFile(localFilePath, '%PDF-1.7\n');
       const source = await manager.addSource({
         localFilePath,
@@ -282,7 +282,7 @@ describe('per-file edit history & restore (desktop main)', () => {
         `![[hl:${highlight.id}]]\n`,
       );
       const sourceJsonPath = join(
-        projectDir,
+        workspaceDir,
         `.ziegel/sources/${source.id}.json`,
       );
       const sourceJsonBefore = await readFile(sourceJsonPath, 'utf8');
@@ -327,7 +327,7 @@ describe('per-file edit history & restore (desktop main)', () => {
       expect(parsedSource.highlights[0].id).toBe(highlight.id);
     } finally {
       await sync.dispose();
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 });

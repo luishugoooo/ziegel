@@ -9,8 +9,8 @@ import type {
 } from '@ziegel/shared';
 import { CitationEnrichmentService } from '../src/main/citation-enrichment-service';
 import { NoscoService } from '../src/main/nosco-service';
-import { ProjectIndexService } from '../src/main/project-index-service';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceIndexService } from '../src/main/workspace-index-service';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import {
   hitTestLayoutNode,
   screenToWorld,
@@ -131,51 +131,54 @@ test('strictly gates visual graph and enrichment when full Nosco models are unav
     modelMode: 'header',
     version: '0.4.0',
   };
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco,
     registryDir: join(dir, 'registry'),
   });
-  await projects.createProject(join(dir, 'proj'), 'Header Only');
-  const projectIndex = new ProjectIndexService(projects, nosco);
+  await workspaces.createWorkspace(join(dir, 'proj'), 'Header Only');
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
   const enrichment = new CitationEnrichmentService({
-    projects,
+    workspaces,
     nosco,
-    projectIndex,
+    workspaceIndex,
   });
 
-  expect(await projectIndex.getVisualCitationGraph()).toBeNull();
-  expect(await projectIndex.getCitationContexts(['any'], 'any')).toEqual({});
+  expect(await workspaceIndex.getVisualCitationGraph()).toBeNull();
+  expect(await workspaceIndex.getCitationContexts(['any'], 'any')).toEqual({});
   await expect(enrichment.enrich()).rejects.toThrow(/fulltext models/i);
   enrichment.dispose();
-  await projects.closeProject();
+  await workspaces.closeWorkspace();
 });
 
-test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic idempotent promotion -> cross-project guard', async () => {
+test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic idempotent promotion -> cross-workspace guard', async () => {
   const nosco = new MockNosco();
   const noopFetch = Object.assign(
     async () => new Response(null, { status: 404 }),
     { preconnect: fetch.preconnect },
   );
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco,
     registryDir: join(dir, 'registry'),
     fetchImpl: noopFetch,
   });
-  const projA = await projects.createProject(join(dir, 'proj-a'), 'Project A');
-  const projectIndex = new ProjectIndexService(projects, nosco);
+  const projA = await workspaces.createWorkspace(
+    join(dir, 'proj-a'),
+    'Workspace A',
+  );
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
   const enrichment = new CitationEnrichmentService({
-    projects,
+    workspaces,
     nosco,
-    projectIndex,
+    workspaceIndex,
     fetchImpl: noopFetch,
   });
 
-  const imported = await projects.importAttachmentFromPath(pdfPath);
+  const imported = await workspaces.importAttachmentFromPath(pdfPath);
   expect(imported.status).toBe('imported');
   if (imported.status !== 'imported') throw new Error('expected imported');
-  await projectIndex.indexSource(imported.source.id);
+  await workspaceIndex.indexSource(imported.source.id);
 
-  const graph = await projectIndex.getVisualCitationGraph();
+  const graph = await workspaceIndex.getVisualCitationGraph();
   expect(graph).not.toBeNull();
   if (!graph) throw new Error('expected graph');
 
@@ -193,7 +196,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(scoped.overviewIds.has(missing.id)).toBe(true);
 
   // Lazy batched context returns exact page & paragraph bbox.
-  const contextsBySource = await projectIndex.getCitationContexts(
+  const contextsBySource = await workspaceIndex.getCitationContexts(
     [imported.source.id],
     missing.id,
   );
@@ -201,15 +204,15 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(contexts).toHaveLength(1);
   expect(contexts[0].page).toBe(1);
   expect(contexts[0].bboxes?.length).toBe(1);
-  expect(await projectIndex.getVisualCitationGraph()).toBe(graph);
+  expect(await workspaceIndex.getVisualCitationGraph()).toBe(graph);
 
   // Atomic promotion: double-click produces only one source.
-  const first = await projects.promoteGraphSource({
-    projectId: projA.project.meta.id,
+  const first = await workspaces.promoteGraphSource({
+    workspaceId: projA.workspace.meta.id,
     payload: missing.importPayload,
   });
-  const second = await projects.promoteGraphSource({
-    projectId: projA.project.meta.id,
+  const second = await workspaces.promoteGraphSource({
+    workspaceId: projA.workspace.meta.id,
     payload: missing.importPayload,
   });
   expect(first.created).toBe(true);
@@ -217,8 +220,8 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(second.source.id).toBe(first.source.id);
 
   // Promoting a distinct chapter sharing a proceedings ISBN must NOT false-match an existing chapter.
-  const ch1 = await projects.promoteGraphSource({
-    projectId: projA.project.meta.id,
+  const ch1 = await workspaces.promoteGraphSource({
+    workspaceId: projA.workspace.meta.id,
     payload: {
       title: 'Graph Neural Networks for Chemistry',
       type: 'inproceedings',
@@ -227,8 +230,8 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
       isbn: '978-0-306-40615-7',
     },
   });
-  const ch2 = await projects.promoteGraphSource({
-    projectId: projA.project.meta.id,
+  const ch2 = await workspaces.promoteGraphSource({
+    workspaceId: projA.workspace.meta.id,
     payload: {
       title: 'Reinforcement Learning in Robotics',
       type: 'inproceedings',
@@ -247,7 +250,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   if (!extPos) throw new Error('expected external layout position');
   const seedPos = beforeLayout.nodeById.get(imported.source.id);
   if (!seedPos) throw new Error('expected seed layout position');
-  const afterGraph = await projectIndex.getVisualCitationGraph();
+  const afterGraph = await workspaceIndex.getVisualCitationGraph();
   if (!afterGraph) throw new Error('expected graph after promotion');
   expect(afterGraph).not.toBe(graph);
   const positions = new Map(
@@ -261,7 +264,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     positions,
   );
   expect(afterLayout.nodeById.get(first.source.id)).toMatchObject({
-    node: { kind: 'project' },
+    node: { kind: 'workspace' },
     x: extPos.x,
     y: extPos.y,
   });
@@ -281,17 +284,17 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(scopedLayout.nodes.map(({ id }) => id)).toEqual([first.source.id]);
   expect(scopedLayout.nodes[0]).toMatchObject({ x: extPos.x, y: extPos.y });
 
-  // Switching project prevents a stale click from writing into Project B.
-  await projects.createProject(join(dir, 'proj-b'), 'Project B');
+  // Switching workspace prevents a stale click from writing into Workspace B.
+  await workspaces.createWorkspace(join(dir, 'proj-b'), 'Workspace B');
   await expect(
-    projects.promoteGraphSource({
-      projectId: projA.project.meta.id,
+    workspaces.promoteGraphSource({
+      workspaceId: projA.workspace.meta.id,
       payload: { title: 'Stale Write Attempt' },
     }),
   ).rejects.toThrow();
 
   enrichment.dispose();
-  await projects.closeProject();
+  await workspaces.closeWorkspace();
 });
 
 test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion, and keeps preload bridge in sync', async () => {
@@ -343,30 +346,33 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     { preconnect: fetch.preconnect },
   );
 
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     nosco,
     registryDir: join(dir, 'registry'),
     fetchImpl,
   });
-  const proj = await projects.createProject(join(dir, 'proj-oa'), 'OA Project');
-  const projectIndex = new ProjectIndexService(projects, nosco);
+  const proj = await workspaces.createWorkspace(
+    join(dir, 'proj-oa'),
+    'OA Workspace',
+  );
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
   const enrichment = new CitationEnrichmentService({
-    projects,
+    workspaces,
     nosco,
-    projectIndex,
+    workspaceIndex,
     fetchImpl,
   });
 
-  const imported = await projects.importAttachmentFromPath(pdfPath);
+  const imported = await workspaces.importAttachmentFromPath(pdfPath);
   if (imported.status !== 'imported') throw new Error('expected imported');
-  await projectIndex.indexSource(imported.source.id);
+  await workspaceIndex.indexSource(imported.source.id);
 
   const status = await enrichment.enrich();
   expect(status.state).toBe('idle');
   expect(status.enrichedAt).toBeDefined();
 
   const cache = await enrichment.readActiveCache();
-  const graph = await projectIndex.getVisualCitationGraph(cache);
+  const graph = await workspaceIndex.getVisualCitationGraph(cache);
   const derivative = graph?.nodes.find(
     (n) => n.kind === 'external' && n.openAlexId === 'W300',
   );
@@ -376,12 +382,12 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   // Promoting a DOI-less OpenAlex work atomically records its alias so repeat promotion is idempotent.
   if (derivative?.kind !== 'external') throw new Error('expected derivative');
   const input = {
-    projectId: proj.project.meta.id,
+    workspaceId: proj.workspace.meta.id,
     payload: derivative.importPayload,
   };
-  const promoted = await projects.promoteGraphSource(input);
+  const promoted = await workspaces.promoteGraphSource(input);
   expect(promoted.source.openAlexId).toBe(derivative.openAlexId);
-  const repeat = await projects.promoteGraphSource(input);
+  const repeat = await workspaces.promoteGraphSource(input);
   expect(repeat.created).toBe(false);
   expect(repeat.source.id).toBe(promoted.source.id);
 
@@ -398,7 +404,7 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   });
   try {
     saveWorkspaceLayout(
-      proj.project.meta.id,
+      proj.workspace.meta.id,
       [
         {
           id: 'pane-1',
@@ -435,50 +441,50 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   });
 
   enrichment.dispose();
-  await projects.closeProject();
+  await workspaces.closeWorkspace();
 });
 
 function makeGraph(
-  projects: string[],
+  workspaces: string[],
   references: [string, string, number?][],
 ): VisualCitationGraph {
-  const ids = new Set(projects);
+  const ids = new Set(workspaces);
   for (const [from, to] of references) {
     ids.add(from);
     ids.add(to);
   }
   const nodes = Array.from(ids, (id): VisualCitationNode => {
     const paper = { id, title: id, authors: [] };
-    if (projects.includes(id)) {
+    if (workspaces.includes(id)) {
       return {
         ...paper,
-        kind: 'project',
+        kind: 'workspace',
         type: 'article',
         sourceId: id,
         citekey: id,
         collectionIds: [id],
         hasPdf: true,
         hasNoscoIndex: true,
-        inProjectCitedByCount: 0,
-        inProjectRefCount: 0,
+        inWorkspaceCitedByCount: 0,
+        inWorkspaceRefCount: 0,
       };
     }
-    const citedByProjectIds = references
-      .filter(([from, to]) => to === id && projects.includes(from))
+    const citedByWorkspaceIds = references
+      .filter(([from, to]) => to === id && workspaces.includes(from))
       .map(([from]) => from);
-    const citesProjectIds = references
-      .filter(([from, to]) => from === id && projects.includes(to))
+    const citesWorkspaceIds = references
+      .filter(([from, to]) => from === id && workspaces.includes(to))
       .map(([, to]) => to);
     return {
       ...paper,
       kind: 'external',
-      role: citesProjectIds.length
-        ? citedByProjectIds.length
+      role: citesWorkspaceIds.length
+        ? citedByWorkspaceIds.length
           ? 'both'
           : 'derivative'
         : 'prior',
-      citedByProjectIds,
-      citesProjectIds,
+      citedByWorkspaceIds,
+      citesWorkspaceIds,
       aliases: [],
       importPayload: paper,
     };

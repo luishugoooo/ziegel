@@ -5,7 +5,7 @@ import { basename, join, resolve } from 'node:path';
 export interface DevSandbox {
   readonly root: string;
   readonly userDataDir: string;
-  readonly projectsDir: string;
+  readonly workspacesDir: string;
   readonly label: string;
   readonly cleanupOnExit: boolean;
   readonly runSetup: boolean;
@@ -66,10 +66,10 @@ export function resolveDevSandbox(options: {
     ? resolve(customDir)
     : mkdtempSync(join(options.baseTmpDir ?? tmpdir(), 'ziegel-sandbox-'));
   const userDataDir = join(root, 'userData');
-  const projectsDir = join(root, 'projects');
+  const workspacesDir = join(root, 'workspaces');
 
   mkdirSync(userDataDir, { recursive: true });
-  mkdirSync(projectsDir, { recursive: true });
+  mkdirSync(workspacesDir, { recursive: true });
 
   const label = customDir ? `Sandbox (${basename(root)})` : 'Sandbox';
   let cleaned = false;
@@ -77,7 +77,7 @@ export function resolveDevSandbox(options: {
   return {
     root,
     userDataDir,
-    projectsDir,
+    workspacesDir,
     label,
     cleanupOnExit,
     runSetup,

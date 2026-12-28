@@ -2,8 +2,8 @@ import { isMac } from '@ziegel/editor/core';
 import { sourceAttachment } from '@ziegel/shared';
 import { tick } from 'svelte';
 import type {
-  ProjectChangeEvent,
-  ProjectSnapshot,
+  WorkspaceChangeEvent,
+  WorkspaceSnapshot,
 } from '../../../../shared/ipc';
 import { isTypstImageAsset, remapTypstPath } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
@@ -29,7 +29,7 @@ import {
   tabId,
 } from '../workspace-layout';
 
-import type { ProjectStore } from './project.svelte';
+import type { WorkspaceStore } from './workspace.svelte';
 
 const chromeState = readViewState(chromeViewKey);
 
@@ -124,7 +124,7 @@ export class TabHandles {
 }
 
 export class LayoutStore {
-  constructor(private readonly project: ProjectStore) {}
+  constructor(private readonly workspace: WorkspaceStore) {}
   sidebarOpen = $state(chromeState.sidebarOpen !== false);
   sidebarWidth = $state(
     typeof chromeState.sidebarWidth === 'number' &&
@@ -291,15 +291,15 @@ export class LayoutStore {
   }
 
   closeRemovedTabs(
-    previous: ProjectSnapshot,
-    next: ProjectSnapshot,
-    delta?: ProjectChangeEvent,
+    previous: WorkspaceSnapshot,
+    next: WorkspaceSnapshot,
+    delta?: WorkspaceChangeEvent,
   ) {
     const hasOpenTabs = this.panes.some((pane) => pane.tabs.length > 0);
     if (!hasOpenTabs) return;
     const staleReaders = this.allTabs.filter((tab) => {
       if (tab.kind !== 'reader' || !tab.attachmentSha256) return false;
-      const source = next.project.sources.find(
+      const source = next.workspace.sources.find(
         (item) => item.id === tab.sourceId,
       );
       return !source || !sourceAttachment(source, tab.attachmentSha256);
@@ -345,9 +345,9 @@ export class LayoutStore {
       }
       if (removedIds.size === 0 && !staleReaders.length) return;
     } else {
-      const knownTabs = (snapshot: ProjectSnapshot) =>
+      const knownTabs = (snapshot: WorkspaceSnapshot) =>
         new Set([
-          ...snapshot.project.sources.flatMap(({ id }) => [
+          ...snapshot.workspace.sources.flatMap(({ id }) => [
             `reader:${id}`,
             `source:${id}`,
           ]),
@@ -427,10 +427,10 @@ export class LayoutStore {
   }
 
   private requestPaneFocus(paneId: PaneId) {
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     void tick().then(() => {
       if (
-        this.project.generation !== generation ||
+        this.workspace.generation !== generation ||
         this.focusedPaneId !== paneId
       )
         return;
@@ -451,9 +451,9 @@ export class LayoutStore {
       clearTimeout(this.persistTimer);
       this.persistTimer = undefined;
     }
-    const projectId = this.project.snapshot?.project.meta.id;
-    if (projectId)
-      saveWorkspaceLayout(projectId, this.panes, this.focusedPaneId);
+    const workspaceId = this.workspace.snapshot?.workspace.meta.id;
+    if (workspaceId)
+      saveWorkspaceLayout(workspaceId, this.panes, this.focusedPaneId);
   }
 
   private persistLayoutDebounced() {
@@ -620,7 +620,7 @@ export class LayoutStore {
 
   openTab(tab: Tab, options: OpenTabOptions = {}) {
     if (tab.kind === 'reader' && !tab.attachmentSha256) {
-      const hash = this.project.sourcesById.get(tab.sourceId)?.attachments[0]
+      const hash = this.workspace.sourcesById.get(tab.sourceId)?.attachments[0]
         ?.sha256;
       if (hash) tab = { ...tab, attachmentSha256: hash };
     }
@@ -676,7 +676,7 @@ export class LayoutStore {
   ): PaneId | null {
     if (!this.canSplit) {
       if (!options.silent) {
-        this.project.notify('Not enough space for another pane', 'info');
+        this.workspace.notify('Not enough space for another pane', 'info');
       }
       return null;
     }
@@ -746,7 +746,7 @@ export class LayoutStore {
     if (!origin || !this.getPane(anchorPaneId)) return;
     if (!this.canEdgeSplitTab(id, anchorPaneId)) {
       if (origin.pane.id !== anchorPaneId || origin.pane.tabs.length > 1) {
-        this.project.notify('Not enough space for another pane', 'info');
+        this.workspace.notify('Not enough space for another pane', 'info');
       }
       return;
     }
@@ -964,7 +964,7 @@ export class LayoutStore {
     if (tab) await this.handles.get(tab.instanceId)?.flush?.();
   }
 
-  reset(snapshot: ProjectSnapshot | null, includeGraph: boolean) {
+  reset(snapshot: WorkspaceSnapshot | null, includeGraph: boolean) {
     this.persistLayout();
     const saved = snapshot && loadWorkspaceLayout(snapshot, { includeGraph });
     this.panes = saved?.panes ?? [createEmptyPane('pane-1', 1)];

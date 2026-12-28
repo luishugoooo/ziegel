@@ -18,7 +18,7 @@
         { href: '/docs/sources', title: 'Adding sources' },
         { href: '/docs/connector', title: 'Browser connector' },
         { href: '/docs/zotero', title: 'Import from Zotero' },
-        { href: '/docs/search', title: 'Project search' },
+        { href: '/docs/search', title: 'Workspace search' },
         { href: '/docs/citation-graph', title: 'Citation graph' },
       ],
     },
@@ -33,10 +33,10 @@
       ],
     },
     {
-      title: 'Projects',
+      title: 'Workspaces',
       guides: [
-        { href: '/docs/workspace', title: 'Projects & split view' },
-        { href: '/docs/projects', title: 'Sync & collaboration' },
+        { href: '/docs/workspace', title: 'Workspaces & split view' },
+        { href: '/docs/sync', title: 'Sync & collaboration' },
       ],
     },
   ];

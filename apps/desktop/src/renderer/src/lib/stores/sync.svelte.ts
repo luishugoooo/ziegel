@@ -2,7 +2,7 @@ import type { SyncAccount, SyncStatus } from '../../../../shared/ipc';
 import { workbench } from './workbench.svelte';
 
 export const statusLabel = {
-  unlinked: 'Local project',
+  unlinked: 'Local workspace',
   offline: 'Offline',
   'signed-out': 'Sign in to sync',
   paused: 'Paused',
@@ -25,7 +25,7 @@ export function isReadOnly({ role, state }: SyncStatus) {
   );
 }
 
-// The workbench owns the renderer's account, project status and project list
+// The workbench owns the renderer's account, workspace status and workspace list
 // subscriptions. Read its state directly so the UI shares the same updates.
 class SyncStore {
   shareRequest = $state(0);
@@ -38,8 +38,8 @@ class SyncStore {
   get status() {
     return workbench.syncStatus;
   }
-  get remoteProjects() {
-    return workbench.remoteProjects;
+  get remoteWorkspaces() {
+    return workbench.remoteWorkspaces;
   }
 
   async refreshAccount() {
@@ -49,7 +49,7 @@ class SyncStore {
     if (this.account === current) this.account = account;
   }
 
-  openProjectSettings() {
+  openWorkspaceSettings() {
     this.shareRequest += 1;
   }
 }

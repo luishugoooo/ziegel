@@ -48,11 +48,11 @@
   let session = 0;
 
   let existingFolders = $derived(
-    workbench.project.snapshot?.typstFolders.map(({ path }) => path) ?? [],
+    workbench.workspace.snapshot?.typstFolders.map(({ path }) => path) ?? [],
   );
   let existingPaths = $derived([
-    ...(workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? []),
-    ...(workbench.project.snapshot?.typstAssets.map(({ path }) => path) ?? []),
+    ...(workbench.workspace.snapshot?.typstFiles.map(({ path }) => path) ?? []),
+    ...(workbench.workspace.snapshot?.typstAssets.map(({ path }) => path) ?? []),
     ...existingFolders,
   ]);
   let resolvedPath = $derived(

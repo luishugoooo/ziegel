@@ -1,7 +1,7 @@
 <script lang="ts">
   import { copyHighlight } from '../../lib/copy-highlight';
   import { formatShortcut, savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { sourceAttachments, type SourceItem } from '@ziegel/shared';
   import { AtSign, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
@@ -114,7 +114,7 @@
   }>();
   let noteSource = $derived(
     citeFromNote?.sourceId
-      ? (workbench.project.sourcesById.get(citeFromNote.sourceId) ??
+      ? (workbench.workspace.sourcesById.get(citeFromNote.sourceId) ??
         sources.find((source) => source.id === citeFromNote?.sourceId))
       : undefined,
   );
@@ -135,8 +135,8 @@
   let revision = $state(0);
   let rebindPath: ((path: string) => void) | undefined;
 
-  let annotationBacklinks = $derived(workbench.project.annotationBacklinks.get(notePath) ?? []);
-  let backlinks = $derived(workbench.project.noteLinks.backlinks.get(notePath) ?? []);
+  let annotationBacklinks = $derived(workbench.workspace.annotationBacklinks.get(notePath) ?? []);
+  let backlinks = $derived(workbench.workspace.noteLinks.backlinks.get(notePath) ?? []);
 
   let preferEmbed = $derived(citeFromNote && editor && emptyBlock(editor.state, citeFromNote.from, citeFromNote.to));
 
@@ -229,12 +229,12 @@
     void revision;
     if (!node) return;
     let active = true;
-    const [projectKey, projectId] = untrack(() => [workbench.project.projectKey, workbench.project.snapshot?.project.meta.id]);
-    if (!projectId) return;
-    const positionKey = projectViewKey(projectId, 'note', path);
+    const [workspaceKey, workspaceId] = untrack(() => [workbench.workspace.workspaceKey, workbench.workspace.snapshot?.workspace.meta.id]);
+    if (!workspaceId) return;
+    const positionKey = workspaceViewKey(workspaceId, 'note', path);
     let position: ReturnType<typeof trackEditorPosition> | undefined;
     const isCurrentNote = () =>
-      active && ready && workbench.project.projectKey === projectKey;
+      active && ready && workbench.workspace.workspaceKey === workspaceKey;
     const collabCompartment = new Compartment();
     let lastPersisted = '';
     ready = false;
@@ -253,7 +253,7 @@
       async (draft, previous) => {
         await workbench.layout.fileMutation(instanceId);
         const path = workbench.layout.currentFilePath(instanceId);
-        if (!path || workbench.project.projectKey !== projectKey) throw new Error('The note has closed.');
+        if (!path || workbench.workspace.workspaceKey !== workspaceKey) throw new Error('The note has closed.');
         const latest = (await window.ziegel.notes.read(path)).replace(
           /\r\n?/g,
           '\n',
@@ -330,7 +330,7 @@
           acceptsMime: (mime) => mime === 'image/png' || mime === 'image/jpeg',
           isActive: isCurrentNote,
           canInsert: (state, pos) =>
-            !workbench.project.loading && canInsertNoteImage(state, pos),
+            !workbench.workspace.loading && canInsertNoteImage(state, pos),
           async importImage(image) {
             const name = image.kind === 'typst'
               ? typstBasename(image.path)
@@ -348,7 +348,7 @@
                 : image.file.slice(0, image.file.size, mime);
             }
             const png = await imageAsPng(blob);
-            if (!isCurrentNote() || workbench.project.loading) return;
+            if (!isCurrentNote() || workbench.workspace.loading) return;
             const path = notePath;
             const asset = await window.ziegel.notes.importImage(path, name, png);
             return formatNoteImage(path, asset, name);
@@ -487,7 +487,7 @@
         currentPath = next;
         position?.save();
         position?.destroy();
-        position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'note', next), value), {}, () => false);
+        position = trackEditorPosition(view, (value) => saveViewState(workspaceViewKey(workspaceId, 'note', next), value), {}, () => false);
         if (session.mirror) return;
         void window.ziegel.notes.read(next).then((content) => {
           if (currentPath === next && !session.mirror) accept(content);
@@ -531,13 +531,13 @@
   });
 
   let academicWords = $derived(
-    (citationSources ?? sources) === workbench.project.citationSources
-      ? workbench.project.academicWords
+    (citationSources ?? sources) === workbench.workspace.citationSources
+      ? workbench.workspace.academicWords
       : buildAcademicAllowlist(citationSources ?? sources),
   );
 
   let proofScope = $derived({
-    projectId: workbench.project.projectId,
+    workspaceId: workbench.workspace.workspaceId,
     path: notePath,
   });
 
@@ -565,9 +565,9 @@
         copyHighlight,
         notePath,
         loadImage,
-        noteLinks: workbench.project.noteLinks,
+        noteLinks: workbench.workspace.noteLinks,
         pageLabels,
-        noteOptions: workbench.project.noteLinkOptions,
+        noteOptions: workbench.workspace.noteLinkOptions,
         openNote,
         livePreview,
         activeCitationFrom,
@@ -788,7 +788,7 @@
           : ''}</span
       >
       {#if ready}<ProofreadingMenu scope={proofScope} report={writingReport} />{/if}
-      {#if workbench.syncRemoteProjectId && onOpenHistory}
+      {#if workbench.syncRemoteWorkspaceId && onOpenHistory}
         <button
           type="button"
           class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"

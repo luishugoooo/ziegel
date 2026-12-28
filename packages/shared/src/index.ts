@@ -35,8 +35,6 @@ export {
 } from './nosco-import.js';
 export * from './openalex-graph.js';
 export { extractPageMetadata, type PageMetadataBag } from './page-metadata.js';
-export * from './project-citation-graph.js';
-export * from './project-schema.js';
 export { highlightColors, pdfPageLabel } from './reader.js';
 export * from './reader-semantics.js';
 export * from './ris.js';
@@ -53,4 +51,6 @@ export {
   sourceTypeLabels,
 } from './types.js';
 export { WorkMatcherIndex } from './work-matching.js';
+export * from './workspace-citation-graph.js';
+export * from './workspace-schema.js';
 export * from './zotero.js';

@@ -13,22 +13,22 @@ import {
 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  assertUniqueProjectSources,
-  assertValidProjectFileData,
+  assertUniqueWorkspaceSources,
+  assertValidWorkspaceFileData,
   extendedTextFields,
   generateBibtex,
-  isManagedProjectAgentsMd,
+  isManagedWorkspaceAgentsMd,
   isValidSourceItem,
   normalizeReadBy,
-  PROJECT_AGENTS_MD,
-  PROJECT_FORMAT_VERSION,
-  type ProjectData,
-  type ProjectFileData,
-  type ProjectRegistryEntry,
   type SourceItem,
   sortedUniqueIds,
+  WORKSPACE_AGENTS_MD,
+  WORKSPACE_FORMAT_VERSION,
+  type WorkspaceData,
+  type WorkspaceFileData,
+  type WorkspaceRegistryEntry,
 } from '@ziegel/shared';
-import type { ProjectMutationPayload } from '../project-events';
+import type { WorkspaceMutationPayload } from '../workspace-events';
 import {
   atomicWrite,
   canonicalJson,
@@ -36,13 +36,13 @@ import {
   type FileChange,
   fileInfo,
   isMissing,
-  projectPath,
-  recoverProjectFiles,
-} from '../project-files';
+  recoverWorkspaceFiles,
+  workspacePath,
+} from '../workspace-files';
 
-export const projectFile = '.ziegel/project.json';
+export const workspaceFile = '.ziegel/workspace.json';
 
-export async function ensureProjectAgentsMd(
+export async function ensureWorkspaceAgentsMd(
   root: string,
   options: { createIfMissing?: boolean } = {},
 ): Promise<'created' | 'updated' | 'unchanged' | 'skipped'> {
@@ -50,23 +50,23 @@ export async function ensureProjectAgentsMd(
   const rawPath = join(root, 'AGENTS.md');
   const existingInfo = await fileInfo(rawPath);
   if (existingInfo && !existingInfo.isFile()) return 'skipped';
-  const agentsPath = await projectPath(root, 'AGENTS.md');
+  const agentsPath = await workspacePath(root, 'AGENTS.md');
   if (!existingInfo) {
     if (!createIfMissing) return 'skipped';
-    await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+    await atomicWrite(agentsPath, WORKSPACE_AGENTS_MD);
     return 'created';
   }
   const existing = await readFile(agentsPath, 'utf8');
-  if (!isManagedProjectAgentsMd(existing)) {
+  if (!isManagedWorkspaceAgentsMd(existing)) {
     return 'skipped';
   }
-  if (existing === PROJECT_AGENTS_MD) return 'unchanged';
-  await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+  if (existing === WORKSPACE_AGENTS_MD) return 'unchanged';
+  await atomicWrite(agentsPath, WORKSPACE_AGENTS_MD);
   return 'updated';
 }
-export interface OpenProject {
+export interface OpenWorkspace {
   path: string;
-  data: ProjectData;
+  data: WorkspaceData;
   bibVersion: number;
 }
 
@@ -126,7 +126,7 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-export function projectFileData(data: ProjectData): ProjectFileData {
+export function workspaceFileData(data: WorkspaceData): WorkspaceFileData {
   return {
     meta: data.meta,
     collections: data.collections,
@@ -142,20 +142,20 @@ export function sourceDataPath(id: string): string {
   return `.ziegel/sources/${id}.json`;
 }
 
-export class ProjectDraft {
-  readonly data: ProjectData;
+export class WorkspaceDraft {
+  readonly data: WorkspaceData;
   readonly upserts = new Map<string, SourceItem>();
   readonly deletions = new Set<string>();
   readonly previousSources = new Map<string, SourceItem>();
   private positions?: Map<string, number>;
 
-  constructor(readonly project: OpenProject) {
-    const { sources, ...metadata } = project.data;
+  constructor(readonly workspace: OpenWorkspace) {
+    const { sources, ...metadata } = workspace.data;
     this.data = { ...structuredClone(metadata), sources };
   }
 
   private prepareSourceEdits() {
-    if (this.data.sources === this.project.data.sources)
+    if (this.data.sources === this.workspace.data.sources)
       this.data.sources = [...this.data.sources];
     this.positions ??= new Map(
       this.data.sources.map(({ id }, index) => [id, index]),
@@ -207,14 +207,14 @@ export class ProjectDraft {
 
   async files(files: FileChange[]) {
     const pending = [...files];
-    const before = projectFileData(this.project.data);
-    const after = projectFileData(this.data);
+    const before = workspaceFileData(this.workspace.data);
+    const after = workspaceFileData(this.data);
     const metadataChanged = !isDeepStrictEqual(before, after);
     if (metadataChanged) {
       this.data.meta.updatedAt = new Date().toISOString();
       pending.push({
-        path: await projectPath(this.project.path, projectFile),
-        content: canonicalJson(projectFileData(this.data)),
+        path: await workspacePath(this.workspace.path, workspaceFile),
+        content: canonicalJson(workspaceFileData(this.data)),
       });
     }
     for (const [id, source] of this.upserts) {
@@ -224,8 +224,8 @@ export class ProjectDraft {
         continue;
       }
       pending.push({
-        path: await projectPath(
-          this.project.path,
+        path: await workspacePath(
+          this.workspace.path,
           sourceDataPath(id),
           'sourceData',
         ),
@@ -234,8 +234,8 @@ export class ProjectDraft {
     }
     for (const id of this.deletions) {
       pending.push({
-        path: await projectPath(
-          this.project.path,
+        path: await workspacePath(
+          this.workspace.path,
           sourceDataPath(id),
           'sourceData',
         ),
@@ -246,7 +246,7 @@ export class ProjectDraft {
 }
 
 export function normalizeNoteCollectionIds(
-  data: Pick<ProjectData, 'noteCollections' | 'noteCollectionIds'>,
+  data: Pick<WorkspaceData, 'noteCollections' | 'noteCollectionIds'>,
 ): Record<string, string[]> {
   const validNoteCollectionIds = new Set(
     data.noteCollections.map(({ id }) => id),
@@ -263,7 +263,7 @@ export function normalizeNoteCollectionIds(
   return normalized;
 }
 
-export function slugifyProjectName(name: string): string {
+export function slugifyWorkspaceName(name: string): string {
   return (
     name
       .normalize('NFKD')
@@ -272,7 +272,7 @@ export function slugifyProjectName(name: string): string {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 64)
-      .replace(/-$/, '') || 'project'
+      .replace(/-$/, '') || 'workspace'
   );
 }
 
@@ -327,7 +327,7 @@ export async function availableCaseInsensitiveCopyPath(
       attempt === 0
         ? path
         : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await projectPath(root, candidate, kind);
+    const absolute = await workspacePath(root, candidate, kind);
     const key = absolute.toLowerCase();
     if (usedLower.has(key) || (await fileInfo(absolute))) continue;
     usedLower.add(key);
@@ -342,28 +342,32 @@ export function requiredName(value: string): string {
   return value.trim();
 }
 
-export interface ProjectCommitOptions {
+export interface WorkspaceCommitOptions {
   updatedPdfHashes?: ReadonlySet<string>;
-  mutations?: ProjectMutationPayload[];
+  mutations?: WorkspaceMutationPayload[];
   writePlain?: () => Promise<void>;
 }
 
-export interface ProjectCommands {
+export interface WorkspaceCommands {
   run<T>(command: () => Promise<T> | T): Promise<T>;
   runRead<T>(command: () => Promise<T> | T): Promise<T>;
-  active(expectedProjectId?: string): OpenProject;
-  current(): OpenProject | undefined;
-  assertWritable(project: OpenProject): void;
-  isWritable(project: OpenProject): boolean;
+  active(expectedWorkspaceId?: string): OpenWorkspace;
+  current(): OpenWorkspace | undefined;
+  assertWritable(workspace: OpenWorkspace): void;
+  isWritable(workspace: OpenWorkspace): boolean;
   commit(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     files?: FileChange[],
-    options?: ProjectCommitOptions,
+    options?: WorkspaceCommitOptions,
   ): Promise<void>;
-  notifyNote(project: OpenProject, path: string, content: string | null): void;
-  typstFilesCreated(project: OpenProject, paths: string[]): void;
-  bumpSourceGeneration(projectId: string, sourceId: string): void;
+  notifyNote(
+    workspace: OpenWorkspace,
+    path: string,
+    content: string | null,
+  ): void;
+  typstFilesCreated(workspace: OpenWorkspace, paths: string[]): void;
+  bumpSourceGeneration(workspaceId: string, sourceId: string): void;
 }
 
 export function isInsideDir(targetPath: string, rootDir: string): boolean {
@@ -374,7 +378,7 @@ export function isInsideDir(targetPath: string, rootDir: string): boolean {
 }
 export const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-export class ProjectStore {
+export class WorkspaceStore {
   private activeReaders = 0;
   private activeWriter = false;
   private readonly waiters: Array<{
@@ -386,12 +390,12 @@ export class ProjectStore {
   constructor(
     private readonly options: {
       registryDir: () => string;
-      getProjectsDir: () => string | undefined | Promise<string | undefined>;
+      getWorkspacesDir: () => string | undefined | Promise<string | undefined>;
     },
   ) {}
 
   get registryPath() {
-    return join(this.options.registryDir(), 'recent-projects.json');
+    return join(this.options.registryDir(), 'recent-workspaces.json');
   }
 
   private pump() {
@@ -448,21 +452,23 @@ export class ProjectStore {
     });
   }
 
-  revision(projectId: string): number {
-    return this.revisions.get(projectId) ?? 0;
+  revision(workspaceId: string): number {
+    return this.revisions.get(workspaceId) ?? 0;
   }
 
-  nextRevision(projectId: string): number {
-    const revision = this.revision(projectId) + 1;
-    this.revisions.set(projectId, revision);
+  nextRevision(workspaceId: string): number {
+    const revision = this.revision(workspaceId) + 1;
+    this.revisions.set(workspaceId, revision);
     return revision;
   }
 
-  async load(path: string, includeSources = true): Promise<OpenProject> {
+  async load(path: string, includeSources = true): Promise<OpenWorkspace> {
     const root = await realpath(path);
-    await recoverProjectFiles(root);
-    const file = assertValidProjectFileData(
-      JSON.parse(await readFile(await projectPath(root, projectFile), 'utf8')),
+    await recoverWorkspaceFiles(root);
+    const file = assertValidWorkspaceFileData(
+      JSON.parse(
+        await readFile(await workspacePath(root, workspaceFile), 'utf8'),
+      ),
     );
     const sources: SourceItem[] = [];
     if (includeSources) {
@@ -479,7 +485,7 @@ export class ProjectStore {
             extname(entry.name).toLowerCase() === '.json',
         );
         const loaded = await mapWithConcurrency(entries, 32, async (entry) => {
-          const absolute = await projectPath(
+          const absolute = await workspacePath(
             root,
             `.ziegel/sources/${entry.name}`,
             'sourceData',
@@ -512,7 +518,7 @@ export class ProjectStore {
                   ? 1
                   : 0,
         );
-        assertUniqueProjectSources(loaded);
+        assertUniqueWorkspaceSources(loaded);
         sources.push(...loaded);
       }
     }
@@ -535,12 +541,15 @@ export class ProjectStore {
     };
   }
 
-  async registry(): Promise<ProjectRegistryEntry[]> {
+  async registry(): Promise<WorkspaceRegistryEntry[]> {
     const stored = await readIfPresent(this.registryPath);
     return stored === undefined ? [] : JSON.parse(stored);
   }
 
-  async registryWithProject(path: string, { id, name }: ProjectData['meta']) {
+  async registryWithWorkspace(
+    path: string,
+    { id, name }: WorkspaceData['meta'],
+  ) {
     const entries = await this.registry();
     return json([
       { id, name, path, lastOpenedAt: now() },
@@ -549,8 +558,8 @@ export class ProjectStore {
   }
 
   async ensureManagedRoot(): Promise<string> {
-    const dir = await this.options.getProjectsDir();
-    if (!dir) throw new Error('No managed projects folder is configured.');
+    const dir = await this.options.getWorkspacesDir();
+    if (!dir) throw new Error('No managed workspaces folder is configured.');
     await mkdir(dir, { recursive: true });
     return realpath(dir);
   }
@@ -560,7 +569,7 @@ export class ProjectStore {
     name: string,
     create: (path: string) => Promise<unknown>,
   ): Promise<string> {
-    const slug = slugifyProjectName(name);
+    const slug = slugifyWorkspaceName(name);
     for (let suffix = 1; ; suffix++) {
       const candidate = join(root, suffix === 1 ? slug : `${slug}-${suffix}`);
       if (await fileInfo(candidate)) continue;
@@ -580,26 +589,26 @@ export class ProjectStore {
 
   async createUnactivated(
     path: string,
-    projectName: string,
+    workspaceName: string,
     register = true,
-  ): Promise<OpenProject> {
+  ): Promise<OpenWorkspace> {
     const location = resolve(path);
     await mkdir(location, { recursive: true });
     const root = await realpath(location);
-    await recoverProjectFiles(root);
-    if (await fileInfo(await projectPath(root, projectFile)))
-      throw new Error('A Ziegel project already exists in this folder.');
+    await recoverWorkspaceFiles(root);
+    if (await fileInfo(await workspacePath(root, workspaceFile)))
+      throw new Error('A Ziegel workspace already exists in this folder.');
     const createdAt = now();
-    const project: OpenProject = {
+    const workspace: OpenWorkspace = {
       path: root,
       bibVersion: 0,
       data: {
         meta: {
           id: randomUUID(),
-          name: projectName,
+          name: workspaceName,
           createdAt,
           updatedAt: createdAt,
-          version: PROJECT_FORMAT_VERSION,
+          version: WORKSPACE_FORMAT_VERSION,
         },
         collections: [],
         noteCollections: [],
@@ -608,12 +617,12 @@ export class ProjectStore {
       },
     };
     const paths = await Promise.all([
-      projectPath(root, 'references.bib'),
-      projectPath(root, 'typst/.ziegel-init'),
-      projectPath(root, projectFile),
-      projectPath(root, '.ziegel/sources/.ziegel-init'),
-      projectPath(root, 'sources/.ziegel-init'),
-      projectPath(root, 'notes/.ziegel-init'),
+      workspacePath(root, 'references.bib'),
+      workspacePath(root, 'typst/.ziegel-init'),
+      workspacePath(root, workspaceFile),
+      workspacePath(root, '.ziegel/sources/.ziegel-init'),
+      workspacePath(root, 'sources/.ziegel-init'),
+      workspacePath(root, 'notes/.ziegel-init'),
     ]);
     const [bib, typstDir, metadata, sourceDataDir, sources, notes] = paths;
     if (await fileInfo(bib)) {
@@ -629,36 +638,36 @@ export class ProjectStore {
       { path: bib, content: generateBibtex([]) },
       {
         path: metadata,
-        content: canonicalJson(projectFileData(project.data)),
+        content: canonicalJson(workspaceFileData(workspace.data)),
       },
     ]);
-    await ensureProjectAgentsMd(root);
-    // The registry indexes projects across volumes. Publish it only after
-    // the project is complete so recovery never follows a registry path.
-    if (register) await this.rememberNewProject(root, project.data.meta);
-    return project;
+    await ensureWorkspaceAgentsMd(root);
+    // The registry indexes workspaces across volumes. Publish it only after
+    // the workspace is complete so recovery never follows a registry path.
+    if (register) await this.rememberNewWorkspace(root, workspace.data.meta);
+    return workspace;
   }
 
-  async rememberNewProject(
+  async rememberNewWorkspace(
     root: string,
-    meta: ProjectData['meta'],
+    meta: WorkspaceData['meta'],
   ): Promise<void> {
     try {
       await atomicWrite(
         this.registryPath,
-        await this.registryWithProject(root, meta),
+        await this.registryWithWorkspace(root, meta),
       );
     } catch (error) {
-      console.warn('Could not update recent projects:', error);
+      console.warn('Could not update recent workspaces:', error);
     }
   }
 
   async managedRoot() {
-    const dir = await this.options.getProjectsDir();
+    const dir = await this.options.getWorkspacesDir();
     return dir ? realpath(dir).catch(() => resolve(dir)) : undefined;
   }
 
-  async discoverManagedProjects(root?: string): Promise<OpenProject[]> {
+  async discoverManagedWorkspaces(root?: string): Promise<OpenWorkspace[]> {
     root ??= await this.managedRoot();
     if (!root) return [];
     const children = (
@@ -670,31 +679,31 @@ export class ProjectStore {
       this.load(join(root, child.name), false).catch(() => undefined),
     );
     return loaded.filter(
-      (project): project is OpenProject =>
-        project !== undefined && isInsideDir(project.path, root),
+      (workspace): workspace is OpenWorkspace =>
+        workspace !== undefined && isInsideDir(workspace.path, root),
     );
   }
 
-  async mergedRegistryWithProjects(): Promise<{
-    entries: ProjectRegistryEntry[];
-    discoveredById: Map<string, OpenProject>;
+  async mergedRegistryWithWorkspaces(): Promise<{
+    entries: WorkspaceRegistryEntry[];
+    discoveredById: Map<string, OpenWorkspace>;
   }> {
     const root = await this.managedRoot();
     const [entries, discovered] = await Promise.all([
       this.registry(),
-      this.discoverManagedProjects(root),
+      this.discoverManagedWorkspaces(root),
     ]);
-    const discoveredById = new Map<string, OpenProject>();
-    const merged = new Map<string, ProjectRegistryEntry>();
+    const discoveredById = new Map<string, OpenWorkspace>();
+    const merged = new Map<string, WorkspaceRegistryEntry>();
     const paths = new Set<string>();
     const recentById = new Map(entries.map((entry) => [entry.id, entry]));
-    for (const project of discovered) {
+    for (const workspace of discovered) {
       const {
         path,
         data: { meta },
-      } = project;
+      } = workspace;
       if (merged.has(meta.id) || paths.has(path)) continue;
-      discoveredById.set(meta.id, project);
+      discoveredById.set(meta.id, workspace);
       merged.set(meta.id, {
         id: meta.id,
         name: meta.name,
@@ -726,7 +735,7 @@ export class ProjectStore {
     };
   }
 
-  async mergedRegistry(): Promise<ProjectRegistryEntry[]> {
-    return (await this.mergedRegistryWithProjects()).entries;
+  async mergedRegistry(): Promise<WorkspaceRegistryEntry[]> {
+    return (await this.mergedRegistryWithWorkspaces()).entries;
   }
 }

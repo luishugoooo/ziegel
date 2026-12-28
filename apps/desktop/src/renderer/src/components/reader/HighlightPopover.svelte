@@ -24,7 +24,7 @@
   const embeddable = $derived(highlight && canEmbedHighlight(highlight));
   const icon = 'grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent disabled:opacity-40';
 
-  const uses = $derived(highlight && workbench.project.highlightUses.get(highlight.id));
+  const uses = $derived(highlight && workbench.workspace.highlightUses.get(highlight.id));
 
   let editOffset: number | undefined;
 
@@ -37,7 +37,7 @@
   }
 
   function focusComment(node: HTMLTextAreaElement) {
-    const completion = commentLinkCompletion(node, () => workbench.project.noteLinkOptions, () => workbench.project.citationSources);
+    const completion = commentLinkCompletion(node, () => workbench.workspace.noteLinkOptions, () => workbench.workspace.citationSources);
     node.after(completion.list);
     node.focus();
     const offset = editOffset;
@@ -129,11 +129,11 @@
             controller.editComment();
           }}
         >
-          {#each annotationParts(highlight.annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey) as part, index (index)}{#if part.note?.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
+          {#each annotationParts(highlight.annotation, workbench.workspace.noteLinks, workbench.workspace.sourcesByCitekey) as part, index (index)}{#if part.note?.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
             if (part.note?.path) workbench.layout.openTab({kind: 'note', notePath: part.note.path}, {target: 'sibling'});
             controller.dismiss();
           }}>{part.text}</button>{:else if part.source}<button type="button" title={part.source.title} class="text-ziegel-link hover:underline" onclick={(event) => {
-            const source = part.source && workbench.project.sourcesById.get(part.source.id);
+            const source = part.source && workbench.workspace.sourcesById.get(part.source.id);
             const target = event.metaKey || event.ctrlKey ? 'focused' : 'sibling';
             if (source?.attachments[0]?.kind === 'pdf' && part.source?.page)
               workbench.jumpToLocation(source.id, {page: part.source.page}, {target});

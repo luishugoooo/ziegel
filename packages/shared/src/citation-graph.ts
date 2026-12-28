@@ -5,7 +5,6 @@ import type {
   SemanticPdfIndex,
 } from './nosco-contract.js';
 import { noscoBibItemToSourceFields } from './nosco-import.js';
-import { createDocumentBibResolver } from './project-citation-graph.js';
 import { paragraphs, rootSections } from './reader-semantics.js';
 import {
   firstAuthorKey,
@@ -29,12 +28,13 @@ import {
   WorkMatcherIndex,
   yearsCompatible,
 } from './work-matching.js';
+import { createDocumentBibResolver } from './workspace-citation-graph.js';
 
 export type CitationOrigin = 'local' | 'openalex';
 export type ExternalPaperRole = 'prior' | 'derivative' | 'both';
 
-export interface ProjectGraphNode {
-  kind: 'project';
+export interface WorkspaceGraphNode {
+  kind: 'workspace';
   id: string;
   sourceId: string;
   citekey: string;
@@ -51,8 +51,8 @@ export interface ProjectGraphNode {
   collectionIds: string[];
   hasPdf: boolean;
   hasNoscoIndex: boolean;
-  inProjectCitedByCount: number;
-  inProjectRefCount: number;
+  inWorkspaceCitedByCount: number;
+  inWorkspaceRefCount: number;
   openAlexId?: string;
   globalCitedByCount?: number;
 }
@@ -63,15 +63,15 @@ export interface ExternalGraphNode extends BibliographicFields {
   authors: SourceAuthor[];
   oaPdfUrl?: string;
   role: ExternalPaperRole;
-  citedByProjectIds: string[];
-  citesProjectIds: string[];
+  citedByWorkspaceIds: string[];
+  citesWorkspaceIds: string[];
   globalCitedByCount?: number;
   importPayload: BibliographicFields & { pdfUrl?: string };
   aliases: string[];
   bibKeys?: string[];
 }
 
-export type VisualCitationNode = ProjectGraphNode | ExternalGraphNode;
+export type VisualCitationNode = WorkspaceGraphNode | ExternalGraphNode;
 
 export interface VisualCitationEdge {
   from: string;
@@ -212,7 +212,7 @@ function pickBestSourceCandidate(
   return best;
 }
 
-function matchCandidateToProjectSource(
+function matchCandidateToWorkspaceSource(
   candidate: BibliographicFields,
   openAlexId: string | undefined,
   lookup: WorkMatcherIndex<SourceItem>,
@@ -228,8 +228,8 @@ interface ExternalCluster {
   fields: BibliographicFields & { pdfUrl?: string };
   ids: StrongIds;
   aliases: Set<string>;
-  citedByProjectIds: Set<string>;
-  citesProjectIds: Set<string>;
+  citedByWorkspaceIds: Set<string>;
+  citesWorkspaceIds: Set<string>;
   globalCitedByCount?: number;
   oaPdfUrl?: string;
 }
@@ -348,7 +348,7 @@ function clusterCanonicalId(cluster: ExternalCluster): string {
   return canonicalIdFromFields(cluster.fields, cluster.ids);
 }
 
-function resolvedProjectOpenAlexIds(
+function resolvedWorkspaceOpenAlexIds(
   sources: SourceItem[],
   cache?: CitationEnrichmentCache | null,
 ): Map<string, string> {
@@ -395,8 +395,8 @@ function externalWork(
       ...canonicalAliases(fields),
     ]),
     bibKeys: new Set([canonicalIdFromFields(payload, originalIds)]),
-    citedByProjectIds: new Set(),
-    citesProjectIds: new Set(),
+    citedByWorkspaceIds: new Set(),
+    citesWorkspaceIds: new Set(),
     globalCitedByCount: fact?.citedByCount,
     oaPdfUrl: fact?.oaPdfUrl ?? fields.pdfUrl,
     preferred: Boolean(fact),
@@ -419,8 +419,9 @@ function mergeExternalWorks(
   }
   for (const alias of incoming.aliases) target.aliases.add(alias);
   for (const key of incoming.bibKeys) target.bibKeys.add(key);
-  for (const id of incoming.citedByProjectIds) target.citedByProjectIds.add(id);
-  for (const id of incoming.citesProjectIds) target.citesProjectIds.add(id);
+  for (const id of incoming.citedByWorkspaceIds)
+    target.citedByWorkspaceIds.add(id);
+  for (const id of incoming.citesWorkspaceIds) target.citesWorkspaceIds.add(id);
   target.globalCitedByCount ??= incoming.globalCitedByCount;
   target.oaPdfUrl ??= incoming.oaPdfUrl;
   target.preferred ||= incoming.preferred;
@@ -563,7 +564,7 @@ export function buildVisualCitationGraph(
   indicesBySourceId: Record<string, SemanticPdfIndex>,
   enrichment?: CitationEnrichmentCache | null,
 ): VisualCitationGraph {
-  const sourceOpenAlexIds = resolvedProjectOpenAlexIds(sources, enrichment);
+  const sourceOpenAlexIds = resolvedWorkspaceOpenAlexIds(sources, enrichment);
   const lookup = buildSourceLookup(sources, sourceOpenAlexIds);
   const works: ExternalWork[] = [];
 
@@ -593,7 +594,7 @@ export function buildVisualCitationGraph(
     acc.localMentionCount += mentions;
   };
 
-  // Track cluster references per project source before canonical IDs are finalized.
+  // Track cluster references per workspace source before canonical IDs are finalized.
   const pendingLocalExternalEdges: Array<{
     fromSourceId: string;
     cluster: ExternalWork;
@@ -630,7 +631,11 @@ export function buildVisualCitationGraph(
     for (let refIndex = 0; refIndex < refs.length; refIndex++) {
       const bib = refs[refIndex];
       const payload = bibItemToImportPayload(bib);
-      const matched = matchCandidateToProjectSource(payload, undefined, lookup);
+      const matched = matchCandidateToWorkspaceSource(
+        payload,
+        undefined,
+        lookup,
+      );
       const mentions = mentionsByBib.get(bib) ?? 0;
       if (matched) {
         if (matched.id !== source.id) {
@@ -647,7 +652,7 @@ export function buildVisualCitationGraph(
         resolved ? enrichment?.works[resolved] : undefined,
       );
       works.push(cluster);
-      cluster.citedByProjectIds.add(source.id);
+      cluster.citedByWorkspaceIds.add(source.id);
       pendingLocalExternalEdges.push({
         fromSourceId: source.id,
         cluster,
@@ -659,21 +664,22 @@ export function buildVisualCitationGraph(
   // Track OpenAlex-derived edges referencing clusters before final ID assignment.
   const pendingOpenAlexEdges: Array<{
     from:
-      | { kind: 'project'; id: string }
+      | { kind: 'workspace'; id: string }
       | { kind: 'cluster'; cluster: ExternalWork };
     to:
-      | { kind: 'project'; id: string }
+      | { kind: 'workspace'; id: string }
       | { kind: 'cluster'; cluster: ExternalWork };
   }> = [];
 
-  const projectIdByOpenAlex = new Map<string, string>();
+  const workspaceIdByOpenAlex = new Map<string, string>();
   for (const [sourceId, oaId] of sourceOpenAlexIds) {
-    if (!projectIdByOpenAlex.has(oaId)) projectIdByOpenAlex.set(oaId, sourceId);
+    if (!workspaceIdByOpenAlex.has(oaId))
+      workspaceIdByOpenAlex.set(oaId, sourceId);
   }
 
   let enrichmentTruncated = false;
 
-  // Pass 3: OpenAlex project referenced_works (covers PDF-less sources & extra refs).
+  // Pass 3: OpenAlex workspace referenced_works (covers PDF-less sources & extra refs).
   if (enrichment) {
     for (const source of sortedSources) {
       const oaId = sourceOpenAlexIds.get(source.id);
@@ -683,32 +689,32 @@ export function buildVisualCitationGraph(
       for (const rawRefId of fact.referencedWorkIds) {
         const refOaId = normalizeOpenAlexId(rawRefId);
         if (!refOaId) continue;
-        const targetProjectId = projectIdByOpenAlex.get(refOaId);
-        if (targetProjectId) {
-          if (targetProjectId !== source.id) {
-            addEdge(source.id, targetProjectId, 'openalex', 0);
+        const targetWorkspaceId = workspaceIdByOpenAlex.get(refOaId);
+        if (targetWorkspaceId) {
+          if (targetWorkspaceId !== source.id) {
+            addEdge(source.id, targetWorkspaceId, 'openalex', 0);
           }
           continue;
         }
         const refFact = enrichment.works[refOaId];
         if (!refFact) continue;
         const refPayload = workFactToImportPayload(refFact);
-        const matchedProject = matchCandidateToProjectSource(
+        const matchedWorkspace = matchCandidateToWorkspaceSource(
           refPayload,
           refOaId,
           lookup,
         );
-        if (matchedProject) {
-          if (matchedProject.id !== source.id) {
-            addEdge(source.id, matchedProject.id, 'openalex', 0);
+        if (matchedWorkspace) {
+          if (matchedWorkspace.id !== source.id) {
+            addEdge(source.id, matchedWorkspace.id, 'openalex', 0);
           }
           continue;
         }
         const cluster = externalWork(refPayload, refFact);
         works.push(cluster);
-        cluster.citedByProjectIds.add(source.id);
+        cluster.citedByWorkspaceIds.add(source.id);
         pendingOpenAlexEdges.push({
-          from: { kind: 'project', id: source.id },
+          from: { kind: 'workspace', id: source.id },
           to: { kind: 'cluster', cluster },
         });
       }
@@ -720,12 +726,12 @@ export function buildVisualCitationGraph(
       if (record.truncated) enrichmentTruncated = true;
       for (const rawCandidateId of record.candidateIds) {
         const candOaId = normalizeOpenAlexId(rawCandidateId);
-        if (!candOaId || projectIdByOpenAlex.has(candOaId)) continue;
+        if (!candOaId || workspaceIdByOpenAlex.has(candOaId)) continue;
         const fact = enrichment.works[candOaId];
         if (!fact) continue;
-        // Skip if candidate actually matches a project source by DOI/fuzzy metadata.
+        // Skip if candidate actually matches a workspace source by DOI/fuzzy metadata.
         if (
-          matchCandidateToProjectSource(
+          matchCandidateToWorkspaceSource(
             workFactToImportPayload(fact),
             candOaId,
             lookup,
@@ -733,16 +739,16 @@ export function buildVisualCitationGraph(
         ) {
           continue;
         }
-        let citedProjects = candidateOverlap.get(candOaId);
+        let citedWorkspaces = candidateOverlap.get(candOaId);
         for (const rawRef of fact.referencedWorkIds) {
           const refOa = normalizeOpenAlexId(rawRef);
-          const projId = refOa ? projectIdByOpenAlex.get(refOa) : undefined;
-          if (!projId) continue;
-          if (!citedProjects) {
-            citedProjects = new Set();
-            candidateOverlap.set(candOaId, citedProjects);
+          const wsId = refOa ? workspaceIdByOpenAlex.get(refOa) : undefined;
+          if (!wsId) continue;
+          if (!citedWorkspaces) {
+            citedWorkspaces = new Set();
+            candidateOverlap.set(candOaId, citedWorkspaces);
           }
-          citedProjects.add(projId);
+          citedWorkspaces.add(wsId);
         }
       }
     }
@@ -757,16 +763,16 @@ export function buildVisualCitationGraph(
       })
       .slice(0, MAX_EXTERNAL_DERIVATIVE_NODES);
 
-    for (const [candOaId, citedProjectIds] of rankedDerivatives) {
+    for (const [candOaId, citedWorkspaceIds] of rankedDerivatives) {
       const fact = enrichment.works[candOaId];
       if (!fact) continue;
       const cluster = externalWork(workFactToImportPayload(fact), fact);
       works.push(cluster);
-      for (const projId of citedProjectIds) {
-        cluster.citesProjectIds.add(projId);
+      for (const wsId of citedWorkspaceIds) {
+        cluster.citesWorkspaceIds.add(wsId);
         pendingOpenAlexEdges.push({
           from: { kind: 'cluster', cluster },
-          to: { kind: 'project', id: projId },
+          to: { kind: 'workspace', id: wsId },
         });
       }
     }
@@ -776,13 +782,13 @@ export function buildVisualCitationGraph(
   const clusterToId = new Map<ExternalWork, string>();
   const clusterByFinalId = new Map<string, ExternalWork>();
   for (const cluster of clusters) {
-    const projectSource = matchCandidateToProjectSource(
+    const workspaceSource = matchCandidateToWorkspaceSource(
       cluster.fields,
       cluster.ids.openAlex,
       lookup,
     );
-    if (projectSource) {
-      clusterToId.set(cluster, projectSource.id);
+    if (workspaceSource) {
+      clusterToId.set(cluster, workspaceSource.id);
       continue;
     }
     const baseId = clusterCanonicalId(cluster);
@@ -805,11 +811,11 @@ export function buildVisualCitationGraph(
   }
   for (const entry of pendingOpenAlexEdges) {
     const fromId =
-      entry.from.kind === 'project'
+      entry.from.kind === 'workspace'
         ? entry.from.id
         : clusterToId.get(entry.from.cluster);
     const toId =
-      entry.to.kind === 'project'
+      entry.to.kind === 'workspace'
         ? entry.to.id
         : clusterToId.get(entry.to.cluster);
     if (fromId && toId) addEdge(fromId, toId, 'openalex', 0);
@@ -849,27 +855,30 @@ export function buildVisualCitationGraph(
       a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1,
     );
 
-  // Compute distinct in-project citation counts for project nodes.
-  const projectIds = new Set(sortedSources.map((s) => s.id));
-  const projectCitedByCount = new Map<string, number>();
-  const projectRefCount = new Map<string, number>();
+  // Compute distinct in-workspace citation counts for workspace nodes.
+  const workspaceIds = new Set(sortedSources.map((s) => s.id));
+  const workspaceCitedByCount = new Map<string, number>();
+  const workspaceRefCount = new Map<string, number>();
   for (const edge of edges) {
-    if (projectIds.has(edge.from)) {
-      projectRefCount.set(edge.from, (projectRefCount.get(edge.from) ?? 0) + 1);
-      if (projectIds.has(edge.to)) {
-        projectCitedByCount.set(
+    if (workspaceIds.has(edge.from)) {
+      workspaceRefCount.set(
+        edge.from,
+        (workspaceRefCount.get(edge.from) ?? 0) + 1,
+      );
+      if (workspaceIds.has(edge.to)) {
+        workspaceCitedByCount.set(
           edge.to,
-          (projectCitedByCount.get(edge.to) ?? 0) + 1,
+          (workspaceCitedByCount.get(edge.to) ?? 0) + 1,
         );
       }
     }
   }
 
-  const projectNodes: ProjectGraphNode[] = sortedSources.map((source) => {
+  const workspaceNodes: WorkspaceGraphNode[] = sortedSources.map((source) => {
     const oaId = sourceOpenAlexIds.get(source.id);
     const fact = oaId ? enrichment?.works[oaId] : undefined;
     return {
-      kind: 'project',
+      kind: 'workspace',
       id: source.id,
       sourceId: source.id,
       citekey: source.citekey,
@@ -886,8 +895,8 @@ export function buildVisualCitationGraph(
       collectionIds: source.collectionIds,
       hasPdf: source.attachments.some((file) => file.kind === 'pdf'),
       hasNoscoIndex: Boolean(hasNoscoBySource.get(source.id)),
-      inProjectCitedByCount: projectCitedByCount.get(source.id) ?? 0,
-      inProjectRefCount: projectRefCount.get(source.id) ?? 0,
+      inWorkspaceCitedByCount: workspaceCitedByCount.get(source.id) ?? 0,
+      inWorkspaceRefCount: workspaceRefCount.get(source.id) ?? 0,
       ...(oaId ? { openAlexId: oaId } : {}),
       ...(fact?.citedByCount !== undefined
         ? { globalCitedByCount: fact.citedByCount }
@@ -897,8 +906,8 @@ export function buildVisualCitationGraph(
 
   const externalNodes: ExternalGraphNode[] = [...clusterByFinalId.entries()]
     .map(([id, cluster]): ExternalGraphNode => {
-      const citedBy = [...cluster.citedByProjectIds].sort();
-      const cites = [...cluster.citesProjectIds].sort();
+      const citedBy = [...cluster.citedByWorkspaceIds].sort();
+      const cites = [...cluster.citesWorkspaceIds].sort();
       const role: ExternalPaperRole =
         citedBy.length && cites.length
           ? 'both'
@@ -921,8 +930,8 @@ export function buildVisualCitationGraph(
         ...(cluster.ids.openAlex ? { openAlexId: cluster.ids.openAlex } : {}),
         ...(cluster.oaPdfUrl ? { oaPdfUrl: cluster.oaPdfUrl } : {}),
         role,
-        citedByProjectIds: citedBy,
-        citesProjectIds: cites,
+        citedByWorkspaceIds: citedBy,
+        citesWorkspaceIds: cites,
         ...(cluster.globalCitedByCount !== undefined
           ? { globalCitedByCount: cluster.globalCitedByCount }
           : {}),
@@ -933,7 +942,7 @@ export function buildVisualCitationGraph(
     })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-  const nodes: VisualCitationNode[] = [...projectNodes, ...externalNodes];
+  const nodes: VisualCitationNode[] = [...workspaceNodes, ...externalNodes];
   const nodeIds = new Set(nodes.map((node) => node.id));
   const similarityEdges = computeSimilarityEdges(nodeIds, edges);
 
@@ -950,7 +959,7 @@ export function buildVisualCitationGraph(
 
 /**
  * Lazily resolves exact in-PDF citation contexts (including paragraph bboxes)
- * from one Nosco-indexed citing source to a target project or external node.
+ * from one Nosco-indexed citing source to a target workspace or external node.
  */
 export function collectVisualCitationContexts(
   fromSource: SourceItem,

@@ -1901,7 +1901,7 @@ test('note excerpts convert inline and display equations to Typst', () => {
   ]);
 });
 
-test('note excerpts expand highlight embeds using project highlights and omit unresolved markers', () => {
+test('note excerpts expand highlight embeds using workspace highlights and omit unresolved markers', () => {
   const highlights = new Map<string, SourceHighlight>([
     [
       'abc123',

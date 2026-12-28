@@ -17,12 +17,12 @@ import {
   isValidSourceItem,
   LOCAL_READ_KEY,
   normalizeTitle,
-  type ProjectData,
   pickEditableSourceFields,
   type SourceHighlight,
   type SourceItem,
   sourceAttachments,
   WorkMatcherIndex,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import type {
   HighlightIdentity,
@@ -32,20 +32,20 @@ import type {
   SourceFields,
   SourceUpdateFields,
 } from '../../shared/ipc';
-import { projectPath } from '../project-files';
+import { workspacePath } from '../workspace-files';
 import { unreferencedAttachmentFiles } from './attachment-store';
 import { planCitationNotes } from './note-service';
+import { planMergedTypstFiles } from './typst-service';
 import {
   findById,
   normalizeReadBy,
   now,
-  type OpenProject,
-  type ProjectCommands,
-  ProjectDraft,
+  type OpenWorkspace,
   requiredName,
   sortedUniqueIds,
-} from './project-store';
-import { planMergedTypstFiles } from './typst-service';
+  type WorkspaceCommands,
+  WorkspaceDraft,
+} from './workspace-store';
 
 export { editableSourceKeys };
 
@@ -64,7 +64,7 @@ export function applySourceFields(
   source.updatedAt = now();
 }
 
-export function validateSource(project: ProjectData, source: SourceItem) {
+export function validateSource(workspace: WorkspaceData, source: SourceItem) {
   if (
     !Array.isArray(source.authors) ||
     !Array.isArray(source.tags) ||
@@ -89,7 +89,7 @@ export function validateSource(project: ProjectData, source: SourceItem) {
     throw new Error('Invalid bibliographic metadata.');
   }
   for (const id of source.collectionIds)
-    findById(project.collections, id, 'Collection');
+    findById(workspace.collections, id, 'Collection');
   source.collectionIds = sortedUniqueIds(source.collectionIds);
 }
 
@@ -256,26 +256,26 @@ export function sourceIdentityFingerprint(source: Partial<SourceItem>): string {
 }
 
 export class SourceService {
-  constructor(private readonly commands: ProjectCommands) {}
+  constructor(private readonly commands: WorkspaceCommands) {}
 
   async saveSourceEdit(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     source: SourceItem,
   ) {
-    this.commands.assertWritable(project);
+    this.commands.assertWritable(workspace);
     // Both manual edits and background PDF enrichment can change a key.
     const previous = draft.previousSources.get(source.id);
     if (previous && previous.citekey !== source.citekey) {
       return this.commitCitationChange(
-        project,
+        workspace,
         draft,
         source,
         previous,
         new Map(),
       );
     }
-    await this.commands.commit(project, draft, [], {
+    await this.commands.commit(workspace, draft, [], {
       mutations: [
         {
           type: 'source:upserted',
@@ -287,19 +287,19 @@ export class SourceService {
 
   private editHighlight<T>(
     sourceId: string,
-    edit: (source: SourceItem, project: OpenProject) => T,
-    projectId?: string,
+    edit: (source: SourceItem, workspace: OpenWorkspace) => T,
+    workspaceId?: string,
   ): Promise<T> {
     return this.commands.run(async () => {
-      const project = this.commands.active(projectId);
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.commands.active(workspaceId);
+      this.commands.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const source = draft.update(
-        findById(project.data.sources, sourceId, 'Source'),
+        findById(workspace.data.sources, sourceId, 'Source'),
       );
-      const result = edit(source, project);
+      const result = edit(source, workspace);
       source.updatedAt = now();
-      await this.saveSourceEdit(project, draft, source);
+      await this.saveSourceEdit(workspace, draft, source);
       return structuredClone(result);
     });
   }
@@ -308,17 +308,17 @@ export class SourceService {
     sourceId: string,
     input: HighlightInput,
     restore?: HighlightIdentity,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<SourceHighlight> {
     return this.editHighlight(
       sourceId,
-      (source, project) => {
+      (source, workspace) => {
         if (
           restore &&
           (typeof restore.id !== 'string' ||
             !/^[\w-]+$/.test(restore.id) ||
             !Number.isFinite(Date.parse(restore.createdAt)) ||
-            project.data.sources.some((entry) =>
+            workspace.data.sources.some((entry) =>
               entry.highlights.some(({ id }) => id === restore.id),
             ))
         ) {
@@ -338,7 +338,7 @@ export class SourceService {
         source.highlights.push(highlight);
         return highlight;
       },
-      projectId,
+      workspaceId,
     );
   }
 
@@ -346,7 +346,7 @@ export class SourceService {
     sourceId: string,
     id: string,
     changes: HighlightUpdateFields,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<SourceHighlight> {
     return this.editHighlight(
       sourceId,
@@ -378,14 +378,14 @@ export class SourceService {
         validateHighlight(highlight, source);
         return highlight;
       },
-      projectId,
+      workspaceId,
     );
   }
 
   deleteHighlight(
     sourceId: string,
     id: string,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<void> {
     return this.editHighlight(
       sourceId,
@@ -395,21 +395,24 @@ export class SourceService {
           (entry) => entry.id !== id,
         );
       },
-      projectId,
+      workspaceId,
     );
   }
 
   updateSource(
     id: string,
     changes: SourceUpdateFields,
-    options?: { projectId?: string; read?: boolean; readerKey: string },
+    options?: { workspaceId?: string; read?: boolean; readerKey: string },
   ): Promise<SourceItem> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      if (options?.projectId && project.data.meta.id !== options.projectId)
-        throw new Error('The active project changed.');
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.commands.active();
+      if (
+        options?.workspaceId &&
+        workspace.data.meta.id !== options.workspaceId
+      )
+        throw new Error('The active workspace changed.');
+      this.commands.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const before = findById(data.sources, id, 'Source');
       const source = draft.update(before);
@@ -448,7 +451,7 @@ export class SourceService {
       ) {
         this.commands.bumpSourceGeneration(data.meta.id, source.id);
       }
-      await this.saveSourceEdit(project, draft, source);
+      await this.saveSourceEdit(workspace, draft, source);
       return structuredClone(source);
     });
   }
@@ -462,19 +465,19 @@ export class SourceService {
   }
 
   localizeSourceReadBy(
-    projectId: string,
+    workspaceId: string,
     root: string,
     userId?: string,
   ): Promise<void> {
     return this.commands.run(async () => {
-      const project = this.commands.current();
+      const workspace = this.commands.current();
       if (
-        !project ||
-        project.data.meta.id !== projectId ||
-        project.path !== root
+        !workspace ||
+        workspace.data.meta.id !== workspaceId ||
+        workspace.path !== root
       )
         return;
-      const draft = new ProjectDraft(project);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       let changed = false;
       for (const original of data.sources) {
@@ -492,7 +495,7 @@ export class SourceService {
         }
       }
       if (!changed) return;
-      await this.commands.commit(project, draft);
+      await this.commands.commit(workspace, draft);
     });
   }
 
@@ -503,24 +506,24 @@ export class SourceService {
   }
 
   private async commitCitationChange(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     target: SourceItem,
     duplicate: SourceItem,
     highlightIds: Map<string, string>,
   ) {
     const sources = new Map(
-      project.data.sources.map((source) => [source.citekey, source]),
+      workspace.data.sources.map((source) => [source.citekey, source]),
     );
     const notes = await planCitationNotes(
-      project,
+      workspace,
       target,
       duplicate,
       highlightIds,
       sources,
     );
     const typstFiles = await planMergedTypstFiles(
-      project,
+      workspace,
       duplicate.citekey,
       target.citekey,
     );
@@ -543,24 +546,24 @@ export class SourceService {
     }
     const noteFileChanges = await Promise.all(
       notes.map(async (note) => ({
-        path: await projectPath(project.path, note.path, 'notes'),
+        path: await workspacePath(workspace.path, note.path, 'notes'),
         content: note.content,
       })),
     );
     const typstFileChanges = await Promise.all(
       typstFiles.map(async (file) => ({
-        path: await projectPath(project.path, file.path, 'typst'),
+        path: await workspacePath(workspace.path, file.path, 'typst'),
         content: file.content,
       })),
     );
     await this.commands.commit(
-      project,
+      workspace,
       draft,
       [
         ...noteFileChanges,
         ...typstFileChanges,
         ...(merging
-          ? await unreferencedAttachmentFiles(project, draft.data, duplicate)
+          ? await unreferencedAttachmentFiles(workspace, draft.data, duplicate)
           : []),
       ],
       {
@@ -583,10 +586,10 @@ export class SourceService {
       },
     );
     for (const note of notes)
-      this.commands.notifyNote(project, note.path, note.content);
+      this.commands.notifyNote(workspace, note.path, note.content);
     if (typstFileChanges.length) {
       this.commands.typstFilesCreated(
-        project,
+        workspace,
         typstFileChanges.map(({ path }) => path),
       );
     }
@@ -596,39 +599,39 @@ export class SourceService {
     return this.commands.run(async () => {
       if (targetId === duplicateId)
         throw new Error('Choose two different sources.');
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
-      const previous = findById(project.data.sources, targetId, 'Source');
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
+      const previous = findById(workspace.data.sources, targetId, 'Source');
       const target = draft.update(previous);
-      const duplicate = findById(project.data.sources, duplicateId, 'Source');
+      const duplicate = findById(workspace.data.sources, duplicateId, 'Source');
       const highlightIds = mergeSourceRecords(target, duplicate);
       await this.commitCitationChange(
-        project,
+        workspace,
         draft,
         target,
         duplicate,
         highlightIds,
       );
-      this.commands.bumpSourceGeneration(project.data.meta.id, targetId);
-      this.commands.bumpSourceGeneration(project.data.meta.id, duplicateId);
+      this.commands.bumpSourceGeneration(workspace.data.meta.id, targetId);
+      this.commands.bumpSourceGeneration(workspace.data.meta.id, duplicateId);
       return structuredClone(target);
     });
   }
 
   bulk(
-    projectId: string,
+    workspaceId: string,
     action:
       | LibraryAction
       | { kind: 'tags'; ids: string[]; add: string[]; remove: string[] },
     reader?: string,
   ): Promise<number> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      if (project.data.meta.id !== projectId)
-        throw new Error('The active project changed.');
-      const draft = new ProjectDraft(project);
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      if (workspace.data.meta.id !== workspaceId)
+        throw new Error('The active workspace changed.');
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       if (action.kind === 'saveFilter' || action.kind === 'deleteFilter') {
         const id = action.kind === 'saveFilter' ? action.filter.id : action.id;
@@ -643,7 +646,7 @@ export class SourceService {
         data.smartCollections = saved.sort((a, b) =>
           a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
         );
-        await this.commands.commit(project, draft);
+        await this.commands.commit(workspace, draft);
         return 1;
       }
       const ids = action.kind === 'renameTag' ? null : new Set(action.ids);
@@ -657,13 +660,13 @@ export class SourceService {
       if (action.kind === 'delete') {
         draft.deleteMany(selected);
         const files = await unreferencedAttachmentFiles(
-          project,
+          workspace,
           data,
           selected,
         );
         for (const { id } of selected)
-          this.commands.bumpSourceGeneration(projectId, id);
-        await this.commands.commit(project, draft, files, {
+          this.commands.bumpSourceGeneration(workspaceId, id);
+        await this.commands.commit(workspace, draft, files, {
           mutations: selected.map(({ id }) => ({
             type: 'source:deleted',
             sourceId: id,
@@ -722,7 +725,7 @@ export class SourceService {
         edited.updatedAt = now();
         validateSource(data, edited);
       }
-      await this.commands.commit(project, draft, [], {
+      await this.commands.commit(workspace, draft, [], {
         mutations: [...draft.upserts.values()].map((source) => ({
           type: 'source:upserted',
           source,
@@ -734,19 +737,19 @@ export class SourceService {
 
   deleteSource(id: string): Promise<void> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const source = draft.update(findById(data.sources, id, 'Source'));
       this.commands.bumpSourceGeneration(data.meta.id, source.id);
       draft.delete(id);
       const removedAttachments = await unreferencedAttachmentFiles(
-        project,
+        workspace,
         data,
         source,
       );
-      await this.commands.commit(project, draft, removedAttachments, {
+      await this.commands.commit(workspace, draft, removedAttachments, {
         mutations: [
           {
             type: 'source:deleted',

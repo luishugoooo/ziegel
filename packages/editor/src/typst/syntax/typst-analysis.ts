@@ -36,7 +36,7 @@ export interface TypstFileAnalysis {
   words: number;
   /** Non-body word count (headings, captions, footnotes, tables, titles, headers/footers). */
   otherWords: number;
-  /** Citation/reference candidates to resolve against project sources and document labels. */
+  /** Citation/reference candidates to resolve against workspace sources and document labels. */
   citations: TypstCitationRef[];
   /** Markup `<label>` definitions in this file. */
   labels: string[];
@@ -1133,7 +1133,7 @@ function detectTypstLanguageFromTokens(
 }
 
 function resolvePosixPath(baseFile: string, target: string): string {
-  // Leading `/` resolves against the project root (matching Tinymist `--root`).
+  // Leading `/` resolves against the workspace root (matching Tinymist `--root`).
   const parts = target.startsWith('/') ? [] : baseFile.split('/').slice(0, -1);
   for (const segment of target.replace(/^\//, '').split('/')) {
     if (!segment || segment === '.') continue;

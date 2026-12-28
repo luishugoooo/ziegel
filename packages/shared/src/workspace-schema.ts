@@ -9,15 +9,15 @@ import { isLegalFilenameSegment } from './paths.js';
 import {
   type Collection,
   extendedTextFields,
-  type ProjectData,
-  type ProjectFileData,
-  type ProjectMeta,
   type SourceAttachment,
   type SourceItem,
   sourceTypeLabels,
+  type WorkspaceData,
+  type WorkspaceFileData,
+  type WorkspaceMeta,
 } from './types.js';
 
-export const PROJECT_FORMAT_VERSION = 2;
+export const WORKSPACE_FORMAT_VERSION = 2;
 
 export const optionalSourceTextFields = [
   ...extendedTextFields,
@@ -59,14 +59,14 @@ const forbiddenSourceKeys = [
   'attachmentDocs',
 ] as const;
 
-export class UnsupportedProjectVersionError extends Error {
+export class UnsupportedWorkspaceVersionError extends Error {
   readonly version: number;
 
   constructor(version: number) {
     super(
-      `Unsupported project format version ${version} (expected ${PROJECT_FORMAT_VERSION}).`,
+      `Unsupported workspace format version ${version} (expected ${WORKSPACE_FORMAT_VERSION}).`,
     );
-    this.name = 'UnsupportedProjectVersionError';
+    this.name = 'UnsupportedWorkspaceVersionError';
     this.version = version;
   }
 }
@@ -102,13 +102,15 @@ export function stripUndefined<T>(value: T): T {
   return value;
 }
 
-export function isSupportedProjectVersion(
+export function isSupportedWorkspaceVersion(
   value: unknown,
-): value is typeof PROJECT_FORMAT_VERSION {
-  return value === PROJECT_FORMAT_VERSION;
+): value is typeof WORKSPACE_FORMAT_VERSION {
+  return value === WORKSPACE_FORMAT_VERSION;
 }
 
-export function isValidProjectMetaShape(value: unknown): value is ProjectMeta {
+export function isValidWorkspaceMetaShape(
+  value: unknown,
+): value is WorkspaceMeta {
   return (
     isPlainObject(value) &&
     typeof value.id === 'string' &&
@@ -121,9 +123,10 @@ export function isValidProjectMetaShape(value: unknown): value is ProjectMeta {
   );
 }
 
-export function isValidProjectMeta(value: unknown): value is ProjectMeta {
+export function isValidWorkspaceMeta(value: unknown): value is WorkspaceMeta {
   return (
-    isValidProjectMetaShape(value) && isSupportedProjectVersion(value.version)
+    isValidWorkspaceMetaShape(value) &&
+    isSupportedWorkspaceVersion(value.version)
   );
 }
 
@@ -172,14 +175,14 @@ export function isValidNoteCollectionIds(
   );
 }
 
-export function isValidProjectFileData(
+export function isValidWorkspaceFileData(
   value: unknown,
-  options?: { expectedProjectId?: string },
-): value is ProjectFileData {
-  if (!isPlainObject(value) || !isValidProjectMeta(value.meta)) return false;
+  options?: { expectedWorkspaceId?: string },
+): value is WorkspaceFileData {
+  if (!isPlainObject(value) || !isValidWorkspaceMeta(value.meta)) return false;
   if (
-    options?.expectedProjectId !== undefined &&
-    value.meta.id !== options.expectedProjectId
+    options?.expectedWorkspaceId !== undefined &&
+    value.meta.id !== options.expectedWorkspaceId
   ) {
     return false;
   }
@@ -191,19 +194,19 @@ export function isValidProjectFileData(
   );
 }
 
-export function assertValidProjectFileData(
+export function assertValidWorkspaceFileData(
   value: unknown,
-  options?: { expectedProjectId?: string },
-): ProjectFileData {
+  options?: { expectedWorkspaceId?: string },
+): WorkspaceFileData {
   if (
     isPlainObject(value) &&
-    isValidProjectMetaShape(value.meta) &&
-    !isSupportedProjectVersion(value.meta.version)
+    isValidWorkspaceMetaShape(value.meta) &&
+    !isSupportedWorkspaceVersion(value.meta.version)
   ) {
-    throw new UnsupportedProjectVersionError(value.meta.version);
+    throw new UnsupportedWorkspaceVersionError(value.meta.version);
   }
-  if (!isValidProjectFileData(value, options)) {
-    throw new Error('Invalid Ziegel project.');
+  if (!isValidWorkspaceFileData(value, options)) {
+    throw new Error('Invalid Ziegel workspace.');
   }
   return value;
 }
@@ -320,7 +323,7 @@ export function isValidSourceItem(
   );
 }
 
-export function assertUniqueProjectSources(
+export function assertUniqueWorkspaceSources(
   sources: readonly SourceItem[],
 ): void {
   const sourceIds = new Set<string>();
@@ -340,8 +343,8 @@ export function assertUniqueProjectSources(
   }
 }
 
-export function isValidProjectData(value: unknown): value is ProjectData {
-  if (!isValidProjectFileData(value)) return false;
+export function isValidWorkspaceData(value: unknown): value is WorkspaceData {
+  if (!isValidWorkspaceFileData(value)) return false;
   const sources = (value as unknown as Record<string, unknown>).sources;
   if (!isDenseArray(sources)) return false;
   const ids = new Set<string>();

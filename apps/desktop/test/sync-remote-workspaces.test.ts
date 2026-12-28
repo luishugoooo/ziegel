@@ -5,7 +5,7 @@ import {
   decodeFrame,
   encodeFrame,
   type Frame,
-  type HostedProject,
+  type HostedWorkspace,
   LORO_BINARY_FORMAT_VERSION,
   META_DOC_ID,
   WIRE_PROTOCOL_VERSION,
@@ -35,25 +35,25 @@ interface MockDocUpdate {
 
 function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
   const supportPatchMe = options?.supportPatchMe ?? true;
-  const projects = new Map<string, HostedProject>();
+  const workspaces = new Map<string, HostedWorkspace>();
   const docUpdates = new Map<string, Map<string, MockDocUpdate[]>>();
   const tickets = new Map<string, string>();
   let currentUser = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
   let pendingEmailChange: { email: string; code: string } | undefined;
   const takenEmails = new Set(['taken@example.com']);
   const sockets = new Set<{
-    ws: Bun.ServerWebSocket<{ projectId: string }>;
-    projectId: string;
+    ws: Bun.ServerWebSocket<{ workspaceId: string }>;
+    workspaceId: string;
     subscribed: Set<string>;
   }>();
   let listCalls = 0;
   let createCalls = 0;
 
-  const ensureDoc = (projectId: string, docId: string) => {
-    let byDoc = docUpdates.get(projectId);
+  const ensureDoc = (workspaceId: string, docId: string) => {
+    let byDoc = docUpdates.get(workspaceId);
     if (!byDoc) {
       byDoc = new Map();
-      docUpdates.set(projectId, byDoc);
+      docUpdates.set(workspaceId, byDoc);
     }
     let updates = byDoc.get(docId);
     if (!updates) {
@@ -63,17 +63,17 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
     return updates;
   };
 
-  const server = Bun.serve<{ projectId: string }>({
+  const server = Bun.serve<{ workspaceId: string }>({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(request, server) {
       const url = new URL(request.url);
       if (url.pathname === '/v1/ws') {
         const ticket = url.searchParams.get('ticket') ?? '';
-        const projectId = tickets.get(ticket);
-        if (!projectId) return new Response('Unauthorized', { status: 401 });
+        const workspaceId = tickets.get(ticket);
+        if (!workspaceId) return new Response('Unauthorized', { status: 401 });
         tickets.delete(ticket);
-        if (server.upgrade(request, { data: { projectId } })) return;
+        if (server.upgrade(request, { data: { workspaceId } })) return;
         return new Response('Upgrade failed', { status: 400 });
       }
       if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
@@ -171,29 +171,29 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
         return Response.json(currentUser);
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
-        const body = (await request.json()) as { projectId: string };
-        if (!projects.has(body.projectId)) {
+        const body = (await request.json()) as { workspaceId: string };
+        if (!workspaces.has(body.workspaceId)) {
           return Response.json(
-            { code: 'not_found', message: 'Project not found' },
+            { code: 'not_found', message: 'Workspace not found' },
             { status: 404 },
           );
         }
         const ticket = crypto.randomUUID();
-        tickets.set(ticket, body.projectId);
+        tickets.set(ticket, body.workspaceId);
         return Response.json({
           ticket,
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         });
       }
-      if (url.pathname === '/v1/projects' && request.method === 'GET') {
+      if (url.pathname === '/v1/workspaces' && request.method === 'GET') {
         listCalls++;
-        return Response.json({ projects: [...projects.values()] });
+        return Response.json({ workspaces: [...workspaces.values()] });
       }
-      if (url.pathname === '/v1/projects' && request.method === 'POST') {
+      if (url.pathname === '/v1/workspaces' && request.method === 'POST') {
         createCalls++;
         const body = (await request.json()) as { name: string };
         const now = new Date(Date.now() + createCalls * 1000).toISOString();
-        const project: HostedProject = {
+        const workspace: HostedWorkspace = {
           id: `remote-${createCalls}`,
           name: body.name,
           role: 'owner',
@@ -202,22 +202,22 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
           encryption: 'none',
           syncAvailability: 'active',
         };
-        projects.set(project.id, project);
-        return Response.json(project);
+        workspaces.set(workspace.id, workspace);
+        return Response.json(workspace);
       }
-      const projectMatch = /^\/v1\/projects\/([^/]+)$/.exec(url.pathname);
-      if (projectMatch) {
-        const id = decodeURIComponent(projectMatch[1]);
-        const project = projects.get(id);
-        if (!project) {
+      const workspaceMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
+      if (workspaceMatch) {
+        const id = decodeURIComponent(workspaceMatch[1]);
+        const workspace = workspaces.get(id);
+        if (!workspace) {
           return Response.json(
-            { code: 'not_found', message: 'Project not found' },
+            { code: 'not_found', message: 'Workspace not found' },
             { status: 404 },
           );
         }
-        if (request.method === 'GET') return Response.json(project);
+        if (request.method === 'GET') return Response.json(workspace);
         if (request.method === 'DELETE') {
-          projects.delete(id);
+          workspaces.delete(id);
           return new Response(null, { status: 204 });
         }
       }
@@ -230,7 +230,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
       open(ws) {
         sockets.add({
           ws,
-          projectId: ws.data.projectId,
+          workspaceId: ws.data.workspaceId,
           subscribed: new Set(),
         });
       },
@@ -249,14 +249,14 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
         const frame = decodeFrame(bytes);
         const send = (out: Frame) => ws.send(encodeFrame(out));
         if (frame.type === 'hello') {
-          const project = projects.get(client.projectId);
+          const workspace = workspaces.get(client.workspaceId);
           send({
             type: 'welcome',
-            projectId: client.projectId,
+            workspaceId: client.workspaceId,
             wireVersion: WIRE_PROTOCOL_VERSION,
             loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
             historyGeneration: 'test-generation',
-            role: project?.role ?? 'owner',
+            role: workspace?.role ?? 'owner',
             serverTime: Date.now(),
             limits: {
               maxFrameBytes: 4 * 1024 * 1024,
@@ -265,7 +265,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
           });
         } else if (frame.type === 'subscribe') {
           client.subscribed.add(frame.docId);
-          const updates = ensureDoc(client.projectId, frame.docId);
+          const updates = ensureDoc(client.workspaceId, frame.docId);
           for (const update of updates) {
             if (update.seq > frame.afterSeq) {
               send({
@@ -283,7 +283,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             highWaterSeq: updates.at(-1)?.seq ?? 0,
           });
         } else if (frame.type === 'update') {
-          const updates = ensureDoc(client.projectId, frame.docId);
+          const updates = ensureDoc(client.workspaceId, frame.docId);
           let record = updates.find(
             (item) => item.clientOpId === frame.clientOpId,
           );
@@ -304,7 +304,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             });
             for (const peer of sockets) {
               if (
-                peer.projectId === client.projectId &&
+                peer.workspaceId === client.workspaceId &&
                 peer.subscribed.has(frame.docId)
               ) {
                 peer.ws.send(broadcast);
@@ -329,30 +329,30 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
 
   return {
     url: `http://127.0.0.1:${server.port}`,
-    projects,
+    workspaces,
     get listCalls() {
       return listCalls;
     },
-    async waitForMeta(projectId: string) {
+    async waitForMeta(workspaceId: string) {
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline) {
-        if ((docUpdates.get(projectId)?.get(META_DOC_ID)?.length ?? 0) > 0)
+        if ((docUpdates.get(workspaceId)?.get(META_DOC_ID)?.length ?? 0) > 0)
           return;
         await Bun.sleep(20);
       }
-      throw new Error(`Timed out waiting for meta doc for ${projectId}`);
+      throw new Error(`Timed out waiting for meta doc for ${workspaceId}`);
     },
   };
 }
 
 async function makeDevice(root: string, name: string, endpointUrl: string) {
   const registryDir = join(root, name);
-  const projectsDir = join(registryDir, 'projects');
+  const workspacesDir = join(registryDir, 'workspaces');
   const accounts: SyncAccount[] = [];
   const notifications: SyncNotificationEvent[] = [];
   const { manager, settings, authStore, sync } = createSyncHarness(
     registryDir,
-    projectsDir,
+    workspacesDir,
     {
       endpointOverride: endpointUrl,
       onAccount: (account) => accounts.push(account),
@@ -360,7 +360,7 @@ async function makeDevice(root: string, name: string, endpointUrl: string) {
     },
   );
   cleanups.push(async () => {
-    await manager.closeProject();
+    await manager.closeWorkspace();
     await sync.dispose();
   });
   return {
@@ -370,18 +370,18 @@ async function makeDevice(root: string, name: string, endpointUrl: string) {
     sync,
     accounts,
     notifications,
-    projectsDir,
+    workspacesDir,
   };
 }
 
-describe('remote synced project discovery & opening across devices', () => {
-  test('listRemoteProjects returns empty when signed out and emits account updates on auth changes', async () => {
+describe('remote synced workspace discovery & opening across devices', () => {
+  test('listRemoteWorkspaces returns empty when signed out and emits account updates on auth changes', async () => {
     const server = startMockSyncServer();
     const root = await makeTempDir('ziegel-remote-auth-');
     const device = await makeDevice(root, 'device-a', server.url);
 
     // Signed out -> no HTTP request, empty list
-    expect(await device.sync.listRemoteProjects()).toEqual([]);
+    expect(await device.sync.listRemoteWorkspaces()).toEqual([]);
     expect(server.listCalls).toBe(0);
 
     // Sign in emits onAccount with user
@@ -401,7 +401,7 @@ describe('remote synced project discovery & opening across devices', () => {
     expect(device.accounts.at(-1)?.user).toBeUndefined();
   });
 
-  test('synced projects created on device A appear on device B, open cleanly, and deduplicate locally', async () => {
+  test('synced workspaces created on device A appear on device B, open cleanly, and deduplicate locally', async () => {
     const server = startMockSyncServer();
     const root = await makeTempDir('ziegel-remote-sync-');
     const deviceA = await makeDevice(root, 'device-a', server.url);
@@ -410,76 +410,79 @@ describe('remote synced project discovery & opening across devices', () => {
     await deviceA.sync.verifyOtp('ada@example.com', '123456');
     await deviceB.sync.verifyOtp('ada@example.com', '123456');
 
-    // Create an unsynced local project on Device B to verify peekConfig doesn't mutate it
-    const localOnly = await deviceB.manager.createManagedProject('Local Only');
-    await deviceB.manager.closeProject();
+    // Create an unsynced local workspace on Device B to verify peekConfig doesn't mutate it
+    const localOnly =
+      await deviceB.manager.createManagedWorkspace('Local Only');
+    await deviceB.manager.closeWorkspace();
 
-    // Create two synced projects on Device A
-    const first = await deviceA.manager.createManagedProject('Alpha Study');
+    // Create two synced workspaces on Device A
+    const first = await deviceA.manager.createManagedWorkspace('Alpha Study');
     await deviceA.manager.createNote('notes/intro.md', '# Intro\nFrom A');
-    const hostedAlpha = await deviceA.sync.shareActiveProject();
+    const hostedAlpha = await deviceA.sync.shareActiveWorkspace();
     await server.waitForMeta(hostedAlpha.id);
 
-    const second = await deviceA.manager.createManagedProject('Beta Paper');
-    const hostedBeta = await deviceA.sync.shareActiveProject();
+    const second = await deviceA.manager.createManagedWorkspace('Beta Paper');
+    const hostedBeta = await deviceA.sync.shareActiveWorkspace();
     await server.waitForMeta(hostedBeta.id);
 
-    // Device A already has both locally (active Beta + inactive recent Alpha) -> 0 remote-only projects
-    expect(await deviceA.sync.listRemoteProjects()).toEqual([]);
+    // Device A already has both locally (active Beta + inactive recent Alpha) -> 0 remote-only workspaces
+    expect(await deviceA.sync.listRemoteWorkspaces()).toEqual([]);
 
-    // Device B sees both remote projects, newest first (Beta before Alpha)
-    const remoteOnB = await deviceB.sync.listRemoteProjects();
-    expect(remoteOnB.map((project) => project.id)).toEqual([
+    // Device B sees both remote workspaces, newest first (Beta before Alpha)
+    const remoteOnB = await deviceB.sync.listRemoteWorkspaces();
+    expect(remoteOnB.map((workspace) => workspace.id)).toEqual([
       hostedBeta.id,
       hostedAlpha.id,
     ]);
-    // Unsynced project on Device B was not touched by peekConfig
+    // Unsynced workspace on Device B was not touched by peekConfig
     expect(existsSync(join(localOnly.path, '.ziegel/sync'))).toBe(false);
 
     // Device B opens Alpha Study directly without an invite token
-    const openedAlpha = await deviceB.sync.openRemoteProject({
-      remoteProjectId: hostedAlpha.id,
+    const openedAlpha = await deviceB.sync.openRemoteWorkspace({
+      remoteWorkspaceId: hostedAlpha.id,
     });
-    expect(openedAlpha.project.meta.id).toBe(first.project.meta.id);
-    expect(openedAlpha.project.meta.name).toBe('Alpha Study');
+    expect(openedAlpha.workspace.meta.id).toBe(first.workspace.meta.id);
+    expect(openedAlpha.workspace.meta.name).toBe('Alpha Study');
     expect(await deviceB.manager.readNote('notes/intro.md')).toBe(
       '# Intro\nFrom A',
     );
-    expect(deviceB.sync.getStatus().remoteProjectId).toBe(hostedAlpha.id);
+    expect(deviceB.sync.getStatus().remoteWorkspaceId).toBe(hostedAlpha.id);
 
     // Alpha is now local on Device B -> only Beta remains in remote-only list
-    const remainingOnB = await deviceB.sync.listRemoteProjects();
-    expect(remainingOnB.map((project) => project.id)).toEqual([hostedBeta.id]);
+    const remainingOnB = await deviceB.sync.listRemoteWorkspaces();
+    expect(remainingOnB.map((workspace) => workspace.id)).toEqual([
+      hostedBeta.id,
+    ]);
 
-    // Opening Alpha again via openRemoteProject reuses the existing local folder instead of cloning a duplicate
-    await deviceB.manager.closeProject();
-    const reopenedAlpha = await deviceB.sync.openRemoteProject({
-      remoteProjectId: hostedAlpha.id,
+    // Opening Alpha again via openRemoteWorkspace reuses the existing local folder instead of cloning a duplicate
+    await deviceB.manager.closeWorkspace();
+    const reopenedAlpha = await deviceB.sync.openRemoteWorkspace({
+      remoteWorkspaceId: hostedAlpha.id,
     });
     expect(reopenedAlpha.path).toBe(openedAlpha.path);
-    expect(reopenedAlpha.project.meta.id).toBe(first.project.meta.id);
+    expect(reopenedAlpha.workspace.meta.id).toBe(first.workspace.meta.id);
 
-    // Unlinking Alpha on Device B makes it reappear as a remote project
-    await deviceB.sync.unlinkActiveProject();
-    const afterUnlink = await deviceB.sync.listRemoteProjects();
-    expect(afterUnlink.map((project) => project.id)).toEqual([
+    // Unlinking Alpha on Device B makes it reappear as a remote workspace
+    await deviceB.sync.unlinkActiveWorkspace();
+    const afterUnlink = await deviceB.sync.listRemoteWorkspaces();
+    expect(afterUnlink.map((workspace) => workspace.id)).toEqual([
       hostedBeta.id,
       hostedAlpha.id,
     ]);
 
-    // A local project linked to a different server endpoint does not mask a remote project
+    // A local workspace linked to a different server endpoint does not mask a remote workspace
     const storage = new DiskSyncStorage(localOnly.path);
     await storage.saveConfig({
-      remoteProjectId: hostedBeta.id,
+      remoteWorkspaceId: hostedBeta.id,
       endpointUrl: 'https://other-sync.example',
       role: 'owner',
       blobPolicy: 'lazy',
     });
-    const withDifferentEndpoint = await deviceB.sync.listRemoteProjects();
-    expect(withDifferentEndpoint.map((project) => project.id)).toContain(
+    const withDifferentEndpoint = await deviceB.sync.listRemoteWorkspaces();
+    expect(withDifferentEndpoint.map((workspace) => workspace.id)).toContain(
       hostedBeta.id,
     );
-    expect(second.project.meta.name).toBe('Beta Paper');
+    expect(second.workspace.meta.name).toBe('Beta Paper');
   });
 
   test('updateNickname persists custom nickname, resets to email default, and surfaces server errors', async () => {
@@ -671,7 +674,7 @@ describe('remote synced project discovery & opening across devices', () => {
     }
   });
 
-  test('deleteActiveProject and deleteRemoteProject remove hosted projects from server and detach locally', async () => {
+  test('deleteActiveWorkspace and deleteRemoteWorkspace remove hosted workspaces from server and detach locally', async () => {
     const server = startMockSyncServer();
     const root = await makeTempDir('ziegel-remote-delete-');
     const deviceA = await makeDevice(root, 'device-a', server.url);
@@ -680,32 +683,36 @@ describe('remote synced project discovery & opening across devices', () => {
     await deviceA.sync.verifyOtp('ada@example.com', '123456');
     await deviceB.sync.verifyOtp('ada@example.com', '123456');
 
-    await deviceA.manager.createManagedProject('Alpha Study');
+    await deviceA.manager.createManagedWorkspace('Alpha Study');
     await deviceA.manager.createNote('notes/keep.md', '# Keep locally');
-    const hostedAlpha = await deviceA.sync.shareActiveProject();
+    const hostedAlpha = await deviceA.sync.shareActiveWorkspace();
     await server.waitForMeta(hostedAlpha.id);
 
-    await deviceA.manager.createManagedProject('Beta Paper');
-    const hostedBeta = await deviceA.sync.shareActiveProject();
+    await deviceA.manager.createManagedWorkspace('Beta Paper');
+    const hostedBeta = await deviceA.sync.shareActiveWorkspace();
     await server.waitForMeta(hostedBeta.id);
 
     expect(
-      (await deviceB.sync.listRemoteProjects()).map((project) => project.id),
+      (await deviceB.sync.listRemoteWorkspaces()).map(
+        (workspace) => workspace.id,
+      ),
     ).toEqual([hostedBeta.id, hostedAlpha.id]);
 
-    // Delete active project (Beta) on device A: detaches locally and removes from server
-    await deviceA.sync.deleteActiveProject();
+    // Delete active workspace (Beta) on device A: detaches locally and removes from server
+    await deviceA.sync.deleteActiveWorkspace();
     expect(deviceA.sync.getStatus().state).toBe('unlinked');
-    expect(deviceA.sync.getStatus().remoteProjectId).toBeUndefined();
-    expect((await deviceA.manager.getActiveProject())?.project.meta.name).toBe(
-      'Beta Paper',
-    );
+    expect(deviceA.sync.getStatus().remoteWorkspaceId).toBeUndefined();
     expect(
-      (await deviceB.sync.listRemoteProjects()).map((project) => project.id),
+      (await deviceA.manager.getActiveWorkspace())?.workspace.meta.name,
+    ).toBe('Beta Paper');
+    expect(
+      (await deviceB.sync.listRemoteWorkspaces()).map(
+        (workspace) => workspace.id,
+      ),
     ).toEqual([hostedAlpha.id]);
 
-    // Delete remote-only project (Alpha) from device B without cloning it
-    await deviceB.sync.deleteRemoteProject(hostedAlpha.id);
-    expect(await deviceB.sync.listRemoteProjects()).toEqual([]);
+    // Delete remote-only workspace (Alpha) from device B without cloning it
+    await deviceB.sync.deleteRemoteWorkspace(hostedAlpha.id);
+    expect(await deviceB.sync.listRemoteWorkspaces()).toEqual([]);
   });
 });

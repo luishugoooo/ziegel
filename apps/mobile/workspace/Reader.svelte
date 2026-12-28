@@ -41,13 +41,13 @@
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
   import { pdfSource } from './pdf-ranges';
   import { clamp, rotate, turnRect } from './geometry';
-  import type { Project } from './project';
+  import type { Workspace } from './workspace';
   import Tool from './Tool.svelte';
   import type { Mode } from './Page.svelte';
   import Page from './Page.svelte';
   import Swatches from './Swatches.svelte';
   interface Props {
-    project: Project;
+    workspace: Workspace;
     source: SourceItem;
     attachment: SourceAttachment;
     jump?: Jump;
@@ -102,7 +102,7 @@
         } satisfies PdfHighlightAnchor,
       };
   }
-  let { project, source, attachment, jump, annotate }: Props = $props();
+  let { workspace, source, attachment, jump, annotate }: Props = $props();
   const hash = $derived(attachment.sha256);
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
@@ -131,7 +131,7 @@
   let scroll = $state.raw<HTMLDivElement | null>(null);
   let stack = $state.raw<HTMLDivElement | null>(null);
   let saved = $state.raw(
-    untrack(() => project.positions[hash] ?? { page: 1, at: Date.now(), fraction: 0 }),
+    untrack(() => workspace.positions[hash] ?? { page: 1, at: Date.now(), fraction: 0 }),
   );
   const first = $derived(pages.get(1));
   const width = $derived(Math.max(1, (size - 24) * zoom));
@@ -144,7 +144,7 @@
     const node = stack?.children[page - 1] as HTMLElement | undefined;
     if (node && scroll) scroll.scrollTop = node.offsetTop + node.offsetHeight * fraction;
   };
-  const writable = $derived($project.writable);
+  const writable = $derived($workspace.writable);
   $effect(() => {
     void attempt;
     const abort = new AbortController();
@@ -172,7 +172,7 @@
       pages = new Map();
       visible = new Set();
       outline = [];
-      const input = await pdfSource(project.ref.id, hash, abort.signal, fail);
+      const input = await pdfSource(workspace.ref.id, hash, abort.signal, fail);
       abort.signal.throwIfAborted();
       // A WebView with an opaque origin cannot import the worker through
       // PDF.js's cross-origin wrapper. Start the bundled worker directly.
@@ -196,7 +196,7 @@
       void doc
         .getPageLabels()
         .then((labels) => {
-          if (!abort.signal.aborted) project.setPageLabels(hash, labels);
+          if (!abort.signal.aborted) workspace.setPageLabels(hash, labels);
         })
         .catch(() => {});
       // Malformed bookmarks should not take down a readable document.
@@ -309,7 +309,7 @@
     const timer = setTimeout(
       () =>
         void search().catch((e) => {
-          if (!cancelled) project.fail(e);
+          if (!cancelled) workspace.fail(e);
         }),
       300,
     );
@@ -386,7 +386,7 @@
     let timer: ReturnType<typeof setTimeout>;
     function record() {
       const p = saved;
-      if (p) project.position(hash, p.page, p.fraction);
+      if (p) workspace.position(hash, p.page, p.fraction);
     }
     const onScroll = () => {
       const list = stack;
@@ -500,13 +500,13 @@
     return () => document.removeEventListener('selectionchange', changed);
   });
   function change(h: SourceHighlight, remove = false) {
-    project.highlight(source, h, remove);
+    workspace.highlight(source, h, remove);
     undo = [...undo.slice(-49), { h, remove }];
     redo = [];
   }
   function add(anchor: PdfHighlightAnchor, text = '', comment = false) {
     const date = new Date().toISOString();
-    const user = project.session?.user;
+    const user = workspace.session?.user;
     const h: SourceHighlight = {
       id: crypto.randomUUID(),
       sourceId: source.id,
@@ -530,7 +530,7 @@
     const removing = back ? !entry.remove : entry.remove;
     if (Boolean(currentMark) === removing) {
       if (currentMark) entry.h = currentMark;
-      project.highlight(source, entry.h, removing);
+      workspace.highlight(source, entry.h, removing);
     }
     if (back) {
       undo = list.slice(0, -1);

@@ -38,8 +38,8 @@
     quickOpen?: boolean;
     commands: PaletteCommand[];
   } = $props();
-  let snapshot = $derived(workbench.project.snapshot);
-  let projectId = $derived(snapshot?.project.meta.id);
+  let snapshot = $derived(workbench.workspace.snapshot);
+  let workspaceId = $derived(snapshot?.workspace.meta.id);
   let search = $state("");
   let selectedValue = $state("");
   let pointerSelectionDisabled = $state(true);
@@ -86,9 +86,9 @@
       ? search.trimStart().slice(1).trim()
       : prefixQuery,
   );
-  let searchScope = $derived({ projectId, prefix });
+  let searchScope = $derived({ workspaceId, prefix });
   let searchEnabled = $derived(
-    open && !quickOpen && !actionsOnly && !!projectId && trimmed.length >= 2 && !!prefixQuery,
+    open && !quickOpen && !actionsOnly && !!workspaceId && trimmed.length >= 2 && !!prefixQuery,
   );
   let hits = $state.raw<{ scope: typeof searchScope; items: SearchHit[] }>();
   let searching = $state(false);
@@ -127,26 +127,26 @@
           ),
         ),
   );
-  let projects = $derived(
+  let workspaces = $derived(
     quickOpen || actionsOnly || prefix
       ? []
-      : workbench.project.recentProjects.filter(
+      : workbench.workspace.recentWorkspaces.filter(
           (entry) =>
-            entry.id !== projectId &&
+            entry.id !== workspaceId &&
             matches(words, `${entry.name} ${entry.path}`),
         ),
   );
-  let remoteProjects = $derived(
+  let remoteWorkspaces = $derived(
     quickOpen || actionsOnly || prefix
       ? []
-      : workbench.remoteProjects.filter((entry) =>
+      : workbench.remoteWorkspaces.filter((entry) =>
           matches(words, `${entry.name} synced cloud`),
         ),
   );
   let sources = $derived(
     actionsOnly || prefix
       ? []
-      : (snapshot?.project.sources ?? []).filter((source) =>
+      : (snapshot?.workspace.sources ?? []).filter((source) =>
           matches(
             words,
             `${source.title} ${source.citekey} ${authorYear(source)}`,
@@ -177,16 +177,16 @@
   });
   let selectableValues = $derived([
     ...filteredCommands.map((item) => `cmd:${item.label}`),
-    ...projects.map((entry) => `project:${entry.id}`),
-    ...remoteProjects
+    ...workspaces.map((entry) => `workspace:${entry.id}`),
+    ...remoteWorkspaces
       .filter((entry) => entry.syncAvailability !== "billing_paused")
-      .map((entry) => `remote-project:${entry.id}`),
+      .map((entry) => `remote-workspace:${entry.id}`),
     ...visibleSources.map((source) => `source:${source.id}`),
     ...notes.map((note) => `note:${note.path}`),
     ...typstFiles.map((file) => `typst:${file.path}`),
     ...hitGroups.flatMap((group) => group.items.map((hit) => `hit:${hit.id}`)),
   ]);
-  let hasResults = $derived(selectableValues.length > 0 || remoteProjects.length > 0);
+  let hasResults = $derived(selectableValues.length > 0 || remoteWorkspaces.length > 0);
 
   $effect.pre(() => {
     if (open) {
@@ -198,7 +198,7 @@
       pointerSelectionDisabled = true;
       lastPointer = null;
       untrack(() => {
-        void workbench.refreshRemoteProjects();
+        void workbench.refreshRemoteWorkspaces();
       });
     }
   });
@@ -234,7 +234,7 @@
     let live = true;
     searching = true;
     const timer = setTimeout(async () => {
-      const items = await window.ziegel.projects.search(query, queryZones).catch(() => []);
+      const items = await window.ziegel.workspaces.search(query, queryZones).catch(() => []);
       if (live) {
         hits = { scope, items };
         searching = false;
@@ -279,7 +279,7 @@
         { preview: true },
       );
     } else if (hit.sourceId) {
-      const source = snapshot?.project.sources.find(
+      const source = snapshot?.workspace.sources.find(
         ({ id }) => id === hit.sourceId,
       );
       if (source?.attachments.length)
@@ -438,7 +438,7 @@
             {/if}
           {:else}
             <span
-              >{quickOpen ? "No files in this project yet" : "No matches"}</span
+              >{quickOpen ? "No files in this workspace yet" : "No matches"}</span
             >
           {/if}
         </div>
@@ -468,20 +468,20 @@
         </Command.Group>
       {/if}
 
-      {#if projects.length || remoteProjects.length}
+      {#if workspaces.length || remoteWorkspaces.length}
         <Command.Group class={groupClass}>
           <Command.GroupHeading class={headingClass}
-            >Projects</Command.GroupHeading
+            >Workspaces</Command.GroupHeading
           >
-          {#each projects as entry (entry.id)}
+          {#each workspaces as entry (entry.id)}
             <Command.Item
-              value={`project:${entry.id}`}
+              value={`workspace:${entry.id}`}
               class={row}
               onSelect={() =>
                 void choose(
                   () =>
-                    void workbench.project.changeProject(() =>
-                      window.ziegel.projects.openRecent(entry.id),
+                    void workbench.workspace.changeWorkspace(() =>
+                      window.ziegel.workspaces.openRecent(entry.id),
                     ),
                 )}
             >
@@ -496,15 +496,15 @@
               {/if}
             </Command.Item>
           {/each}
-          {#each remoteProjects as entry (entry.id)}
+          {#each remoteWorkspaces as entry (entry.id)}
             {const billingPaused = $derived(entry.syncAvailability === 'billing_paused')}
             <Command.Item
-              value={`remote-project:${entry.id}`}
+              value={`remote-workspace:${entry.id}`}
               disabled={billingPaused}
               class={row}
               onSelect={() => {
                 if (!billingPaused) {
-                  void choose(() => void workbench.openRemoteProject(entry.id));
+                  void choose(() => void workbench.openRemoteWorkspace(entry.id));
                 }
               }}
             >

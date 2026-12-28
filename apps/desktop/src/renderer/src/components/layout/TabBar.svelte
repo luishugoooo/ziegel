@@ -70,14 +70,14 @@
 
   function labelParts(tab: OpenTab): { dir: string; text: string } {
     if ('sourceId' in tab) {
-      const source = workbench.project.sourcesById.get(tab.sourceId);
+      const source = workbench.workspace.sourcesById.get(tab.sourceId);
       const file = source && sourceAttachment(source, tab.attachmentSha256);
       const name = source && file && secondaryAttachmentName(source, file);
       if (tab.kind === 'reader' && name) return { dir: '', text: name };
       return {
         dir: '',
         text:
-          workbench.project.sourcesById.get(tab.sourceId)?.title ??
+          workbench.workspace.sourcesById.get(tab.sourceId)?.title ??
           'Source removed',
       };
     }
@@ -85,7 +85,7 @@
       return {
         dir: '',
         text:
-          workbench.project.notesByPath.get(tab.notePath)?.title ??
+          workbench.workspace.notesByPath.get(tab.notePath)?.title ??
           tab.notePath.split('/').at(-1) ??
           tab.notePath,
       };
@@ -206,17 +206,17 @@
 
   function revealActionFor(tab: OpenTab): (() => void) | null {
     if (tab.kind === 'note') {
-      return () => void workbench.project.run(() => window.ziegel.notes.reveal(tab.notePath));
+      return () => void workbench.workspace.run(() => window.ziegel.notes.reveal(tab.notePath));
     }
     if (tab.kind === 'reader' || tab.kind === 'source') {
-      const source = workbench.project.sourcesById.get(tab.sourceId);
+      const source = workbench.workspace.sourcesById.get(tab.sourceId);
       if (!source?.attachments.length) return null;
       return () =>
-        void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId, tab.attachmentSha256));
+        void workbench.workspace.run(() => window.ziegel.sources.revealAttachment(tab.sourceId, tab.attachmentSha256));
     }
     if ('filePath' in tab) {
       return () =>
-        void workbench.project.run(() => window.ziegel.typst.reveal(tab.filePath));
+        void workbench.workspace.run(() => window.ziegel.typst.reveal(tab.filePath));
     }
     return null;
   }
@@ -265,7 +265,7 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {const active = $derived(tab.id === pane.activeId)}
-        {const tabSource = $derived(tab.kind === 'reader' ? workbench.project.sourcesById.get(tab.sourceId) : undefined)}
+        {const tabSource = $derived(tab.kind === 'reader' ? workbench.workspace.sourcesById.get(tab.sourceId) : undefined)}
         {const Icon = $derived(tab.kind === 'reader' && tabSource && sourceAttachment(tabSource, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind])}
         {const parts = $derived(labelParts(tab))}
         {const revealAction = $derived(revealActionFor(tab))}

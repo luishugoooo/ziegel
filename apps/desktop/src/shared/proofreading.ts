@@ -19,17 +19,17 @@ export interface DocumentProofreading {
   ignored?: string[];
 }
 
-export interface ProjectProofreading {
+export interface WorkspaceProofreading {
   words?: string[];
   documents?: Record<string, DocumentProofreading>;
 }
 
 export interface DocumentScope {
-  projectId: string;
+  workspaceId: string;
   path: string;
 }
 
-export type DictionaryScope = { projectId?: string; path?: string };
+export type DictionaryScope = { workspaceId?: string; path?: string };
 export type ProofreadingChange =
   | { kind: 'english'; value: English }
   | {
@@ -63,13 +63,13 @@ export function declaredLanguage(
 export function documentProofreading(
   state: Pick<
     import('./ipc').SpellcheckState,
-    'projects' | 'english' | 'activeLanguages'
+    'workspaces' | 'english' | 'activeLanguages'
   >,
   scope: DocumentScope,
   declaration?: string | null,
 ) {
-  const project = state.projects[scope.projectId];
-  const document = project?.documents?.[scope.path];
+  const workspace = state.workspaces[scope.workspaceId];
+  const document = workspace?.documents?.[scope.path];
   const selection = document?.language ?? 'auto';
   const normalizedDeclaration = declaration?.trim() || undefined;
   const declared = declaredLanguage(normalizedDeclaration, state.english);
@@ -96,7 +96,7 @@ export function documentProofreading(
         : selection === 'off'
           ? undefined
           : selection,
-    words: project?.words ?? [],
+    words: workspace?.words ?? [],
     ignored: document?.ignored ?? [],
   };
 }

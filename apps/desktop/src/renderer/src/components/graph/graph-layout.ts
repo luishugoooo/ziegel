@@ -109,7 +109,7 @@ export function scopeGraph(
   graph: VisualCitationGraph,
   options: GraphFilterOptions,
 ) {
-  const projects = new Set<string>();
+  const workspaces = new Set<string>();
   const external = new Set<string>();
   for (const node of graph.nodes) {
     if (node.kind === 'external') external.add(node.id);
@@ -117,7 +117,7 @@ export function scopeGraph(
       !options.collectionId ||
       node.collectionIds.includes(options.collectionId)
     ) {
-      projects.add(node.id);
+      workspaces.add(node.id);
     }
   }
 
@@ -125,16 +125,16 @@ export function scopeGraph(
   const mentions = new Map<string, number>();
   const edges = graph.edges.filter((edge) => {
     const { from, to } = edge;
-    if (projects.has(from) && projects.has(to)) return true;
+    if (workspaces.has(from) && workspaces.has(to)) return true;
     if (external.has(from) && external.has(to)) return true;
-    const outgoing = projects.has(from);
-    const project = outgoing ? from : to;
+    const outgoing = workspaces.has(from);
+    const workspace = outgoing ? from : to;
     const other = outgoing ? to : from;
-    if (!projects.has(project) || !external.has(other)) {
+    if (!workspaces.has(workspace) || !external.has(other)) {
       // An imported paper can still be selected in a collection it hasn't joined.
       return (
-        (from === options.pinnedNodeId && projects.has(to)) ||
-        (to === options.pinnedNodeId && projects.has(from))
+        (from === options.pinnedNodeId && workspaces.has(to)) ||
+        (to === options.pinnedNodeId && workspaces.has(from))
       );
     }
     if (options.roleFilter === (outgoing ? 'derivative' : 'prior'))
@@ -144,14 +144,14 @@ export function scopeGraph(
       connected = new Set();
       links.set(other, connected);
     }
-    connected.add(project);
+    connected.add(workspace);
     mentions.set(other, (mentions.get(other) ?? 0) + edge.localMentionCount);
     return true;
   });
 
   const nodes = graph.nodes.filter(
     ({ id }) =>
-      projects.has(id) || links.has(id) || id === options.pinnedNodeId,
+      workspaces.has(id) || links.has(id) || id === options.pinnedNodeId,
   );
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const scopedEdges = edges.filter(
@@ -161,12 +161,12 @@ export function scopeGraph(
   for (const [id, connected] of links) scopedDegreeById.set(id, connected.size);
   for (const { from, to } of scopedEdges) {
     for (const id of [from, to]) {
-      if (projects.has(id))
+      if (workspaces.has(id))
         scopedDegreeById.set(id, (scopedDegreeById.get(id) ?? 0) + 1);
     }
   }
 
-  const overviewIds = chooseOverview(projects, links, mentions);
+  const overviewIds = chooseOverview(workspaces, links, mentions);
   if (options.pinnedNodeId) overviewIds.add(options.pinnedNodeId);
 
   return {
@@ -180,7 +180,7 @@ export function scopeGraph(
 }
 
 function chooseOverview(
-  projects: Set<string>,
+  workspaces: Set<string>,
   links: Map<string, Set<string>>,
   mentions: Map<string, number>,
 ) {
@@ -200,20 +200,20 @@ function chooseOverview(
       else bySource.set(source, [id]);
     }
   }
-  const overviewIds = new Set(projects);
+  const overviewIds = new Set(workspaces);
   const budget = Math.max(
     bySource.size,
     Math.ceil(12 * Math.sqrt(bySource.size)),
   );
   for (
     let round = 0;
-    bySource.size && overviewIds.size < projects.size + budget;
+    bySource.size && overviewIds.size < workspaces.size + budget;
     round++
   ) {
     for (const [source, papers] of bySource) {
       overviewIds.add(papers[round]);
       if (round + 1 === papers.length) bySource.delete(source);
-      if (overviewIds.size >= projects.size + budget) break;
+      if (overviewIds.size >= workspaces.size + budget) break;
     }
   }
   return overviewIds;
@@ -224,7 +224,7 @@ function nodeRadius(
   scopedDegree: number,
   sizeMode: GraphSizeMode,
 ): number {
-  const base = node.kind === 'project' ? 9 : 7.5;
+  const base = node.kind === 'workspace' ? 9 : 7.5;
   if (sizeMode === 'global' && node.globalCitedByCount !== undefined) {
     return Math.min(24, base + Math.log10(node.globalCitedByCount + 1) * 3.8);
   }

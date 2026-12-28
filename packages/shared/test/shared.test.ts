@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   appendAttachment,
-  assertValidProjectFileData,
+  assertValidWorkspaceFileData,
   attachmentDisplayName,
   attachmentKindForFilePath,
   attachmentMenuLabel,
@@ -17,12 +17,11 @@ import {
   generateCitekey,
   isFreehandHighlight,
   isValidHighlightAnchor,
-  isValidProjectData,
   isValidSourceAttachment,
   isValidSourceHighlight,
   isValidSourceItem,
+  isValidWorkspaceData,
   noteFromSourceMarkdown,
-  PROJECT_FORMAT_VERSION,
   parseBibtex,
   parseSourceAuthor,
   parseZiegelUrl,
@@ -39,7 +38,8 @@ import {
   sanitizeCitekey,
   storedAttachmentKindForPath,
   stripUndefined,
-  UnsupportedProjectVersionError,
+  UnsupportedWorkspaceVersionError,
+  WORKSPACE_FORMAT_VERSION,
 } from '../src/index.js';
 import { mockHttp } from './fixtures';
 
@@ -198,28 +198,28 @@ test('Ziegel links round trip escaped IDs and validate highlight/page links', ()
   expect(
     parseZiegelUrl(
       buildSourceLink('paper', {
-        projectId: 'proj-1',
+        workspaceId: 'proj-1',
         page: 2,
         highlightId: 'mark',
       }),
     ),
   ).toEqual({
     sourceId: 'paper',
-    projectId: 'proj-1',
+    workspaceId: 'proj-1',
     page: 2,
     highlightId: 'mark',
   });
-  expect(buildSourceLink('paper', { projectId: 'proj-1' })).toBe(
-    'ziegel://source/paper?project=proj-1',
+  expect(buildSourceLink('paper', { workspaceId: 'proj-1' })).toBe(
+    'ziegel://source/paper?workspace=proj-1',
   );
   expect(
     buildSourceLink('Source / α', {
-      projectId: 'proj & 1',
+      workspaceId: 'proj & 1',
       page: 4,
       highlightId: 'mark (1)',
     }),
   ).toBe(
-    'ziegel://source/Source%20%2F%20%CE%B1?project=proj%20%26%201&page=4&hl=mark%20%281%29',
+    'ziegel://source/Source%20%2F%20%CE%B1?workspace=proj%20%26%201&page=4&hl=mark%20%281%29',
   );
   expect(buildHighlightLink('paper', 'selection')).toBe(
     'ziegel://source/paper?hl=selection',
@@ -767,8 +767,8 @@ test('appendAttachment promotes non-snapshot files on snapshot-only sources and 
   expect(item.attachments[0]?.sha256).toBe(pdf.sha256);
 });
 
-test('canonical project and source schema rejects legacy formats and strips nested undefined', () => {
-  expect(PROJECT_FORMAT_VERSION).toBe(2);
+test('canonical workspace and source schema rejects legacy formats and strips nested undefined', () => {
+  expect(WORKSPACE_FORMAT_VERSION).toBe(2);
   expect(parseSourceAuthor({ literal: 'Legacy Org' })).toBeUndefined();
   expect(parseSourceAuthor({ last: 'Taylor', first: 'Ada' })).toBeUndefined();
   expect(parseSourceAuthor('Taylor, Ada')).toEqual({
@@ -839,13 +839,13 @@ test('canonical project and source schema rejects legacy formats and strips nest
     }),
   ).toBe(false);
   expect(
-    isValidProjectData({
+    isValidWorkspaceData({
       meta: {
         id: 'proj-1',
         name: 'Study',
         createdAt: timestamp,
         updatedAt: timestamp,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],
@@ -871,13 +871,13 @@ test('canonical project and source schema rejects legacy formats and strips nest
     updatedAt: timestamp,
   };
   expect(
-    isValidProjectData({
+    isValidWorkspaceData({
       meta: {
         id: 'proj-1',
         name: 'Study',
         createdAt: timestamp,
         updatedAt: timestamp,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],
@@ -917,29 +917,29 @@ test('canonical project and source schema rejects legacy formats and strips nest
     false,
   );
 
-  const validProject = {
+  const validWorkspace = {
     meta: {
       id: 'proj-1',
       name: 'Study',
       createdAt: timestamp,
       updatedAt: timestamp,
-      version: PROJECT_FORMAT_VERSION,
+      version: WORKSPACE_FORMAT_VERSION,
     },
     collections: [],
     noteCollections: [],
     noteCollectionIds: {},
   };
-  expect(assertValidProjectFileData(validProject)).toEqual(validProject);
+  expect(assertValidWorkspaceFileData(validWorkspace)).toEqual(validWorkspace);
   expect(() =>
-    assertValidProjectFileData({
-      ...validProject,
-      meta: { ...validProject.meta, version: 1 },
+    assertValidWorkspaceFileData({
+      ...validWorkspace,
+      meta: { ...validWorkspace.meta, version: 1 },
     }),
-  ).toThrow(UnsupportedProjectVersionError);
+  ).toThrow(UnsupportedWorkspaceVersionError);
   expect(() =>
-    assertValidProjectFileData({
-      ...validProject,
-      meta: { ...validProject.meta, version: 999 },
+    assertValidWorkspaceFileData({
+      ...validWorkspace,
+      meta: { ...validWorkspace.meta, version: 999 },
     }),
-  ).toThrow(UnsupportedProjectVersionError);
+  ).toThrow(UnsupportedWorkspaceVersionError);
 });

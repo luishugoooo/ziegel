@@ -139,10 +139,10 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
   test('persists setupCompleted alongside other app settings', async () => {
     expect(await store.get()).toEqual({ noscoSource: 'managed' });
 
-    await store.update({ setupCompleted: true, projectsDir: '/tmp/ziegel' });
+    await store.update({ setupCompleted: true, workspacesDir: '/tmp/ziegel' });
     expect(await store.get()).toEqual({
       noscoSource: 'managed',
-      projectsDir: '/tmp/ziegel',
+      workspacesDir: '/tmp/ziegel',
       setupCompleted: true,
     });
 

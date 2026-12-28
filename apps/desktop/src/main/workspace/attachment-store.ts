@@ -20,13 +20,13 @@ import {
   attachmentKindForFilePath,
   type NoscoInspectResult,
   noscoInspectToSourceFields,
-  type ProjectData,
   promoteAttachment,
   removeAttachment,
   renameAttachment,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import type {
   ReaderManifest,
@@ -38,25 +38,25 @@ import type { NoscoService } from '../nosco-service';
 import { type DnsLookup, fetchSafeRemotePdf } from '../pdf-download';
 import { validatePdfStream, verifyPdfHeader } from '../pdf-header';
 import {
-  computeFileSha256,
-  type FileChange,
-  fileInfo,
-  projectPath,
-  sibling,
-} from '../project-files';
-import {
   extractEpubMetadata,
   PublicationService,
   readBoundedSnapshotBytes,
   validateAndSanitizeSnapshotBytes,
 } from '../publications';
 import {
+  computeFileSha256,
+  type FileChange,
+  fileInfo,
+  sibling,
+  workspacePath,
+} from '../workspace-files';
+import {
   findById,
   now,
-  type OpenProject,
-  type ProjectCommands,
-  ProjectDraft,
-} from './project-store';
+  type OpenWorkspace,
+  type WorkspaceCommands,
+  WorkspaceDraft,
+} from './workspace-store';
 
 export interface StagedAttachment {
   path: string;
@@ -156,9 +156,9 @@ export class AttachmentImportStage {
 
   private constructor(private readonly root: string) {}
 
-  static async create(projectRoot: string) {
+  static async create(workspaceRoot: string) {
     return new AttachmentImportStage(
-      await mkdtemp(join(projectRoot, '.ziegel-import-')),
+      await mkdtemp(join(workspaceRoot, '.ziegel-import-')),
     );
   }
 
@@ -205,8 +205,8 @@ export function validateImportedImage(png: Uint8Array) {
 }
 
 export async function unreferencedAttachmentFiles(
-  project: OpenProject,
-  data: ProjectData,
+  workspace: OpenWorkspace,
+  data: WorkspaceData,
   source: SourceItem | SourceItem[],
 ): Promise<FileChange[]> {
   const used = new Set(
@@ -223,7 +223,7 @@ export async function unreferencedAttachmentFiles(
     });
   return Promise.all(
     unused.map(async (file) => ({
-      path: await projectPath(project.path, file.path, 'sources'),
+      path: await workspacePath(workspace.path, file.path, 'sources'),
     })),
   );
 }
@@ -236,8 +236,8 @@ interface AttachmentOptions {
     allowPrivateHosts?: boolean;
     lookupImpl?: DnsLookup;
   };
-  ensureAvailable(projectPath: string, attachmentPath: string): Promise<void>;
-  pdfAttached(projectId: string, sourceId: string): void;
+  ensureAvailable(workspacePath: string, attachmentPath: string): Promise<void>;
+  pdfAttached(workspaceId: string, sourceId: string): void;
 }
 
 export class AttachmentStore {
@@ -245,7 +245,7 @@ export class AttachmentStore {
   private readonly activeSearches = new Map<string, AbortController>();
 
   constructor(
-    private readonly commands: ProjectCommands,
+    private readonly commands: WorkspaceCommands,
     private readonly options: AttachmentOptions,
   ) {}
 
@@ -283,8 +283,8 @@ export class AttachmentStore {
   }
 
   private async installFiles(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     source: SourceItem,
     stagedFiles: Array<{ staged: StagedAttachment; name?: string }>,
   ) {
@@ -304,7 +304,7 @@ export class AttachmentStore {
         const suffix = attempt === 1 ? '' : `-${attempt}`;
         const relative = `sources/${source.citekey}${suffix}${ext}`;
         if (referenced.has(relative.toLowerCase())) continue;
-        const path = await projectPath(project.path, relative, 'sources');
+        const path = await workspacePath(workspace.path, relative, 'sources');
         if (await fileInfo(path)) continue;
         referenced.add(relative.toLowerCase());
         const pageLabels =
@@ -323,7 +323,7 @@ export class AttachmentStore {
         break;
       }
     }
-    await this.commands.commit(project, draft, files, {
+    await this.commands.commit(workspace, draft, files, {
       mutations: [
         {
           type: 'source:upserted',
@@ -336,8 +336,8 @@ export class AttachmentStore {
   }
 
   async saveSourceWithAttachment(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     source: SourceItem,
     input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'> & {
       displayName?: string;
@@ -346,15 +346,15 @@ export class AttachmentStore {
   ) {
     let staged = stagedAttachment;
     try {
-      this.commands.assertWritable(project);
+      this.commands.assertWritable(workspace);
       if (!staged && (input.localFilePath || input.pdfUrl)) {
         const kind = input.localFilePath
           ? attachmentKindForFilePath(input.localFilePath)
           : 'pdf';
         if (!kind) throw new Error('Choose a local PDF, EPUB, or HTML file.');
         const pdf = this.options.pdfOptions();
-        const path = await projectPath(
-          project.path,
+        const path = await workspacePath(
+          workspace.path,
           `sources/${randomUUID()}${attachmentExtensionForKind(kind)}`,
           'sources',
         );
@@ -370,7 +370,7 @@ export class AttachmentStore {
         ? (input.displayName ?? basename(input.localFilePath))
         : undefined;
       await this.installFiles(
-        project,
+        workspace,
         draft,
         source,
         staged ? [{ staged, name }] : [],
@@ -387,18 +387,18 @@ export class AttachmentStore {
   async attachFiles(
     id: string,
     paths: string[],
-    projectId?: string,
+    workspaceId?: string,
     displayName?: string,
   ): Promise<SourceItem> {
-    const { project, title, url } = await this.commands.run(() => {
-      const project = this.commands.active();
-      if (projectId && project.data.meta.id !== projectId)
-        throw new Error('The active project has changed.');
-      this.commands.assertWritable(project);
-      const { title, url } = findById(project.data.sources, id, 'Source');
-      return { project, title, url };
+    const { workspace, title, url } = await this.commands.run(() => {
+      const workspace = this.commands.active();
+      if (workspaceId && workspace.data.meta.id !== workspaceId)
+        throw new Error('The active workspace has changed.');
+      this.commands.assertWritable(workspace);
+      const { title, url } = findById(workspace.data.sources, id, 'Source');
+      return { workspace, title, url };
     });
-    const staging = await AttachmentImportStage.create(project.path);
+    const staging = await AttachmentImportStage.create(workspace.path);
     try {
       const files: Array<{ staged: StagedAttachment; name: string }> = [];
       for (const localFilePath of new Set(paths)) {
@@ -416,19 +416,19 @@ export class AttachmentStore {
         files.push({ staged, name: displayName ?? basename(localFilePath) });
       }
       return await this.commands.run(async () => {
-        if (this.commands.current() !== project)
-          throw new Error('The active project has changed.');
-        this.commands.assertWritable(project);
-        const previous = findById(project.data.sources, id, 'Source');
+        if (this.commands.current() !== workspace)
+          throw new Error('The active workspace has changed.');
+        this.commands.assertWritable(workspace);
+        const previous = findById(workspace.data.sources, id, 'Source');
         if (
           files.every(({ staged }) => sourceAttachment(previous, staged.sha256))
         )
           return structuredClone(previous);
-        const draft = new ProjectDraft(project);
+        const draft = new WorkspaceDraft(workspace);
         const source = draft.update(previous);
         source.updatedAt = now();
-        this.commands.bumpSourceGeneration(project.data.meta.id, id);
-        await this.installFiles(project, draft, source, files);
+        this.commands.bumpSourceGeneration(workspace.data.meta.id, id);
+        await this.installFiles(workspace, draft, source, files);
         return structuredClone(source);
       });
     } finally {
@@ -447,10 +447,10 @@ export class AttachmentStore {
     name?: string,
   ): Promise<SourceItem> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
-      const previous = findById(project.data.sources, id, 'Source');
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
+      const previous = findById(workspace.data.sources, id, 'Source');
       const source = draft.update(previous);
       const file =
         action === 'rename'
@@ -464,12 +464,12 @@ export class AttachmentStore {
                 })();
       if (!file) throw new Error('Attachment unavailable.');
       source.updatedAt = now();
-      this.commands.bumpSourceGeneration(project.data.meta.id, id);
+      this.commands.bumpSourceGeneration(workspace.data.meta.id, id);
       const files =
         action === 'detach'
-          ? await unreferencedAttachmentFiles(project, draft.data, previous)
+          ? await unreferencedAttachmentFiles(workspace, draft.data, previous)
           : [];
-      await this.commands.commit(project, draft, files, {
+      await this.commands.commit(workspace, draft, files, {
         mutations: [
           {
             type: 'source:upserted',
@@ -485,10 +485,10 @@ export class AttachmentStore {
 
   private async ensureAttachmentReady(id: string, hash?: string) {
     const target = await this.commands.runRead(() => {
-      const project = this.commands.active();
-      const source = findById(project.data.sources, id, 'Source');
+      const workspace = this.commands.active();
+      const source = findById(workspace.data.sources, id, 'Source');
       const file = sourceAttachment(source, hash);
-      return file ? { path: project.path, attachmentPath: file.path } : null;
+      return file ? { path: workspace.path, attachmentPath: file.path } : null;
     });
     if (!target) return;
     await this.options.ensureAvailable(target.path, target.attachmentPath);
@@ -496,11 +496,11 @@ export class AttachmentStore {
 
   async storePdfPageLabels(root: string, sha256: string, pageLabels: string[]) {
     await this.commands.run(async () => {
-      const project = this.commands.current();
+      const workspace = this.commands.current();
       if (
-        !project ||
-        project.path !== root ||
-        !this.commands.isWritable(project)
+        !workspace ||
+        workspace.path !== root ||
+        !this.commands.isWritable(workspace)
       )
         return;
       const needsLabels = (source: SourceItem) =>
@@ -510,8 +510,8 @@ export class AttachmentStore {
             attachment.sha256 === sha256 &&
             !isDeepStrictEqual(attachment.pageLabels, pageLabels),
         );
-      if (!project.data.sources.some(needsLabels)) return;
-      const draft = new ProjectDraft(project);
+      if (!workspace.data.sources.some(needsLabels)) return;
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const updated = data.sources
         .filter(needsLabels)
@@ -520,7 +520,7 @@ export class AttachmentStore {
         const file = sourceAttachment(source, sha256);
         if (file) file.pageLabels = pageLabels;
       }
-      await this.commands.commit(project, draft);
+      await this.commands.commit(workspace, draft);
     });
   }
 
@@ -530,25 +530,27 @@ export class AttachmentStore {
   ): Promise<Uint8Array | null> {
     await this.ensureAttachmentReady(id, expectedSha256);
     return this.commands.runRead(async () => {
-      const project = this.commands.active();
-      const source = findById(project.data.sources, id, 'Source');
+      const workspace = this.commands.active();
+      const source = findById(workspace.data.sources, id, 'Source');
       const file = sourceAttachment(source, expectedSha256);
       if (file?.kind !== 'pdf') return null;
       const buf = await readFile(
-        await projectPath(project.path, file.path, 'pdfSources'),
+        await workspacePath(workspace.path, file.path, 'pdfSources'),
       );
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     });
   }
 
   private isCurrentDomAttachment(
-    projectId: string,
+    workspaceId: string,
     sourceId: string,
     sha256: string,
   ): boolean {
-    const project = this.commands.current();
-    if (!project || project.data.meta.id !== projectId) return false;
-    const source = project.data.sources.find((entry) => entry.id === sourceId);
+    const workspace = this.commands.current();
+    if (!workspace || workspace.data.meta.id !== workspaceId) return false;
+    const source = workspace.data.sources.find(
+      (entry) => entry.id === sourceId,
+    );
     return !!source && !!sourceAttachment(source, sha256);
   }
 
@@ -556,15 +558,15 @@ export class AttachmentStore {
     id: string,
     expectedSha256?: string,
   ): Promise<{
-    projectId: string;
+    workspaceId: string;
     filePath: string;
     kind: 'epub' | 'snapshot';
     sha256: string;
   } | null> {
     await this.ensureAttachmentReady(id, expectedSha256);
     return this.commands.runRead(async () => {
-      const project = this.commands.active();
-      const source = findById(project.data.sources, id, 'Source');
+      const workspace = this.commands.active();
+      const source = findById(workspace.data.sources, id, 'Source');
       const attachment = sourceAttachment(source, expectedSha256);
       if (
         !attachment ||
@@ -575,14 +577,14 @@ export class AttachmentStore {
       if (expectedSha256 && attachment.sha256 !== expectedSha256) {
         return null;
       }
-      const filePath = await projectPath(
-        project.path,
+      const filePath = await workspacePath(
+        workspace.path,
         attachment.path,
         'sources',
       );
       if (!(await fileInfo(filePath))?.isFile()) return null;
       return {
-        projectId: project.data.meta.id,
+        workspaceId: workspace.data.meta.id,
         filePath,
         kind: attachment.kind,
         sha256: attachment.sha256,
@@ -602,11 +604,15 @@ export class AttachmentStore {
         resolved.kind,
         resolved.sha256,
       );
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
+      if (
+        !this.isCurrentDomAttachment(resolved.workspaceId, id, resolved.sha256)
+      )
         return null;
       return manifest;
     } catch {
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
+      if (
+        !this.isCurrentDomAttachment(resolved.workspaceId, id, resolved.sha256)
+      )
         return null;
       throw new Error('Could not read attachment manifest.');
     }
@@ -626,11 +632,15 @@ export class AttachmentStore {
         resolved.sha256,
         sectionIndex,
       );
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
+      if (
+        !this.isCurrentDomAttachment(resolved.workspaceId, id, resolved.sha256)
+      )
         return null;
       return section;
     } catch {
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
+      if (
+        !this.isCurrentDomAttachment(resolved.workspaceId, id, resolved.sha256)
+      )
         return null;
       throw new Error('Could not read attachment section.');
     }
@@ -657,7 +667,7 @@ export class AttachmentStore {
       );
       if (
         controller.signal.aborted ||
-        !this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256)
+        !this.isCurrentDomAttachment(resolved.workspaceId, id, resolved.sha256)
       ) {
         return [];
       }
@@ -675,11 +685,15 @@ export class AttachmentStore {
   ): Promise<string> {
     await this.ensureAttachmentReady(sourceId, hash);
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      const source = findById(project.data.sources, sourceId, 'Source');
+      const workspace = this.commands.active();
+      const source = findById(workspace.data.sources, sourceId, 'Source');
       const file = sourceAttachment(source, hash);
       if (!file) throw new Error('No file attached to this source.');
-      const absolute = await projectPath(project.path, file.path, 'sources');
+      const absolute = await workspacePath(
+        workspace.path,
+        file.path,
+        'sources',
+      );
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error('The attached file could not be found.');
       return absolute;
@@ -692,11 +706,15 @@ export class AttachmentStore {
   ): Promise<string> {
     await this.ensureAttachmentReady(sourceId, hash);
     const target = await this.commands.run(async () => {
-      const project = this.commands.active();
-      const source = findById(project.data.sources, sourceId, 'Source');
+      const workspace = this.commands.active();
+      const source = findById(workspace.data.sources, sourceId, 'Source');
       const file = sourceAttachment(source, hash);
       if (!file) throw new Error('No file attached to this source.');
-      const absolute = await projectPath(project.path, file.path, 'sources');
+      const absolute = await workspacePath(
+        workspace.path,
+        file.path,
+        'sources',
+      );
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error('The attached file could not be found.');
       return { absolute, kind: file.kind };

@@ -30,7 +30,7 @@
   async function attach() {
     attaching = true;
     try {
-      await workbench.project.run(() => window.ziegel.sources.attachFile(source.id));
+      await workbench.workspace.run(() => window.ziegel.sources.attachFile(source.id));
     } finally {
       attaching = false;
     }
@@ -45,7 +45,7 @@
         if (target.kind !== 'reader') return;
         if (mounted) mounted.jump(target.location);
         else if (target.location.highlightId)
-          workbench.project.notify('Original attachment changed; highlight location unavailable', 'info');
+          workbench.workspace.notify('Original attachment changed; highlight location unavailable', 'info');
       },
     }));
   });

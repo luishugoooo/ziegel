@@ -4,16 +4,16 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import { SyncAuthStore } from '../src/main/sync/auth-store';
 import { DiskSyncStorage } from '../src/main/sync/storage';
 import { SyncService } from '../src/main/sync/sync-service';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import type { SyncStatus } from '../src/shared/ipc';
 
 const serverRepo = [
   Bun.env.ZIEGEL_SYNC_REPO,
-  resolve(import.meta.dir, '../../../../../.t3/projects/ziegel-sync'),
+  resolve(import.meta.dir, '../../../../../.t3/workspaces/ziegel-sync'),
   resolve(import.meta.dir, '../../../../ziegel-sync'),
 ].find((path) => path && existsSync(join(path, 'deploy/backup.sh')));
 
@@ -217,8 +217,8 @@ async function startServer(env: ReturnType<typeof namespace>['env']) {
 
 async function makeDesktop(scratch: string, name: string, url: string) {
   const registryDir = join(scratch, name);
-  const getProjectsDir = () => join(registryDir, 'projects');
-  const manager = new ProjectManager({ registryDir, getProjectsDir });
+  const getWorkspacesDir = () => join(registryDir, 'workspaces');
+  const manager = new WorkspaceManager({ registryDir, getWorkspacesDir });
   const settings = new SettingsStore(registryDir);
   const key = randomBytes(32);
   const authStore = new SyncAuthStore(registryDir, {
@@ -251,7 +251,7 @@ async function makeDesktop(scratch: string, name: string, url: string) {
     manager,
     settings,
     authStore,
-    getProjectsDir,
+    getWorkspacesDir,
     endpointOverride: url,
     appVersion: '0.1.0',
     openExternal: async (url) => {
@@ -370,7 +370,7 @@ test.skipIf(!serverRepo)(
       clients.push(owner, editor);
       await signIn(owner, app, 'owner@example.test');
       const label = 'Research from two desks';
-      const original = await owner.manager.createManagedProject(label);
+      const original = await owner.manager.createManagedWorkspace(label);
       const root = original.path;
       const collection = await owner.manager.addCollection({ name: 'Methods' });
       const file = join(scratch, 'paper.pdf');
@@ -397,11 +397,11 @@ test.skipIf(!serverRepo)(
       await writeFile(join(root, 'typst', 'figure.png'), image);
       await mkdir(join(root, 'notes', 'assets'), { recursive: true });
       await writeFile(join(root, 'notes', 'assets', 'clipping.png'), image);
-      const hosted = await owner.sync.shareActiveProject();
+      const hosted = await owner.sync.shareActiveWorkspace();
       await published(root);
       expect(owner.sync.getStatus()).toMatchObject({
         state: 'ready',
-        remoteProjectId: hosted.id,
+        remoteWorkspaceId: hosted.id,
       });
 
       const { token } = await invite(owner);
@@ -412,7 +412,7 @@ test.skipIf(!serverRepo)(
       expect(landing.headers.get('referrer-policy')).toBe('no-referrer');
       await signIn(editor, app, 'editor@example.test');
       expect(await editor.sync.previewInvite(link)).toMatchObject({
-        projectName: label,
+        workspaceName: label,
         role: 'editor',
       });
       const shortInvite = await owner.sync.createInvite({
@@ -424,22 +424,22 @@ test.skipIf(!serverRepo)(
       expect(shortInvite.token).toMatch(/^[0-9A-HJKMNP-TV-Z]{8}$/);
       const formattedShort = `${shortInvite.token.slice(0, 4).toLowerCase()}-${shortInvite.token.slice(4).toLowerCase()}`;
       expect(await editor.sync.previewInvite(formattedShort)).toMatchObject({
-        projectName: label,
+        workspaceName: label,
         role: 'editor',
       });
-      const custom = join(scratch, 'chosen-project');
+      const custom = join(scratch, 'chosen-workspace');
       await mkdir(custom);
-      const replica = await editor.sync.joinProject({
+      const replica = await editor.sync.joinWorkspace({
         tokenOrUrl: formattedShort,
         customFolderPath: custom,
       });
       expect(replica.path).toBe(custom);
-      expect(replica.project.meta.id).toBe(original.project.meta.id);
-      expect(replica.project.collections).toMatchObject([
+      expect(replica.workspace.meta.id).toBe(original.workspace.meta.id);
+      expect(replica.workspace.collections).toMatchObject([
         { id: collection.id, name: 'Methods' },
       ]);
       const paths = [
-        '.ziegel/project.json',
+        '.ziegel/workspace.json',
         `.ziegel/sources/${source.id}.json`,
         notePath,
         'typst/main.typ',
@@ -579,19 +579,19 @@ test.skipIf(!serverRepo)(
           : undefined,
       );
       expect(await editorStorage.loadConfig()).toBeUndefined();
-      await editor.manager.closeProject();
-      expect((await editor.manager.openProject(custom)).project.meta.id).toBe(
-        replica.project.meta.id,
-      );
+      await editor.manager.closeWorkspace();
+      expect(
+        (await editor.manager.openWorkspace(custom)).workspace.meta.id,
+      ).toBe(replica.workspace.meta.id);
       expect(await editor.manager.readNote(notePath)).toContain(liveDraft);
       expect(await editor.manager.readPdf(source.id)).not.toBeNull();
 
       const renamed = 'Research after collaboration';
-      await owner.manager.renameProject(renamed);
+      await owner.manager.renameWorkspace(renamed);
       const restoreInvite = await invite(owner);
       await until('hosted display rename', async () => {
         const preview = await owner.sync.previewInvite(restoreInvite.token);
-        if (preview.projectName === renamed) return true;
+        if (preview.workspaceName === renamed) return true;
       });
       await published(root);
       await owner.sync.setOnline(false);
@@ -605,13 +605,13 @@ test.skipIf(!serverRepo)(
       const third = await makeDesktop(scratch, 'restored', restored.url);
       clients.push(third);
       await signInThroughHandoff(third, restored, 'restored@example.test');
-      const recovered = await third.sync.joinProject({
+      const recovered = await third.sync.joinWorkspace({
         tokenOrUrl: restoreInvite.token,
         blobPolicy: 'offline-all',
       });
-      expect(recovered.project.meta.id).toBe(original.project.meta.id);
+      expect(recovered.workspace.meta.id).toBe(original.workspace.meta.id);
       expect(
-        recovered.project.sources.find(({ id }) => id === source.id)
+        recovered.workspace.sources.find(({ id }) => id === source.id)
           ?.highlights,
       ).toEqual(
         expect.arrayContaining([
@@ -633,15 +633,15 @@ test.skipIf(!serverRepo)(
         Buffer.from((await third.manager.readPdf(extra.id)) ?? []).toString(),
       ).toBe(secondPdf);
       expect(await third.manager.readNote(notePath)).not.toContain(liveDraft);
-      await third.sync.leaveActiveProject();
+      await third.sync.leaveActiveWorkspace();
       expect(third.sync.getStatus().state).toBe('unlinked');
-      expect((await third.manager.getActiveProject())?.path).toBe(
+      expect((await third.manager.getActiveWorkspace())?.path).toBe(
         recovered.path,
       );
       expect(await third.manager.readPdf(source.id)).not.toBeNull();
       expect((await third.sync.signOut()).user).toBeUndefined();
 
-      await owner.sync.unlinkActiveProject();
+      await owner.sync.unlinkActiveWorkspace();
       expect(owner.sync.getStatus().state).toBe('unlinked');
       expect(await owner.manager.readNote(notePath)).not.toContain(
         newerHighlight.id,
@@ -649,7 +649,7 @@ test.skipIf(!serverRepo)(
     } finally {
       await Promise.allSettled(
         clients.map(async ({ manager, sync }) => {
-          await manager.closeProject();
+          await manager.closeWorkspace();
           await sync.dispose();
         }),
       );

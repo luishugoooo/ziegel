@@ -1,8 +1,8 @@
 import { resolveTypstDocumentGraph } from '@ziegel/editor/writing';
 import type {
-  ProjectSnapshot,
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
+  WorkspaceSnapshot,
 } from '../../../../shared/ipc';
 import {
   isTypstImageAsset,
@@ -19,8 +19,8 @@ import {
 } from '../workspace-layout';
 import type { LayoutStore } from './layout.svelte';
 
-import type { ProjectStore } from './project.svelte';
-import { errorMessage } from './project.svelte';
+import type { WorkspaceStore } from './workspace.svelte';
+import { errorMessage } from './workspace.svelte';
 
 const chromeState = readViewState(chromeViewKey);
 
@@ -45,7 +45,7 @@ export function clearMovedTypstPreviewStatus(
 
 export class TypstStore {
   constructor(
-    private readonly project: ProjectStore,
+    private readonly workspace: WorkspaceStore,
     private readonly layout: LayoutStore,
   ) {}
   diagnostics = $state.raw<
@@ -86,7 +86,7 @@ export class TypstStore {
   private dependenciesByPath = $derived.by(() => {
     void this.liveGraphVersion;
     const map = new Map<string, readonly string[]>();
-    for (const file of this.project.typstFiles) {
+    for (const file of this.workspace.typstFiles) {
       map.set(file.path, [
         ...new Set([...(file.includes ?? []), ...(file.imports ?? [])]),
       ]);
@@ -313,35 +313,35 @@ export class TypstStore {
     if (isTypstImageAsset(filePath)) {
       this.layout.openTab({ kind: 'typst-asset', filePath }, options);
     } else {
-      void this.project.run(() => window.ziegel.typst.openExternal(filePath));
+      void this.workspace.run(() => window.ziegel.typst.openExternal(filePath));
     }
   }
 
   async moveTypstEntry(from: string, to: string): Promise<boolean> {
-    if (from === to || !this.project.snapshot || this.project.loading)
+    if (from === to || !this.workspace.snapshot || this.workspace.loading)
       return false;
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     const tabs = this.layout.allTabs.filter((tab) => tab.kind === 'typst');
     return this.layout.mutateFiles(tabs, async () => {
-      if (generation !== this.project.generation) return false;
+      if (generation !== this.workspace.generation) return false;
       await window.ziegel.typst.move(from, to);
-      if (generation !== this.project.generation) return false;
+      if (generation !== this.workspace.generation) return false;
       this.remapTypstPaths(from, to);
       return true;
     });
   }
 
   async deleteTypstEntry(targetPath: string): Promise<boolean> {
-    if (!this.project.snapshot || this.project.loading) return false;
+    if (!this.workspace.snapshot || this.workspace.loading) return false;
     const tabs = this.layout.allTabs.filter(
       (tab) =>
         tab.kind === 'typst' && isTypstPathInside(tab.filePath, targetPath),
     );
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     return this.layout.mutateFiles(
       tabs,
       async () => {
-        if (generation !== this.project.generation) return false;
+        if (generation !== this.workspace.generation) return false;
         await window.ziegel.typst.delete(targetPath);
         for (const tab of tabs)
           this.layout.handles.get(tab.instanceId)?.discard?.();
@@ -367,23 +367,23 @@ export class TypstStore {
   private async acceptTypstImports(
     importFiles: () => ReturnType<typeof window.ziegel.typst.importFiles>,
   ) {
-    if (!this.project.snapshot || this.project.loading) return;
-    const generation = this.project.generation;
-    await this.project.run(async () => {
+    if (!this.workspace.snapshot || this.workspace.loading) return;
+    const generation = this.workspace.generation;
+    await this.workspace.run(async () => {
       const imported = await importFiles();
-      if (generation !== this.project.generation || !imported.length) return;
+      if (generation !== this.workspace.generation || !imported.length) return;
       const [item] = imported;
       if (imported.length === 1) {
         if (item.kind === 'typst')
           this.layout.openTab({ kind: 'typst', filePath: item.path });
         else if (isTypstImageAsset(item.path))
           this.layout.openTab({ kind: 'typst-asset', filePath: item.path });
-        this.project.notify(
+        this.workspace.notify(
           `Imported ${item.path.slice('typst/'.length)}`,
           'success',
         );
       } else {
-        this.project.notify(`Imported ${imported.length} files`, 'success');
+        this.workspace.notify(`Imported ${imported.length} files`, 'success');
       }
     });
   }
@@ -421,10 +421,10 @@ export class TypstStore {
   async exportTypst(path: string) {
     if (this.exporting[path]) return;
     if (this.diagnostics[path]?.some((entry) => entry.severity === 'error')) {
-      this.project.notify('Resolve Typst errors before exporting.', 'error');
+      this.workspace.notify('Resolve Typst errors before exporting.', 'error');
       return;
     }
-    const generation = this.project.generation;
+    const generation = this.workspace.generation;
     this.exporting[path] = true;
     try {
       const saved = await Promise.all(
@@ -432,23 +432,24 @@ export class TypstStore {
           this.layout.allTabs.filter(({ kind }) => kind === 'typst'),
         ),
       );
-      if (generation !== this.project.generation) return;
+      if (generation !== this.workspace.generation) return;
       if (saved.includes(false)) {
-        this.project.notify(
+        this.workspace.notify(
           'Could not save all Typst files before exporting.',
           'error',
         );
         return;
       }
       const result = await window.ziegel.typst.exportPdf(path);
-      if (!result || generation !== this.project.generation) return;
-      if (result.success) this.project.notify('Typst PDF exported', 'success');
+      if (!result || generation !== this.workspace.generation) return;
+      if (result.success)
+        this.workspace.notify('Typst PDF exported', 'success');
       else {
         const errors = result.diagnostics.filter(
           (entry) => entry.severity === 'error',
         );
         const located = errors.find(({ file }) =>
-          this.project.snapshot?.typstFiles.some(
+          this.workspace.snapshot?.typstFiles.some(
             (entry) => entry.path === file,
           ),
         );
@@ -460,19 +461,19 @@ export class TypstStore {
               : { line: located.line, column: located.column },
           );
         }
-        this.project.notify(
+        this.workspace.notify(
           errors[0]?.message ?? 'Typst export failed.',
           'error',
         );
       }
     } catch (error) {
-      if (generation === this.project.generation)
-        this.project.notify(errorMessage(error), 'error');
+      if (generation === this.workspace.generation)
+        this.workspace.notify(errorMessage(error), 'error');
     } finally {
-      if (generation === this.project.generation) delete this.exporting[path];
+      if (generation === this.workspace.generation) delete this.exporting[path];
     }
   }
-  removeMissingFiles(previous: ProjectSnapshot, next: ProjectSnapshot) {
+  removeMissingFiles(previous: WorkspaceSnapshot, next: WorkspaceSnapshot) {
     if (previous.typstFiles === next.typstFiles) return;
     const nextTypstPaths = new Set(next.typstFiles.map(({ path }) => path));
     let nextDiagnostics:

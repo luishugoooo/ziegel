@@ -20,7 +20,7 @@ import {
   resolveSiblingPaneIndex,
   saveWorkspaceLayout,
 } from '../src/renderer/src/lib/workspace-layout';
-import type { ProjectSnapshot } from '../src/shared/ipc';
+import type { WorkspaceSnapshot } from '../src/shared/ipc';
 import { makeSnapshot, makeSource } from './helpers/fixtures';
 
 function createMemoryStorage(): Storage {
@@ -47,9 +47,9 @@ function createMemoryStorage(): Storage {
   };
 }
 
-function makeWorkspaceSnapshot(): ProjectSnapshot {
+function makeWorkspaceSnapshot(): WorkspaceSnapshot {
   const now = '2026-11-22T00:00:00.000Z';
-  const snapshot = makeSnapshot('proj-1', '/tmp/project', [
+  const snapshot = makeSnapshot('proj-1', '/tmp/workspace', [
     makeSource('src-1', {
       citekey: 'smith2024',
       type: 'article',
@@ -70,11 +70,11 @@ function makeWorkspaceSnapshot(): ProjectSnapshot {
   ]);
   return {
     ...snapshot,
-    project: {
-      ...snapshot.project,
+    workspace: {
+      ...snapshot.workspace,
       meta: {
-        ...snapshot.project.meta,
-        name: 'Test Project',
+        ...snapshot.workspace.meta,
+        name: 'Test Workspace',
         createdAt: now,
         updatedAt: now,
       },
@@ -375,7 +375,7 @@ describe('workspace-layout persistence', () => {
       },
     ];
 
-    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-2');
+    saveWorkspaceLayout(snapshot.workspace.meta.id, panes, 'pane-2');
     const loaded = loadWorkspaceLayout(snapshot);
     expect(loaded).toBeDefined();
     expect(loaded?.panes).toHaveLength(3);
@@ -418,7 +418,7 @@ describe('workspace-layout persistence', () => {
       },
     ];
 
-    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-2');
+    saveWorkspaceLayout(snapshot.workspace.meta.id, panes, 'pane-2');
     const loaded = loadWorkspaceLayout(snapshot);
     expect(loaded?.panes).toHaveLength(2);
     expect(loaded?.focusedPaneId).toBe('pane-2');
@@ -484,7 +484,7 @@ describe('workspace-layout persistence', () => {
       },
     ];
 
-    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-3');
+    saveWorkspaceLayout(snapshot.workspace.meta.id, panes, 'pane-3');
     const loaded = loadWorkspaceLayout(snapshot);
     expect(loaded?.panes).toHaveLength(2);
     expect(loaded?.focusedPaneId).toBe('pane-2');

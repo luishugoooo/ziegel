@@ -170,11 +170,11 @@ describe('desktop sliding session refresh', () => {
     const root = await makeTempDir('ziegel-session-refresh-');
     const { manager, sync, authStore } = createSyncHarness(
       join(root, 'registry'),
-      join(root, 'projects'),
+      join(root, 'workspaces'),
       { endpointOverride: server.url },
     );
     cleanups.push(async () => {
-      await manager.closeProject();
+      await manager.closeWorkspace();
       await sync.dispose();
     });
 
@@ -233,11 +233,11 @@ describe('desktop sliding session refresh', () => {
     const root = await makeTempDir('ziegel-session-race-');
     const { manager, sync, authStore } = createSyncHarness(
       join(root, 'registry'),
-      join(root, 'projects'),
+      join(root, 'workspaces'),
       { endpointOverride: server.url },
     );
     cleanups.push(async () => {
-      await manager.closeProject();
+      await manager.closeWorkspace();
       await sync.dispose();
     });
 
@@ -267,11 +267,11 @@ describe('desktop sliding session refresh', () => {
     const root = await makeTempDir('ziegel-session-startup-');
     const { manager, sync, authStore } = createSyncHarness(
       join(root, 'registry'),
-      join(root, 'projects'),
+      join(root, 'workspaces'),
       { endpointOverride: server.url },
     );
     cleanups.push(async () => {
-      await manager.closeProject();
+      await manager.closeWorkspace();
       await sync.dispose();
     });
 

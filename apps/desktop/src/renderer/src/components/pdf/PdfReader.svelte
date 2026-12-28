@@ -1,6 +1,6 @@
 <script lang="ts">
   import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText } from '@ziegel/shared';
-  import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceAttachment, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
+  import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceAttachment, SourceHighlight, WorkspaceCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
@@ -11,7 +11,7 @@
     PdfPresenceHandle,
     PdfViewerPresence,
   } from '../../lib/collab-codemirror';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { modals } from '../../lib/stores/modals.svelte';
   import { syncStore } from '../../lib/stores/sync.svelte';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
@@ -39,7 +39,7 @@
     attachment: SourceAttachment;
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
-    citationGraph?: ProjectCitationGraph | null;
+    citationGraph?: WorkspaceCitationGraph | null;
     onOpenSourceInspector: (sourceId: string) => void;
     onOpenSourceReader?: (sourceId: string) => void;
     onAddReferenceSource?: (bibItem: NoscoBibItem) => Promise<SourceItem | null>;
@@ -86,7 +86,7 @@
   let sourceId = $derived(source.id);
   let pdfPath = $derived(attachment.kind === 'pdf' ? attachment.path : undefined);
   let pdfSha = $derived(attachment.sha256);
-  const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'pdf', source.id, pdfSha ?? ''));
+  const positionKey = untrack(() => workspaceViewKey(workbench.workspace.snapshot?.workspace.meta.id ?? '', 'pdf', source.id, pdfSha ?? ''));
   let savedPosition: Record<string, unknown> = {};
   let positionReady = false;
   let jumpHistory = $state<PdfJumpOrigin[]>([]);
@@ -162,7 +162,7 @@
     isCurrent: isCurrentHighlight,
     clearSelection: () => getSelection()?.removeAllRanges(),
     focusContent: () => scroll?.focus({ preventScroll: true }),
-    notify: (message) => onNotify ? onNotify(message, 'error') : workbench.project.notify(message, 'error'),
+    notify: (message) => onNotify ? onNotify(message, 'error') : workbench.workspace.notify(message, 'error'),
   });
   const highlights = $derived(controller.highlights);
   const { dismiss } = controller;
@@ -227,11 +227,11 @@
   let activePdfPresence = $state.raw<PdfPresenceHandle>();
 
   $effect(() => {
-    const linkedProject = workbench.syncRemoteProjectId;
+    const linkedWorkspace = workbench.syncRemoteWorkspaceId;
     const id = sourceId;
     remoteViewers = [];
     activePdfPresence = undefined;
-    if (!linkedProject) return;
+    if (!linkedWorkspace) return;
     const userId = presenceUserId;
     if (!userId) return;
     const account = untrack(() => syncStore.account?.user);

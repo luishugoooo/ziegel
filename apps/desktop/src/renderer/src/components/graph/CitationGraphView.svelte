@@ -3,7 +3,7 @@
   import { attachmentLabel } from '@ziegel/shared';
   import type {
     ExternalGraphNode,
-    ProjectGraphNode,
+    WorkspaceGraphNode,
     VisualCitationContext,
     VisualCitationGraph,
     VisualCitationNode,
@@ -90,8 +90,8 @@
   let contextSeq = 0;
 
   let graph = $derived(promotion?.graph ?? workbench.semantic.visualCitationGraph);
-  let collections = $derived(workbench.project.collections);
-  let projectSources = $derived(workbench.project.sourcesById);
+  let collections = $derived(workbench.workspace.collections);
+  let workspaceSources = $derived(workbench.workspace.sourcesById);
   let enrichmentStatus = $derived(workbench.semantic.citationEnrichmentStatus);
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
   let enrichedAt = $derived(graph?.enrichedAt);
@@ -153,7 +153,7 @@
         n.year,
         n.venue,
         n.doi,
-        n.kind === 'project' ? n.citekey : undefined,
+        n.kind === 'workspace' ? n.citekey : undefined,
         ...n.authors.map(formatAuthorName),
       ]
         .filter(Boolean)
@@ -211,10 +211,10 @@
   }
 
   $effect(() => {
-    if (!workbench.semantic.noscoFullAvailable || !workbench.project.snapshot) return;
+    if (!workbench.semantic.noscoFullAvailable || !workbench.workspace.snapshot) return;
     if (!graph) {
       untrack(() => void workbench.semantic.refreshVisualCitationGraph());
-    } else if (!enrichmentStatus && graph.nodes.some((node) => node.kind === 'project')) {
+    } else if (!enrichmentStatus && graph.nodes.some((node) => node.kind === 'workspace')) {
       untrack(() => void workbench.semantic.enrichCitationGraph({ quiet: true }));
     }
   });
@@ -257,18 +257,18 @@
   $effect(() => {
     const target = selectedNode;
     referenceLimit = 25;
-    const citingProjectIds = selectedEdges.citedBy
-      .filter((n): n is ProjectGraphNode => n.kind === 'project' && n.hasNoscoIndex)
+    const citingWorkspaceIds = selectedEdges.citedBy
+      .filter((n): n is WorkspaceGraphNode => n.kind === 'workspace' && n.hasNoscoIndex)
       .map((n) => n.sourceId);
     const seq = ++contextSeq;
     contextsByFromSource = {};
-    if (!target || !citingProjectIds.length) {
+    if (!target || !citingWorkspaceIds.length) {
       contextLoading = false;
       return;
     }
     contextLoading = true;
     void window.ziegel.nosco
-      .getCitationContexts(citingProjectIds.slice(0, 12), target.id)
+      .getCitationContexts(citingWorkspaceIds.slice(0, 12), target.id)
       .catch(() => ({}))
       .then((bySource) => {
         if (seq !== contextSeq) return;
@@ -428,15 +428,15 @@
 
   function handleDoubleClick(event: MouseEvent) {
     const hit = nodeAtPointer(event);
-    if (hit?.node.kind === 'project') {
-      const source = projectSources.get(hit.node.sourceId);
+    if (hit?.node.kind === 'workspace') {
+      const source = workspaceSources.get(hit.node.sourceId);
       if (source) workbench.sources.openSource(source, { target: 'sibling' });
     }
   }
 
   async function promoteExternal(node: ExternalGraphNode) {
     if (promotion || !graph) return;
-    // Project updates can refresh the graph before the import returns its source ID.
+    // Workspace updates can refresh the graph before the import returns its source ID.
     promotion = { id: node.id, graph };
     try {
       const result = await workbench.semantic.promoteGraphNode(node.importPayload);
@@ -477,13 +477,13 @@
   }
 
   function nodeRoleLabel(node: VisualCitationNode): string {
-    if (node.kind === 'project') {
-      if (node.hasNoscoIndex) return 'In project · Indexed';
-      if (node.hasPdf) return 'In project · PDF pending';
-      return 'In project · Metadata only';
+    if (node.kind === 'workspace') {
+      if (node.hasNoscoIndex) return 'In workspace · Indexed';
+      if (node.hasPdf) return 'In workspace · PDF pending';
+      return 'In workspace · Metadata only';
     }
     if (node.role === 'both') return 'Prior & citing work';
-    if (node.role === 'derivative') return 'Cites this project';
+    if (node.role === 'derivative') return 'Cites this workspace';
     return 'Referenced work';
   }
 </script>
@@ -526,7 +526,7 @@
         class="h-6 w-auto rounded-sm border-border text-xs"
         bind:value={sizeMode}
         options={[
-          { value: 'local', label: 'Size: Project links' },
+          { value: 'local', label: 'Size: Workspace links' },
           { value: 'global', label: 'Size: Global citations' },
         ]}
       />
@@ -625,7 +625,7 @@
               <span
                 class={cn(
                   'mt-1 size-2 shrink-0 rounded-full',
-                  item.node.kind === 'project'
+                  item.node.kind === 'workspace'
                     ? 'bg-foreground'
                     : 'border border-dashed border-muted-foreground bg-background',
                 )}
@@ -715,8 +715,8 @@
           </div>
 
           <div class="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
-            {#if selectedNode.kind === 'project'}
-              {const source = $derived(projectSources.get(selectedNode.sourceId))}
+            {#if selectedNode.kind === 'workspace'}
+              {const source = $derived(workspaceSources.get(selectedNode.sourceId))}
               {const primary = $derived(source?.attachments[0])}
               {#if source && primary}
                 <Button size="sm" variant="default" onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
@@ -732,7 +732,7 @@
                 size="sm"
                 variant="outline"
                 disabled={enriching}
-                onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'project' ? selectedNode.sourceId : undefined })}
+                onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'workspace' ? selectedNode.sourceId : undefined })}
               >
                 <Globe size={12} strokeWidth={1.75} /> Expand online
               </Button>
@@ -747,7 +747,7 @@
                 {#if promotion?.id === ext.id}
                   <LoaderCircle size={12} class="animate-spin" /> Adding…
                 {:else}
-                  <Plus size={12} strokeWidth={1.75} /> Add to project
+                  <Plus size={12} strokeWidth={1.75} /> Add to workspace
                 {/if}
               </Button>
               {#if ext.doi || ext.url}
@@ -769,7 +769,7 @@
                   Cited by ({selectedEdges.citedBy.length})
                 </h3>
                 {#each selectedEdges.citedBy as paper (paper.id)}
-                  {const contexts = $derived(paper.kind === 'project' ? (contextsByFromSource[paper.sourceId] ?? []) : [])}
+                  {const contexts = $derived(paper.kind === 'workspace' ? (contextsByFromSource[paper.sourceId] ?? []) : [])}
                   <div class="grid gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
                     <button
                       type="button"
@@ -801,7 +801,7 @@
                           </button>
                         {/each}
                       </div>
-                    {:else if paper.kind === 'project' && contextLoading}
+                    {:else if paper.kind === 'workspace' && contextLoading}
                       <span class="text-2xs text-muted-foreground">Loading citation context…</span>
                     {/if}
                   </div>
@@ -826,7 +826,7 @@
                     <span
                       class={cn(
                         'size-1.5 shrink-0 rounded-full',
-                        paper.kind === 'project'
+                        paper.kind === 'workspace'
                           ? 'bg-foreground'
                           : 'border border-dashed border-muted-foreground',
                       )}

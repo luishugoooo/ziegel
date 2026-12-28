@@ -237,7 +237,7 @@ export class DeepLinkController {
       this.emit({
         kind: 'source',
         sourceId: parsed.sourceId,
-        ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
+        ...(parsed.workspaceId ? { workspaceId: parsed.workspaceId } : {}),
         ...(parsed.page !== undefined ? { page: parsed.page } : {}),
         ...(parsed.highlightId ? { highlightId: parsed.highlightId } : {}),
       });

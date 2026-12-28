@@ -15,12 +15,12 @@ import type {
   TypstSignatureHelp,
   TypstTextEdit,
 } from '../shared/ipc';
-import { projectPath } from './project-files';
 import {
   resolveTinymistBinary,
   type TinymistBundleOptions,
 } from './tinymist-binary';
 import type { TinymistPreviewProxy } from './tinymist-preview-proxy';
+import { workspacePath } from './workspace-files';
 
 const initializationOptions = {
   formatterMode: 'typstyle',
@@ -235,7 +235,7 @@ interface PreviewSession {
   result?: TypstPreviewStartResult;
   stopping?: boolean;
 }
-interface Project {
+interface Workspace {
   id: string;
   root: string;
   connection?: LspConnection;
@@ -275,24 +275,24 @@ type Completion = Omit<TypstCompletionItem, 'documentation' | 'textEdit'> & {
 };
 
 export class TinymistLspService {
-  private project?: Project;
+  private workspace?: Workspace;
   private disposed = false;
 
   constructor(private readonly options: LspOptions) {}
 
-  async ensureProject(projectId: string, projectRoot: string) {
-    this.switchProject(projectId, projectRoot);
-    await this.connect(this.activeProject());
+  async ensureWorkspace(workspaceId: string, workspaceRoot: string) {
+    this.switchWorkspace(workspaceId, workspaceRoot);
+    await this.connect(this.activeWorkspace());
   }
 
-  switchProject(projectId: string, projectRoot: string) {
+  switchWorkspace(workspaceId: string, workspaceRoot: string) {
     if (this.disposed) throw new Error('Tinymist is disposed.');
-    const root = resolve(projectRoot);
-    if (this.project?.id === projectId && this.project.root === root)
+    const root = resolve(workspaceRoot);
+    if (this.workspace?.id === workspaceId && this.workspace.root === root)
       return false;
     this.stop();
-    this.project = {
-      id: projectId,
+    this.workspace = {
+      id: workspaceId,
       root,
       failures: 0,
       diagnostics: new Set(),
@@ -306,18 +306,18 @@ export class TinymistLspService {
   }
 
   stop() {
-    const project = this.project;
-    this.project = undefined;
-    if (!project) return;
-    clearTimeout(project.retry);
-    project.connection?.close();
-    for (const [path, session] of project.previews) {
+    const workspace = this.workspace;
+    this.workspace = undefined;
+    if (!workspace) return;
+    clearTimeout(workspace.retry);
+    workspace.connection?.close();
+    for (const [path, session] of workspace.previews) {
       this.options.proxy.removeSession(session.sessionId);
-      this.status(project, path, 'disposed');
+      this.status(workspace, path, 'disposed');
     }
-    for (const path of project.diagnostics)
+    for (const path of workspace.diagnostics)
       this.options.onDiagnostics?.({
-        projectId: project.id,
+        workspaceId: workspace.id,
         path,
         diagnostics: [],
       });
@@ -328,44 +328,44 @@ export class TinymistLspService {
     this.stop();
   }
 
-  private activeProject() {
-    if (!this.project) throw new Error('Open a project first.');
-    return this.project;
+  private activeWorkspace() {
+    if (!this.workspace) throw new Error('Open a workspace first.');
+    return this.workspace;
   }
 
-  private assertActive(project: Project) {
-    if (this.project !== project)
-      throw new Error('The active project changed.');
+  private assertActive(workspace: Workspace) {
+    if (this.workspace !== workspace)
+      throw new Error('The active workspace changed.');
   }
 
-  private connect(project: Project) {
-    this.assertActive(project);
-    if (project.startup) return project.startup;
-    clearTimeout(project.retry);
-    const startup = this.initialize(project);
-    project.startup = startup;
+  private connect(workspace: Workspace) {
+    this.assertActive(workspace);
+    if (workspace.startup) return workspace.startup;
+    clearTimeout(workspace.retry);
+    const startup = this.initialize(workspace);
+    workspace.startup = startup;
     void startup.catch(() => {
-      if (project.startup !== startup) return;
-      project.startup = undefined;
-      this.retry(project);
+      if (workspace.startup !== startup) return;
+      workspace.startup = undefined;
+      this.retry(workspace);
     });
     return startup;
   }
 
-  private retry(project: Project) {
-    if (this.project !== project || project.failures >= 5) return;
-    const delay = Math.min(200 * 2 ** project.failures++, 3000);
-    project.retry = setTimeout(() => {
-      void this.connect(project).catch(() => {});
+  private retry(workspace: Workspace) {
+    if (this.workspace !== workspace || workspace.failures >= 5) return;
+    const delay = Math.min(200 * 2 ** workspace.failures++, 3000);
+    workspace.retry = setTimeout(() => {
+      void this.connect(workspace).catch(() => {});
     }, delay);
-    project.retry.unref();
+    workspace.retry.unref();
   }
 
-  private async initialize(project: Project) {
+  private async initialize(workspace: Workspace) {
     const binary = await resolveTinymistBinary(this.options);
-    this.assertActive(project);
+    this.assertActive(workspace);
     const child = spawn(binary, ['lsp'], {
-      cwd: project.root,
+      cwd: workspace.root,
       stdio: 'pipe',
       windowsHide: true,
     });
@@ -379,33 +379,33 @@ export class TinymistLspService {
           message.id === undefined
         ) {
           diagnostics = diagnostics
-            .then(() => this.receive(project, connection, message))
+            .then(() => this.receive(workspace, connection, message))
             .catch(() => {});
         } else {
-          void this.receive(project, connection, message).catch(() => {});
+          void this.receive(workspace, connection, message).catch(() => {});
         }
       },
       (error) => {
-        if (this.project !== project || project.connection !== connection)
+        if (this.workspace !== workspace || workspace.connection !== connection)
           return;
-        project.connection = undefined;
-        project.startup = undefined;
-        if (Date.now() - started > 30_000) project.failures = 0;
-        for (const [path, preview] of project.previews) {
+        workspace.connection = undefined;
+        workspace.startup = undefined;
+        if (Date.now() - started > 30_000) workspace.failures = 0;
+        for (const [path, preview] of workspace.previews) {
           if (preview.stopping) continue;
           this.options.proxy.suspendSession(preview.sessionId);
           preview.result = undefined;
           preview.starting = undefined;
-          this.status(project, path, 'error', { message: error.message });
+          this.status(workspace, path, 'error', { message: error.message });
         }
-        this.retry(project);
+        this.retry(workspace);
       },
     );
-    project.connection = connection;
+    workspace.connection = connection;
     try {
       await connection.request('initialize', {
         processId: process.pid,
-        rootUri: pathToFileURL(project.root).href,
+        rootUri: pathToFileURL(workspace.root).href,
         capabilities: {
           textDocument: {
             completion: {
@@ -431,34 +431,34 @@ export class TinymistLspService {
         },
         initializationOptions,
       });
-      this.assertActive(project);
+      this.assertActive(workspace);
       connection.notify('initialized', {});
-      for (const document of project.documents.values())
+      for (const document of workspace.documents.values())
         this.didOpen(connection, document);
-      if (project.pinnedMain) {
-        const pinned = project.pinnedMain;
+      if (workspace.pinnedMain) {
+        const pinned = workspace.pinnedMain;
         try {
-          const { absolute } = await this.file(pinned, project);
+          const { absolute } = await this.file(pinned, workspace);
           if (
-            this.project === project &&
-            project.connection === connection &&
-            project.pinnedMain === pinned
+            this.workspace === workspace &&
+            workspace.connection === connection &&
+            workspace.pinnedMain === pinned
           ) {
             await this.execute(connection, 'tinymist.pinMain', [absolute]);
           }
         } catch {
           if (
-            this.project === project &&
-            project.connection === connection &&
-            project.pinnedMain === pinned
+            this.workspace === workspace &&
+            workspace.connection === connection &&
+            workspace.pinnedMain === pinned
           ) {
-            project.pinnedMain = null;
+            workspace.pinnedMain = null;
           }
         }
       }
-      for (const [path, preview] of project.previews) {
+      for (const [path, preview] of workspace.previews) {
         if (!preview.stopping)
-          void this.launchPreview(project, path, preview).catch(() => {});
+          void this.launchPreview(workspace, path, preview).catch(() => {});
       }
       return connection;
     } catch (error) {
@@ -467,19 +467,23 @@ export class TinymistLspService {
     }
   }
 
-  private async file(path: string, project = this.activeProject()) {
-    const absolute = await projectPath(project.root, path, 'typst');
-    this.assertActive(project);
-    return { project, absolute, uri: pathToFileURL(absolute).href };
+  private async file(path: string, workspace = this.activeWorkspace()) {
+    const absolute = await workspacePath(workspace.root, path, 'typst');
+    this.assertActive(workspace);
+    return { workspace, absolute, uri: pathToFileURL(absolute).href };
   }
 
-  private async uriPath(project: Project, uri: string, typstOnly = false) {
+  private async uriPath(workspace: Workspace, uri: string, typstOnly = false) {
     try {
-      const path = relative(project.root, fileURLToPath(uri))
+      const path = relative(workspace.root, fileURLToPath(uri))
         .split(sep)
         .join('/');
       if (isAbsolute(path)) return undefined;
-      await projectPath(project.root, path, typstOnly ? 'typst' : undefined);
+      await workspacePath(
+        workspace.root,
+        path,
+        typstOnly ? 'typst' : undefined,
+      );
       return path;
     } catch {
       return undefined;
@@ -492,24 +496,28 @@ export class TinymistLspService {
     });
   }
 
-  private updateDocuments(update: (project: Project) => Promise<void>) {
-    const project = this.activeProject();
-    const pending = project.documentUpdates.then(() => update(project));
-    project.documentUpdates = pending.catch(() => {});
+  private updateDocuments(update: (workspace: Workspace) => Promise<void>) {
+    const workspace = this.activeWorkspace();
+    const pending = workspace.documentUpdates.then(() => update(workspace));
+    workspace.documentUpdates = pending.catch(() => {});
     return pending;
   }
 
   async invalidateFiles(
-    projectId: string,
+    workspaceId: string,
     root: string,
     absolutePaths: string[],
   ) {
-    if (this.project?.id !== projectId || this.project.root !== resolve(root))
+    if (
+      this.workspace?.id !== workspaceId ||
+      this.workspace.root !== resolve(root)
+    )
       return;
-    await this.updateDocuments(async (project) => {
-      if (this.project !== project || !project.connection) return;
-      const connection = await this.connect(project);
-      if (this.project !== project || project.connection !== connection) return;
+    await this.updateDocuments(async (workspace) => {
+      if (this.workspace !== workspace || !workspace.connection) return;
+      const connection = await this.connect(workspace);
+      if (this.workspace !== workspace || workspace.connection !== connection)
+        return;
       // Drop cached filesystem entries so Tinymist rereads the committed files.
       // A dependency watcher can miss files recreated inside a deleted folder.
       await connection.request('tinymist/fsChange', {
@@ -521,28 +529,28 @@ export class TinymistLspService {
   }
 
   async openDocument(path: string, text: string, version: number) {
-    return this.updateDocuments(async (project) => {
-      const { uri } = await this.file(path, project);
-      const connection = await this.connect(project);
-      this.assertActive(project);
-      if (project.documents.has(path)) {
-        this.updateDocument(project, connection, path, text, version);
+    return this.updateDocuments(async (workspace) => {
+      const { uri } = await this.file(path, workspace);
+      const connection = await this.connect(workspace);
+      this.assertActive(workspace);
+      if (workspace.documents.has(path)) {
+        this.updateDocument(workspace, connection, path, text, version);
         return;
       }
       const document = { uri, text, version };
-      project.documents.set(path, document);
+      workspace.documents.set(path, document);
       this.didOpen(connection, document);
     });
   }
 
   private updateDocument(
-    project: Project,
+    workspace: Workspace,
     connection: LspConnection,
     path: string,
     text: string,
     version: number,
   ) {
-    const document = project.documents.get(path);
+    const document = workspace.documents.get(path);
     if (!document || version <= document.version) return;
     document.text = text;
     document.version = version;
@@ -550,30 +558,30 @@ export class TinymistLspService {
       textDocument: { uri: document.uri, version },
       contentChanges: [{ text }],
     });
-    if (project.previews.size) connection.watchPreviewEdits();
+    if (workspace.previews.size) connection.watchPreviewEdits();
   }
 
   async changeDocument(path: string, text: string, version: number) {
-    return this.updateDocuments(async (project) => {
-      const document = project.documents.get(path);
+    return this.updateDocuments(async (workspace) => {
+      const document = workspace.documents.get(path);
       if (!document || version <= document.version) return;
-      if (!project.connection) {
+      if (!workspace.connection) {
         document.text = text;
         document.version = version;
         return;
       }
-      const connection = await this.connect(project);
-      this.assertActive(project);
-      this.updateDocument(project, connection, path, text, version);
+      const connection = await this.connect(workspace);
+      this.assertActive(workspace);
+      this.updateDocument(workspace, connection, path, text, version);
     });
   }
 
   async saveDocument(path: string, text?: string) {
-    return this.updateDocuments(async (project) => {
-      const document = project.documents.get(path);
-      const uri = document?.uri ?? (await this.file(path, project)).uri;
-      const connection = await this.connect(project);
-      this.assertActive(project);
+    return this.updateDocuments(async (workspace) => {
+      const document = workspace.documents.get(path);
+      const uri = document?.uri ?? (await this.file(path, workspace)).uri;
+      const connection = await this.connect(workspace);
+      this.assertActive(workspace);
       // Autosave can finish after newer edits. Keep the versioned draft for replay.
       connection.notify('textDocument/didSave', {
         textDocument: { uri },
@@ -583,35 +591,35 @@ export class TinymistLspService {
   }
 
   async closeDocument(path: string) {
-    return this.updateDocuments(async (project) => {
-      const document = project.documents.get(path);
+    return this.updateDocuments(async (workspace) => {
+      const document = workspace.documents.get(path);
       if (!document) return;
-      if (project.startup) await project.startup.catch(() => {});
-      this.assertActive(project);
-      if (project.documents.delete(path))
-        project.connection?.notify('textDocument/didClose', {
+      if (workspace.startup) await workspace.startup.catch(() => {});
+      this.assertActive(workspace);
+      if (workspace.documents.delete(path))
+        workspace.connection?.notify('textDocument/didClose', {
           textDocument: { uri: document.uri },
         });
     });
   }
 
   async focusDocument(path: string | null) {
-    return this.updateDocuments(async (project) => {
-      if (project.pinnedMain === path) return;
-      const target = path ? (await this.file(path, project)).absolute : null;
-      const connection = await this.connect(project);
-      this.assertActive(project);
-      const previous = project.pinnedMain;
-      project.pinnedMain = path;
+    return this.updateDocuments(async (workspace) => {
+      if (workspace.pinnedMain === path) return;
+      const target = path ? (await this.file(path, workspace)).absolute : null;
+      const connection = await this.connect(workspace);
+      this.assertActive(workspace);
+      const previous = workspace.pinnedMain;
+      workspace.pinnedMain = path;
       try {
         await this.execute(connection, 'tinymist.pinMain', [target]);
       } catch (error) {
         if (
-          this.project === project &&
-          project.connection === connection &&
-          project.pinnedMain === path
+          this.workspace === workspace &&
+          workspace.connection === connection &&
+          workspace.pinnedMain === path
         ) {
-          project.pinnedMain = previous;
+          workspace.pinnedMain = previous;
         }
         throw error;
       }
@@ -619,18 +627,19 @@ export class TinymistLspService {
   }
 
   private async query<T>(path: string, method: string, params: object) {
-    const project = this.activeProject();
-    await project.documentUpdates;
+    const workspace = this.activeWorkspace();
+    await workspace.documentUpdates;
     const uri =
-      project.documents.get(path)?.uri ?? (await this.file(path, project)).uri;
-    const connection = await this.connect(project);
-    this.assertActive(project);
+      workspace.documents.get(path)?.uri ??
+      (await this.file(path, workspace)).uri;
+    const connection = await this.connect(workspace);
+    this.assertActive(workspace);
     const result = await connection.request<T>(method, {
       textDocument: { uri },
       ...params,
     });
-    this.assertActive(project);
-    return { project, result };
+    this.assertActive(workspace);
+    return { workspace, result };
   }
 
   async complete(
@@ -721,21 +730,19 @@ export class TinymistLspService {
     type Location =
       | { uri: string; range: TypstRange }
       | { targetUri: string; targetSelectionRange: TypstRange };
-    const { project, result } = await this.query<Location | Location[] | null>(
-      path,
-      'textDocument/definition',
-      { position },
-    );
+    const { workspace, result } = await this.query<
+      Location | Location[] | null
+    >(path, 'textDocument/definition', { position });
     const location = Array.isArray(result) ? result[0] : result;
     if (!location) return null;
     const uri = 'uri' in location ? location.uri : location.targetUri;
     const { start } =
       'range' in location ? location.range : location.targetSelectionRange;
     const target = { line: start.line + 1, column: start.character + 1 };
-    const targetPath = await this.uriPath(project, uri);
+    const targetPath = await this.uriPath(workspace, uri);
     if (targetPath === 'references.bib') {
       const bib = await readFile(
-        await projectPath(project.root, targetPath),
+        await workspacePath(workspace.root, targetPath),
         'utf8',
       ).catch(() => '');
       const prefix = bib.split(/\r?\n/).slice(0, target.line).join('\n');
@@ -744,10 +751,10 @@ export class TinymistLspService {
           /^\s*@(?!(?:comment|string|preamble)\b)\w+\s*[{(]\s*([^\s,]+)\s*,/gim,
         ),
       ].at(-1)?.[1];
-      this.assertActive(project);
+      this.assertActive(workspace);
       return { ...target, kind: 'bib', path: targetPath, citekey: key };
     }
-    this.assertActive(project);
+    this.assertActive(workspace);
     return {
       ...target,
       path: targetPath,
@@ -767,13 +774,13 @@ export class TinymistLspService {
   }
 
   private status(
-    project: Project,
+    workspace: Workspace,
     path: string,
     status: TypstPreviewStatusEvent['status'],
     details?: Pick<TypstPreviewStatusEvent, 'message' | 'durationMs' | 'url'>,
   ) {
     this.options.onPreviewStatus?.({
-      projectId: project.id,
+      workspaceId: workspace.id,
       path,
       status,
       ...details,
@@ -792,47 +799,47 @@ export class TinymistLspService {
   }
 
   async startPreview(path: string): Promise<TypstPreviewStartResult> {
-    const project = this.activeProject();
-    const pending = project.previewRequests.get(path);
+    const workspace = this.activeWorkspace();
+    const pending = workspace.previewRequests.get(path);
     if (pending) return pending;
-    const start = this.startProjectPreview(project, path).finally(() =>
-      project.previewRequests.delete(path),
+    const start = this.startWorkspacePreview(workspace, path).finally(() =>
+      workspace.previewRequests.delete(path),
     );
-    project.previewRequests.set(path, start);
+    workspace.previewRequests.set(path, start);
     return start;
   }
 
-  private async startProjectPreview(project: Project, path: string) {
-    await project.documentUpdates;
-    const { absolute } = await this.file(path, project);
-    let session = project.previews.get(path);
+  private async startWorkspacePreview(workspace: Workspace, path: string) {
+    await workspace.documentUpdates;
+    const { absolute } = await this.file(path, workspace);
+    let session = workspace.previews.get(path);
     if (session?.stopping) throw new Error('The preview is closing.');
     if (!session) {
       session = {
         taskId: absolute,
         sessionId: this.options.proxy.createSession(),
       };
-      project.previews.set(path, session);
+      workspace.previews.set(path, session);
     }
-    return session.result ?? this.launchPreview(project, path, session);
+    return session.result ?? this.launchPreview(workspace, path, session);
   }
 
   private launchPreview(
-    project: Project,
+    workspace: Workspace,
     path: string,
     session: PreviewSession,
   ) {
     if (session.starting) return session.starting;
     const started = performance.now();
-    this.status(project, path, 'compiling');
+    this.status(workspace, path, 'compiling');
     let connection: LspConnection | undefined;
     const isLive = () =>
-      this.project === project &&
-      project.connection === connection &&
-      project.previews.get(path) === session;
+      this.workspace === workspace &&
+      workspace.connection === connection &&
+      workspace.previews.get(path) === session;
     const starting = (async () => {
-      connection = await this.connect(project);
-      this.assertActive(project);
+      connection = await this.connect(workspace);
+      this.assertActive(workspace);
       if (session.stopping) throw new Error('The preview is closing.');
       const response = await this.execute<{
         staticServerAddr: string;
@@ -844,7 +851,7 @@ export class TinymistLspService {
           '--data-plane-host=127.0.0.1:0',
           '--invert-colors=never',
           '--partial-rendering=true',
-          `--root=${project.root}`,
+          `--root=${workspace.root}`,
           session.taskId,
         ],
       ]);
@@ -858,7 +865,7 @@ export class TinymistLspService {
       const result = { url, taskId: session.taskId };
       session.result = result;
       if (!session.stopping)
-        this.status(project, path, 'ready', {
+        this.status(workspace, path, 'ready', {
           url,
           durationMs: Math.round(performance.now() - started),
         });
@@ -866,13 +873,13 @@ export class TinymistLspService {
     })()
       .catch((error: unknown) => {
         if (isLive() && !session.stopping) {
-          project.previews.delete(path);
+          workspace.previews.delete(path);
           this.options.proxy.removeSession(session.sessionId);
           if (connection)
             void this.execute(connection, 'tinymist.doKillPreview', [
               session.taskId,
             ]).catch(() => {});
-          this.status(project, path, 'error', {
+          this.status(workspace, path, 'error', {
             message: error instanceof Error ? error.message : String(error),
           });
         }
@@ -886,37 +893,37 @@ export class TinymistLspService {
   }
 
   async killPreview(path: string) {
-    const { project } = await this.file(path);
-    await project.previewRequests.get(path)?.catch(() => {});
-    this.assertActive(project);
-    const session = project.previews.get(path);
+    const { workspace } = await this.file(path);
+    await workspace.previewRequests.get(path)?.catch(() => {});
+    this.assertActive(workspace);
+    const session = workspace.previews.get(path);
     if (!session || session.stopping) return;
     session.stopping = true;
-    const connection = project.connection;
+    const connection = workspace.connection;
     try {
       await session.starting?.catch(() => {});
       if (
         connection &&
-        project.connection === connection &&
-        project.previews.get(path) === session
+        workspace.connection === connection &&
+        workspace.previews.get(path) === session
       )
         await this.execute(connection, 'tinymist.doKillPreview', [
           session.taskId,
         ]);
     } finally {
-      this.removePreview(project, path, session);
+      this.removePreview(workspace, path, session);
     }
   }
 
   private removePreview(
-    project: Project,
+    workspace: Workspace,
     path: string,
     session: PreviewSession,
   ) {
-    if (project.previews.get(path) !== session) return;
-    project.previews.delete(path);
+    if (workspace.previews.get(path) !== session) return;
+    workspace.previews.delete(path);
     this.options.proxy.removeSession(session.sessionId);
-    if (this.project === project) this.status(project, path, 'disposed');
+    if (this.workspace === workspace) this.status(workspace, path, 'disposed');
   }
 
   async scrollPreview(
@@ -924,18 +931,19 @@ export class TinymistLspService {
     position: TypstPosition,
     previewPath?: string | string[],
   ) {
-    const { project, absolute } = await this.file(sourcePath);
+    const { workspace, absolute } = await this.file(sourcePath);
     let targets: Set<string> | undefined;
     if (previewPath !== undefined) {
       const list = Array.isArray(previewPath) ? previewPath : [previewPath];
-      for (const entry of list) await projectPath(project.root, entry, 'typst');
+      for (const entry of list)
+        await workspacePath(workspace.root, entry, 'typst');
       targets = new Set(list);
     }
-    this.assertActive(project);
-    const connection = project.connection;
+    this.assertActive(workspace);
+    const connection = workspace.connection;
     if (!connection || targets?.size === 0) return;
     await Promise.all(
-      [...project.previews].flatMap(([path, preview]) => {
+      [...workspace.previews].flatMap(([path, preview]) => {
         if (
           !preview.result ||
           preview.stopping ||
@@ -958,12 +966,12 @@ export class TinymistLspService {
   }
 
   private async receive(
-    project: Project,
+    workspace: Workspace,
     connection: LspConnection,
     message: RpcMessage,
   ) {
     const isCurrent = () =>
-      this.project === project && project.connection === connection;
+      this.workspace === workspace && workspace.connection === connection;
     if (!isCurrent()) return;
     if (message.id !== undefined) {
       let result: unknown = null;
@@ -973,11 +981,11 @@ export class TinymistLspService {
             uri: string;
             selection?: TypstRange;
           };
-          const path = await this.uriPath(project, uri);
+          const path = await this.uriPath(workspace, uri);
           if (!isCurrent()) return;
           if (path)
             this.options.onShowDocument?.({
-              projectId: project.id,
+              workspaceId: workspace.id,
               path,
               line: (selection?.start.line ?? 0) + 1,
               column: (selection?.start.character ?? 0) + 1,
@@ -1020,9 +1028,9 @@ export class TinymistLspService {
     }
     if (message.method === 'tinymist/preview/dispose') {
       const params = message.params as { taskId?: string; task_id?: string };
-      for (const [path, session] of project.previews) {
+      for (const [path, session] of workspace.previews) {
         if (session.taskId === (params.taskId ?? params.task_id))
-          this.removePreview(project, path, session);
+          this.removePreview(workspace, path, session);
       }
     }
     if (message.method === 'textDocument/publishDiagnostics') {
@@ -1036,11 +1044,11 @@ export class TinymistLspService {
           relatedInformation?: { location: { uri: string } }[];
         }[];
       };
-      const path = await this.uriPath(project, uri, true);
+      const path = await this.uriPath(workspace, uri, true);
       if (!path || !isCurrent()) return;
       if (
         version !== undefined &&
-        version < (project.documents.get(path)?.version ?? version)
+        version < (workspace.documents.get(path)?.version ?? version)
       )
         return;
       const mapped = await Promise.all(
@@ -1055,7 +1063,7 @@ export class TinymistLspService {
                 (
                   await Promise.all(
                     (relatedInformation ?? []).map(({ location }) =>
-                      this.uriPath(project, location.uri, true),
+                      this.uriPath(workspace, location.uri, true),
                     ),
                   )
                 ).filter((related): related is string => related !== undefined),
@@ -1077,13 +1085,13 @@ export class TinymistLspService {
       if (
         !isCurrent() ||
         (version !== undefined &&
-          version < (project.documents.get(path)?.version ?? version))
+          version < (workspace.documents.get(path)?.version ?? version))
       )
         return;
-      if (mapped.length) project.diagnostics.add(path);
-      else project.diagnostics.delete(path);
+      if (mapped.length) workspace.diagnostics.add(path);
+      else workspace.diagnostics.delete(path);
       this.options.onDiagnostics?.({
-        projectId: project.id,
+        workspaceId: workspace.id,
         path,
         diagnostics: mapped,
       });

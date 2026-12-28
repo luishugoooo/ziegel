@@ -8,39 +8,42 @@ import {
   highlightEmbedInsertion,
   type NoteSummary,
   noteFromSourceMarkdown,
-  PROJECT_FORMAT_VERSION,
   type SourceHighlight,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
+  WORKSPACE_FORMAT_VERSION,
 } from '@ziegel/shared';
 import {
   isSupportedAppSchema,
   type ManifestEntry,
   MetaCrdtDoc,
   type OutboxEntry,
-  type ProjectProjection,
   projectMetadata,
   SyncClient,
   type SyncState,
   TextCrdtDoc,
   validateOutboxEntry,
+  type WorkspaceProjection,
 } from '@ziegel/sync-core';
-import { META_DOC_ID, type ProjectRole } from '@ziegel-app/sync-protocol';
+import { META_DOC_ID, type WorkspaceRole } from '@ziegel-app/sync-protocol';
 import type { Device, Imported, Session } from '../src/api';
 import { Storage } from './storage';
 
-export interface ProjectRef {
+export interface WorkspaceRef {
   id: string;
   name: string;
-  role?: ProjectRole;
+  role?: WorkspaceRole;
 }
 export type Position = { page: number; at: number; fraction?: number };
 export type Pin = 'all' | `collection:${string}` | `source:${string}`;
 export function accountKey(session: Session) {
   return JSON.stringify([session.origin, session.user.id]);
 }
-export function collectionTree(data: ProjectProjection['project'], id: string) {
+export function collectionTree(
+  data: WorkspaceProjection['workspace'],
+  id: string,
+) {
   const ids = new Set([id]);
   // The shared projection returns parents before children.
   for (const c of data.collections)
@@ -50,13 +53,13 @@ export function collectionTree(data: ProjectProjection['project'], id: string) {
 export function pdfFiles(source: SourceItem) {
   return sourceAttachments(source).filter((file) => file.kind === 'pdf');
 }
-export function pinnedSources(projection: ProjectProjection, pins: Pin[]) {
+export function pinnedSources(projection: WorkspaceProjection, pins: Pin[]) {
   const ids = new Set<string>();
   for (const pin of pins)
     if (pin.startsWith('collection:'))
-      for (const id of collectionTree(projection.project, pin.slice(11)))
+      for (const id of collectionTree(projection.workspace, pin.slice(11)))
         ids.add(id);
-  return projection.project.sources.filter(
+  return projection.workspace.sources.filter(
     (s) =>
       pdfFiles(s).length > 0 &&
       (pins.includes('all') ||
@@ -68,7 +71,7 @@ const uid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 type Doc = TextCrdtDoc | MetaCrdtDoc;
 
-export class Project {
+export class Workspace {
   readonly storage: Storage;
   readonly scope: string;
   readonly notes = new Map<string, TextCrdtDoc>();
@@ -88,10 +91,10 @@ export class Project {
     (id: string, value: string) => void
   >();
   private meta = new MetaCrdtDoc();
-  projection?: ProjectProjection;
+  projection?: WorkspaceProjection;
   private client?: SyncClient;
   state: SyncState = { status: 'idle' };
-  role: ProjectRole;
+  role: WorkspaceRole;
   private loading = new Map<string, Promise<void>>();
   private noteIds = new Set<string>();
   private activeId?: string;
@@ -133,7 +136,7 @@ export class Project {
     );
   }
   constructor(
-    readonly ref: ProjectRef,
+    readonly ref: WorkspaceRef,
     readonly session: Session | null,
     private device: Pick<
       Device,
@@ -148,8 +151,8 @@ export class Project {
     this.role = ref.role ?? 'owner';
     this.storage = new Storage(device, this.scope, () => this.changed());
   }
-  private observers = new Set<(project: Project) => void>();
-  subscribe(run: (project: Project) => void) {
+  private observers = new Set<(workspace: Workspace) => void>();
+  subscribe(run: (workspace: Workspace) => void) {
     this.observers.add(run);
     run(this);
     return () => {
@@ -165,7 +168,7 @@ export class Project {
     const prefs = new Map(await this.device.rows(this.scope));
     this.pins = JSON.parse(prefs.get('pins') ?? '[]');
     this.positions = JSON.parse(prefs.get('positions') ?? '{}');
-    this.role = (prefs.get('role') as ProjectRole | null) ?? this.role;
+    this.role = (prefs.get('role') as WorkspaceRole | null) ?? this.role;
     if (this.ref.role === 'viewer') this.role = 'viewer';
     await this.storage.init();
     const record = await this.storage.loadDocument(id, META_DOC_ID);
@@ -177,7 +180,7 @@ export class Project {
           meta: {
             id,
             name: this.ref.name,
-            version: PROJECT_FORMAT_VERSION,
+            version: WORKSPACE_FORMAT_VERSION,
             createdAt: date,
             updatedAt: date,
           },
@@ -198,19 +201,20 @@ export class Project {
       });
     } else if (record || this.storage.pending.size) {
       this.restore(this.meta, record);
-    } else if (!this.session) throw new Error('Local project data is missing.');
+    } else if (!this.session)
+      throw new Error('Local workspace data is missing.');
     if (this.closed) return;
     if (this.session) {
       const clientId = prefs.get('client') ?? uid();
       if (!prefs.has('client'))
         await this.device.write(this.scope, [['client', clientId]]);
       this.client = new SyncClient({
-        projectId: id,
+        workspaceId: id,
         clientId,
         appVersion: '0.1.0',
         storage: this.storage,
-        openSocket: async (project, signal) => {
-          const url = await this.device.socket(project);
+        openSocket: async (workspace, signal) => {
+          const url = await this.device.socket(workspace);
           signal.throwIfAborted();
           return new WebSocket(url);
         },
@@ -248,7 +252,7 @@ export class Project {
               this.client?.stop();
               const versionMismatch =
                 !isSupportedAppSchema(this.meta.appSchemaVersion) ||
-                this.meta.meta.get('version') !== PROJECT_FORMAT_VERSION;
+                this.meta.meta.get('version') !== WORKSPACE_FORMAT_VERSION;
               this.state = {
                 status: versionMismatch ? 'fenced-update-required' : 'failed',
                 reason,
@@ -349,7 +353,7 @@ export class Project {
         title: this.noteTitle(entry),
         linkId: this.noteHeaders.get(docId)?.linkId,
         updatedAt: '',
-        collectionIds: this.projection?.project.noteCollectionIds[path] ?? [],
+        collectionIds: this.projection?.workspace.noteCollectionIds[path] ?? [],
       };
     });
     return this.summaries;
@@ -598,7 +602,7 @@ export class Project {
     publish?: () => void,
   ) {
     if (!this.writable || this.closed)
-      throw new Error('This project is read only.');
+      throw new Error('This workspace is read only.');
     const alreadySaving = this.saving;
     const versions = docs.map((d) => d.versionVector());
     try {
@@ -740,7 +744,7 @@ export class Project {
     return `notes/assets/${name}`;
   }
   importPdf(file: Imported, collection?: string) {
-    const existing = this.projection?.project.sources.find(
+    const existing = this.projection?.workspace.sources.find(
       (s) => sourceAttachment(s, file.hash)?.kind === 'pdf',
     );
     if (existing) return existing.id;
@@ -858,7 +862,7 @@ export class Project {
     const doc = this.notes.get(id);
     if (!doc || !this.noteEntries.some((entry) => entry.docId === id))
       throw new Error('Note unavailable.');
-    const current = this.projection?.project.sources
+    const current = this.projection?.workspace.sources
       .find((s) => s.id === h.sourceId)
       ?.highlights.find((mark) => mark.id === h.id);
     if (!current || !canEmbedHighlight(current))

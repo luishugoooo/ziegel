@@ -126,7 +126,7 @@ writeFileSync(output, '%PDF-1.7');
     ).toBe(false);
     await expect(
       service.exportPdf(root, '../main.typ', output),
-    ).rejects.toThrow('Invalid project path');
+    ).rejects.toThrow('Invalid workspace path');
   },
 );
 

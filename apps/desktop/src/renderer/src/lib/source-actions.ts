@@ -21,7 +21,7 @@ export function sourceContextActions(
   source: SourceItem,
   collectionId?: string,
 ): SourceAction[] {
-  const { layout, project, sources } = workbench;
+  const { layout, workspace, sources } = workbench;
   const attachment = source.attachments[0];
   const actions: SourceAction[] = [
     {
@@ -72,13 +72,15 @@ export function sourceContextActions(
     label: 'Reveal in folder',
     disabled: !attachment?.path,
     action: () =>
-      void project.run(() => window.ziegel.sources.revealAttachment(source.id)),
+      void workspace.run(() =>
+        window.ziegel.sources.revealAttachment(source.id),
+      ),
   });
   if (collectionId)
     actions.push({
       label: 'Remove from collection',
       action: () =>
-        void project.run(() =>
+        void workspace.run(() =>
           window.ziegel.sources.update(source.id, {
             collectionIds: source.collectionIds.filter(
               (id) => id !== collectionId,
@@ -112,7 +114,7 @@ export function startSourceDrag(event: DragEvent, source: SourceItem) {
       { kind: 'source', sourceId: source.id },
       {
         onError: (error) =>
-          workbench.project.notify(errorMessage(error), 'error'),
+          workbench.workspace.notify(errorMessage(error), 'error'),
       },
     );
   }
@@ -136,7 +138,7 @@ export function attachmentDrop(node: HTMLElement, sourceId: string) {
     event.stopPropagation();
     const paths = extractAttachmentPaths(event.dataTransfer);
     if (paths.length)
-      void workbench.project.run(() =>
+      void workbench.workspace.run(() =>
         window.ziegel.sources.attachPaths(paths, sourceId),
       );
   }

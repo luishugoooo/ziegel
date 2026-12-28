@@ -7,7 +7,7 @@ import {
   type ImportProgressEvent,
   LibraryImportService,
 } from '../src/main/library-import-service';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 
 const minimalPdf = Buffer.from(
   '%PDF-1.4\n' +
@@ -128,25 +128,25 @@ async function createZoteroFixture(root: string): Promise<{
 
     INSERT INTO itemNotes VALUES
       (400, 100, '<p>Child note about <strong>Bernoulli numbers</strong>.</p>', 'Bernoulli'),
-      (401, NULL, '<h1>Project Overview</h1><p>Standalone research note.</p>', 'Project Overview');
+      (401, NULL, '<h1>Workspace Overview</h1><p>Standalone research note.</p>', 'Workspace Overview');
   `);
   db.close();
   return { zoteroDir, linkedDir };
 }
 
 describe('LibraryImportService', () => {
-  test('supports per-library, per-collection (top-level & every), monoproject, and current-project with idempotent skip/merge/keep-both', async () => {
+  test('supports per-library, per-collection (top-level & every), monoworkspace, and current-workspace with idempotent skip/merge/keep-both', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ziegel-import-e2e-'));
     try {
       const { zoteroDir, linkedDir } = await createZoteroFixture(root);
       const registryDir = join(root, 'registry');
-      const projectsDir = join(root, 'projects');
+      const workspacesDir = join(root, 'workspaces');
       await mkdir(registryDir, { recursive: true });
-      await mkdir(projectsDir, { recursive: true });
+      await mkdir(workspacesDir, { recursive: true });
 
-      const pm = new ProjectManager({
+      const pm = new WorkspaceManager({
         registryDir,
-        getProjectsDir: () => projectsDir,
+        getWorkspacesDir: () => workspacesDir,
       });
       const events: ImportProgressEvent[] = [];
       const service = new LibraryImportService(pm, (e) => events.push(e));
@@ -157,23 +157,23 @@ describe('LibraryImportService', () => {
         baseAttachmentPath: linkedDir,
         mode: 'per-library',
       });
-      expect(perLib.projects).toHaveLength(2);
-      expect(perLib.totals.projectsCreated).toBe(2);
+      expect(perLib.workspaces).toHaveLength(2);
+      expect(perLib.totals.workspacesCreated).toBe(2);
       expect(perLib.totals.importedSources).toBe(3);
       expect(perLib.totals.attachmentsImported).toBe(4);
       expect(perLib.totals.highlightsImported).toBe(4); // PDF rect + ink + two snapshot highlights
       expect(perLib.totals.notesImported).toBe(2);
       expect(events.some((e) => e.stage === 'done')).toBe(true);
 
-      // Verify active opened project (My Library) has citekey with colon preserved,
+      // Verify active opened workspace (My Library) has citekey with colon preserved,
       // Anchored highlights live on the source. Written notes are separate files.
-      const active = await pm.getActiveProject();
-      expect(active?.project.meta.name).toBe('My Library');
-      expect(active?.project.collections.map((c) => c.name)).toEqual([
+      const active = await pm.getActiveWorkspace();
+      expect(active?.workspace.meta.name).toBe('My Library');
+      expect(active?.workspace.collections.map((c) => c.name)).toEqual([
         'Foundations',
         'Algorithms',
       ]);
-      const engine = active?.project.sources.find(
+      const engine = active?.workspace.sources.find(
         (s) => s.citekey === 'lovelace:1843',
       );
       expect(engine).toBeDefined();
@@ -199,34 +199,34 @@ describe('LibraryImportService', () => {
       expect(body).not.toContain('![[hl:');
       expect(active?.notes).toHaveLength(2);
       expect(active?.notes.every((n) => !n.collectionIds.length)).toBe(true);
-      expect(active?.project.noteCollectionIds).toEqual({});
+      expect(active?.workspace.noteCollectionIds).toEqual({});
       // Re-import must preserve user edits.
       const userEditedNote = `${body}\nMy custom personal insight.\n`;
       await pm.writeNote(imported.path, userEditedNote);
 
-      // 2. current-project re-import with `skip`
+      // 2. current-workspace re-import with `skip`
       const skipRes = await service.runZoteroImport({
         dataDir: zoteroDir,
         baseAttachmentPath: linkedDir,
-        mode: 'current-project',
+        mode: 'current-workspace',
         libraryIds: [1],
         duplicatePolicy: 'skip',
       });
       expect(skipRes.totals.importedSources).toBe(0);
       expect(skipRes.totals.skippedDuplicates).toBe(2);
 
-      // 3. current-project re-import with `merge` + automatic tags enabled
+      // 3. current-workspace re-import with `merge` + automatic tags enabled
       const mergeRes = await service.runZoteroImport({
         dataDir: zoteroDir,
         baseAttachmentPath: linkedDir,
-        mode: 'current-project',
+        mode: 'current-workspace',
         libraryIds: [1],
         includeAutomaticTags: true,
         duplicatePolicy: 'merge',
       });
       expect(mergeRes.totals.mergedSources).toBe(1); // item 100 gains auto-noise tag
-      const afterMerge = await pm.getActiveProject();
-      const mergedEngine = afterMerge?.project.sources.find(
+      const afterMerge = await pm.getActiveWorkspace();
+      const mergedEngine = afterMerge?.workspace.sources.find(
         (s) => s.citekey === 'lovelace:1843',
       );
       expect(mergedEngine?.tags).toContain('auto-noise');
@@ -242,10 +242,10 @@ describe('LibraryImportService', () => {
         mode: 'per-collection',
         collectionGranularity: 'top-level',
         includeUnfiled: true,
-        openResultProject: false,
+        openResultWorkspace: false,
       });
       // Foundations (contains Algorithms subcollection), Unfiled (for My Library), Group Picks (for Reading Group)
-      expect(perColTop.projects.map((p) => p.name)).toEqual([
+      expect(perColTop.workspaces.map((p) => p.name)).toEqual([
         'Foundations (My Library)',
         'My Library (Unfiled)',
         'Group Picks (Reading Group)',
@@ -258,35 +258,35 @@ describe('LibraryImportService', () => {
         mode: 'per-collection',
         collectionGranularity: 'every',
         includeUnfiled: false,
-        openResultProject: false,
+        openResultWorkspace: false,
       });
-      expect(perColEvery.projects.map((p) => p.name)).toEqual([
+      expect(perColEvery.workspaces.map((p) => p.name)).toEqual([
         'Algorithms (My Library)',
         'Foundations (My Library)',
         'Group Picks (Reading Group)',
       ]);
 
-      // 5. monoproject mode
+      // 5. monoworkspace mode
       const mono = await service.runZoteroImport({
         dataDir: zoteroDir,
         baseAttachmentPath: linkedDir,
-        mode: 'monoproject',
-        monoprojectName: 'Master Library',
-        openResultProject: true,
+        mode: 'monoworkspace',
+        monoworkspaceName: 'Master Library',
+        openResultWorkspace: true,
       });
-      expect(mono.projects).toHaveLength(1);
-      expect(mono.projects[0].name).toBe('Master Library');
+      expect(mono.workspaces).toHaveLength(1);
+      expect(mono.workspaces[0].name).toBe('Master Library');
       expect(mono.totals.importedSources).toBe(3);
-      const monoSnap = await pm.getActiveProject();
-      expect(monoSnap?.project.collections.map((c) => c.name)).toContain(
+      const monoSnap = await pm.getActiveWorkspace();
+      expect(monoSnap?.workspace.collections.map((c) => c.name)).toContain(
         'My Library',
       );
-      expect(monoSnap?.project.collections.map((c) => c.name)).toContain(
+      expect(monoSnap?.workspace.collections.map((c) => c.name)).toContain(
         'Reading Group',
       );
 
-      // 6. Cancellation on last item rolls back the unpublished project cleanly!
-      const beforeRecentCount = (await pm.listRecentProjects()).length;
+      // 6. Cancellation on last item rolls back the unpublished workspace cleanly!
+      const beforeRecentCount = (await pm.listRecentWorkspaces()).length;
       const cancelJobId = 'cancel-test-job';
       const cancelService = new LibraryImportService(pm, (ev) => {
         if (ev.stage === 'importing' && ev.current === ev.total) {
@@ -298,12 +298,12 @@ describe('LibraryImportService', () => {
           jobId: cancelJobId,
           dataDir: zoteroDir,
           baseAttachmentPath: linkedDir,
-          mode: 'monoproject',
-          monoprojectName: 'Should Be Rolled Back',
-          openResultProject: false,
+          mode: 'monoworkspace',
+          monoworkspaceName: 'Should Be Rolled Back',
+          openResultWorkspace: false,
         }),
       ).rejects.toThrow(/cancelled/i);
-      expect((await pm.listRecentProjects()).length).toBe(beforeRecentCount);
+      expect((await pm.listRecentWorkspaces()).length).toBe(beforeRecentCount);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -313,10 +313,10 @@ describe('LibraryImportService', () => {
     const root = await mkdtemp(join(tmpdir(), 'ziegel-ref-import-'));
     try {
       const registryDir = join(root, 'registry');
-      const projectsDir = join(root, 'projects');
+      const workspacesDir = join(root, 'workspaces');
       const exportDir = join(root, 'export');
       await mkdir(registryDir, { recursive: true });
-      await mkdir(projectsDir, { recursive: true });
+      await mkdir(workspacesDir, { recursive: true });
       await mkdir(join(exportDir, 'files'), { recursive: true });
 
       const outsidePdf = join(root, 'outside.pdf');
@@ -350,11 +350,11 @@ describe('LibraryImportService', () => {
         ]),
       );
 
-      const pm = new ProjectManager({
+      const pm = new WorkspaceManager({
         registryDir,
-        getProjectsDir: () => projectsDir,
+        getWorkspacesDir: () => workspacesDir,
       });
-      await pm.createManagedProject('Test Ref Import');
+      await pm.createManagedWorkspace('Test Ref Import');
       const service = new LibraryImportService(pm);
 
       const summary = await service.importReferenceFiles({
@@ -366,11 +366,13 @@ describe('LibraryImportService', () => {
       expect(summary.attachmentsImported).toBe(1);
       expect(summary.collectionsCreated).toBe(1);
 
-      const snap = await pm.getActiveProject();
-      expect(snap?.project.sources).toHaveLength(4);
-      const conSource = snap?.project.sources.find((s) => s.citekey === 'CON');
+      const snap = await pm.getActiveWorkspace();
+      expect(snap?.workspace.sources).toHaveLength(4);
+      const conSource = snap?.workspace.sources.find(
+        (s) => s.citekey === 'CON',
+      );
       expect(conSource?.attachments[0]?.path).toBe('sources/CON_.pdf');
-      const escapedSource = snap?.project.sources.find(
+      const escapedSource = snap?.workspace.sources.find(
         (s) => s.citekey === 'demo2024b',
       );
       expect(escapedSource?.attachments).toEqual([]);
@@ -389,26 +391,29 @@ describe('LibraryImportService', () => {
         duplicatePolicy: 'keep-both',
       });
       expect(keepBoth.importedSources).toBe(1);
-      expect((await pm.getActiveProject())?.project.sources).toHaveLength(5);
+      expect((await pm.getActiveWorkspace())?.workspace.sources).toHaveLength(
+        5,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 });
 
-test('keeps managed import projects undiscoverable until their batch commits', async () => {
+test('keeps managed import workspaces undiscoverable until their batch commits', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ziegel-import-stage-'));
-  const manager = new ProjectManager({
+  const manager = new WorkspaceManager({
     registryDir: root,
-    getProjectsDir: () => join(root, 'projects'),
+    getWorkspacesDir: () => join(root, 'workspaces'),
   });
   try {
-    const staged = await manager.stageManagedImportProject('Imported library');
-    expect(await manager.listRecentProjects()).toEqual([]);
+    const staged =
+      await manager.stageManagedImportWorkspace('Imported library');
+    expect(await manager.listRecentWorkspaces()).toEqual([]);
     const controller = new AbortController();
     controller.abort();
     await expect(
-      manager.bulkImportIntoProject(
+      manager.bulkImportIntoWorkspace(
         staged.id,
         { collections: [], sources: [] },
         {
@@ -416,17 +421,17 @@ test('keeps managed import projects undiscoverable until their batch commits', a
         },
       ),
     ).rejects.toThrow('Import cancelled.');
-    await manager.discardManagedImportProject(staged.id);
-    expect(await manager.listRecentProjects()).toEqual([]);
+    await manager.discardManagedImportWorkspace(staged.id);
+    expect(await manager.listRecentWorkspaces()).toEqual([]);
 
-    const next = await manager.stageManagedImportProject('Imported library');
-    const result = await manager.bulkImportIntoProject(next.id, {
+    const next = await manager.stageManagedImportWorkspace('Imported library');
+    const result = await manager.bulkImportIntoWorkspace(next.id, {
       collections: [],
       sources: [],
     });
-    expect(result.projectPath).not.toBe(next.path);
-    expect(await manager.listRecentProjects()).toMatchObject([
-      { id: next.id, path: result.projectPath },
+    expect(result.workspacePath).not.toBe(next.path);
+    expect(await manager.listRecentWorkspaces()).toMatchObject([
+      { id: next.id, path: result.workspacePath },
     ]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -435,11 +440,11 @@ test('keeps managed import projects undiscoverable until their batch commits', a
 
 test('imports the inspected Zotero snapshot even after the live database changes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ziegel-zotero-session-'));
-  const projects = new ProjectManager({
+  const workspaces = new WorkspaceManager({
     registryDir: join(root, 'registry'),
-    getProjectsDir: () => join(root, 'projects'),
+    getWorkspacesDir: () => join(root, 'workspaces'),
   });
-  const service = new LibraryImportService(projects);
+  const service = new LibraryImportService(workspaces);
   try {
     const { zoteroDir, linkedDir } = await createZoteroFixture(root);
     const inspection = await service.inspectZoteroPath(zoteroDir, linkedDir);
@@ -457,10 +462,12 @@ test('imports the inspected Zotero snapshot even after the live database changes
     const request = {
       dataDir: zoteroDir,
       sessionId: inspection.sessionId,
-      mode: 'monoproject' as const,
+      mode: 'monoworkspace' as const,
     };
     const result = await service.runZoteroImport(request);
-    const sources = await projects.listProjectSources(result.projects[0].id);
+    const sources = await workspaces.listWorkspaceSources(
+      result.workspaces[0].id,
+    );
     expect(
       sources.some(({ title }) => title === 'Analytical Engine Notes'),
     ).toBe(true);
@@ -478,17 +485,19 @@ test('imports the inspected Zotero snapshot even after the live database changes
     ).rejects.toThrow('inspection expired');
   } finally {
     await service.dispose();
-    await projects.closeProject();
+    await workspaces.closeWorkspace();
     await rm(root, { force: true, recursive: true });
   }
 });
 
 test('overlapping skip imports claim standalone-note and source origins inside the commit queue', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ziegel-overlapping-imports-'));
-  const projects = new ProjectManager({ registryDir: join(root, 'registry') });
+  const workspaces = new WorkspaceManager({
+    registryDir: join(root, 'registry'),
+  });
   try {
-    const snapshot = await projects.createProject(
-      join(root, 'project'),
+    const snapshot = await workspaces.createWorkspace(
+      join(root, 'workspace'),
       'Concurrent imports',
     );
     const pdf = join(root, 'source.pdf');
@@ -497,7 +506,7 @@ test('overlapping skip imports claim standalone-note and source origins inside t
     const release = Promise.withResolvers<void>();
     let staged = 0;
     const run = (title: string) =>
-      projects.bulkImportIntoProject(snapshot.project.meta.id, {
+      workspaces.bulkImportIntoWorkspace(snapshot.workspace.meta.id, {
         duplicatePolicy: 'skip',
         sources: [
           {
@@ -530,12 +539,12 @@ test('overlapping skip imports claim standalone-note and source origins inside t
     expect(
       results.map(({ importedSources }) => importedSources).sort(),
     ).toEqual([0, 1]);
-    expect(await projects.listNotes()).toHaveLength(1);
-    expect((await projects.getActiveProject())?.project.sources).toHaveLength(
-      1,
-    );
-    const result = await projects.bulkImportIntoProject(
-      snapshot.project.meta.id,
+    expect(await workspaces.listNotes()).toHaveLength(1);
+    expect(
+      (await workspaces.getActiveWorkspace())?.workspace.sources,
+    ).toHaveLength(1);
+    const result = await workspaces.bulkImportIntoWorkspace(
+      snapshot.workspace.meta.id,
       {
         duplicatePolicy: 'skip',
         sources: [
@@ -548,7 +557,7 @@ test('overlapping skip imports claim standalone-note and source origins inside t
     );
     expect(result.skippedDuplicates).toBe(1);
   } finally {
-    await projects.closeProject();
+    await workspaces.closeWorkspace();
     await rm(root, { force: true, recursive: true });
   }
 });

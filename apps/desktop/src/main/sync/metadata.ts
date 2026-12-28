@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
   isValidSourceItem,
-  type ProjectData,
   type SourceItem,
   stripUndefined,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import {
   type MetaCrdtDoc,
@@ -306,15 +306,15 @@ function diffCollections(
   }
 }
 
-export function diffProject(
+export function diffWorkspace(
   meta: MetaCrdtDoc,
   manifest: ManifestEditor,
-  previous: Omit<ProjectData, 'sources'>,
-  next: Omit<ProjectData, 'sources'>,
+  previous: Omit<WorkspaceData, 'sources'>,
+  next: Omit<WorkspaceData, 'sources'>,
 ) {
   for (const key of ['name', 'updatedAt', 'version'] as const) {
     if (previous.meta[key] !== next.meta[key])
-      meta.setProjectMeta({ [key]: next.meta[key] });
+      meta.setWorkspaceMeta({ [key]: next.meta[key] });
   }
   const oldSmart = new Map(
     previous.smartCollections?.map((item) => [item.id, item]),

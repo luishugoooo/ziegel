@@ -6,8 +6,8 @@ import { assertValidHighlight } from '@ziegel/shared';
 import { MetaCrdtDoc, projectMetadata } from '@ziegel/sync-core';
 import { ConnectorServer } from '../src/main/connector-server';
 import { NoscoService } from '../src/main/nosco-service';
-import { ProjectIndexService } from '../src/main/project-index-service';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceIndexService } from '../src/main/workspace-index-service';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 
 import { attachmentTooltip } from '../src/renderer/src/lib/sources';
 import { makeZip } from './helpers/zip';
@@ -50,18 +50,18 @@ function makeEpub3(): Buffer {
 
 let scratch: string;
 let root: string;
-let manager: ProjectManager;
+let manager: WorkspaceManager;
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-attachments-e2e-'));
-  root = join(scratch, 'project');
-  manager = new ProjectManager({
+  root = join(scratch, 'workspace');
+  manager = new WorkspaceManager({
     registryDir: join(scratch, 'registry'),
     fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
       preconnect: fetch.preconnect,
     }),
   });
-  await manager.createProject(root, 'Attachments E2E');
+  await manager.createWorkspace(root, 'Attachments E2E');
 });
 
 afterEach(async () => {
@@ -92,7 +92,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
       throw new Error('Nosco must not be invoked on EPUB attachments');
     }
   }
-  const projectIndex = new ProjectIndexService(manager, new SpyNosco());
+  const workspaceIndex = new WorkspaceIndexService(manager, new SpyNosco());
 
   const imported = await manager.importAttachmentFromPath(epubPath);
   expect(imported.status).toBe('imported');
@@ -109,8 +109,8 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   });
 
   // Nosco indexing must skip non-PDF attachments cleanly.
-  await projectIndex.indexProjectInBackground();
-  expect(await projectIndex.getIndex(source.id)).toBeNull();
+  await workspaceIndex.indexWorkspaceInBackground();
+  expect(await workspaceIndex.getIndex(source.id)).toBeNull();
   expect(noscoCalls).toBe(0);
 
   // Reader manifest, chapter section, and whole-book search work offline.
@@ -166,10 +166,10 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   expect(hl.annotation).toBe('Check chapter two wording');
 
   // Round-trip through sync-core MetaCrdtDoc projection preserves EPUB attachment + highlight.
-  const active = await manager.getActiveProject();
+  const active = await manager.getActiveWorkspace();
   const primary = source.attachments[0];
-  if (!active || !primary) throw new Error('Expected active project');
-  const meta = MetaCrdtDoc.bootstrap(active.project, [
+  if (!active || !primary) throw new Error('Expected active workspace');
+  const meta = MetaCrdtDoc.bootstrap(active.workspace, [
     {
       path: primary.path,
       docId: 'doc-epub-1',
@@ -180,7 +180,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   ]);
   const projected = projectMetadata(meta);
   expect(projected.warnings).toEqual([]);
-  expect(projected.project.sources[0]).toMatchObject({
+  expect(projected.workspace.sources[0]).toMatchObject({
     id: source.id,
     attachments: [primary],
     highlights: [hl],
@@ -252,7 +252,9 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
       attachedKind: 'snapshot',
       source: { id: first.source.id, attachments: [{ kind: 'snapshot' }] },
     });
-    expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+    expect(
+      (await manager.getActiveWorkspace())?.workspace.sources,
+    ).toHaveLength(1);
 
     // 3. Read snapshot section, highlight second occurrence, verify stored HTML
     const section = await manager.readReaderSection(
@@ -306,11 +308,11 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
   }
 });
 
-test('external snapshot opens sanitized copy, path allocator avoids un-materialized sync collisions, and cross-project copy preserves highlights', async () => {
-  const projectB = join(scratch, 'project-b');
-  const projectASnapshot = await manager.getActiveProject();
-  const projectAId = projectASnapshot?.project.meta.id;
-  expect(projectAId).toBeTruthy();
+test('external snapshot opens sanitized copy, path allocator avoids un-materialized sync collisions, and cross-workspace copy preserves highlights', async () => {
+  const workspaceB = join(scratch, 'workspace-b');
+  const workspaceASnapshot = await manager.getActiveWorkspace();
+  const workspaceAId = workspaceASnapshot?.workspace.meta.id;
+  expect(workspaceAId).toBeTruthy();
 
   const htmlFile = join(scratch, 'article.html');
   await writeFile(
@@ -361,13 +363,13 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
   // Restore clean snapshot bytes for copy test.
   await writeFile(storedAbs, originalDiskBytes);
 
-  // #6: Edit title before cross-project copy — copied highlight must stay bound to the copied attachment hash.
+  // #6: Edit title before cross-workspace copy — copied highlight must stay bound to the copied attachment hash.
   await manager.updateSource(sourceA.id, {
     title: 'Edited Title After Import',
   });
-  await manager.createProject(projectB, 'Project B');
-  const copyRes = await manager.copySourcesFromProject({
-    fromProjectId: projectAId as string,
+  await manager.createWorkspace(workspaceB, 'Workspace B');
+  const copyRes = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: workspaceAId as string,
     sourceIds: [sourceA.id],
     includeHighlights: true,
   });
@@ -379,7 +381,7 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
   );
 
   // #3: Rename sourceA's citekey and delete its file on disk (un-materialized sync blob), then attach to a new source with the old citekey.
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   const oldCitekey = sourceA.citekey;
   await manager.updateSource(sourceA.id, { citekey: `${oldCitekey}-renamed` });
   await rm(storedAbs, { force: true });
@@ -395,8 +397,9 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
 });
 
 test('multiple files retain distinct locations through promotion, copying, detach and reattach', async () => {
-  const originalProject = (await manager.getActiveProject())?.project.meta.id;
-  if (!originalProject) throw new Error('Missing project');
+  const originalWorkspace = (await manager.getActiveWorkspace())?.workspace.meta
+    .id;
+  if (!originalWorkspace) throw new Error('Missing workspace');
   const pdf = join(scratch, 'main.pdf');
   const appendix = join(scratch, 'appendix.pdf');
   const epub = join(scratch, 'book.epub');
@@ -412,7 +415,7 @@ test('multiple files retain distinct locations through promotion, copying, detac
   await writeFile(invalid, 'invalid');
   await expect(manager.attachFiles(id, [appendix, invalid])).rejects.toThrow();
   expect(
-    (await manager.getActiveProject())?.project.sources[0].attachments,
+    (await manager.getActiveWorkspace())?.workspace.sources[0].attachments,
   ).toHaveLength(1);
   await manager.attachFiles(id, [appendix, epub]);
   const all = await manager.attachFile(id, appendix);
@@ -436,20 +439,20 @@ test('multiple files retain distinct locations through promotion, copying, detac
   });
   await manager.changeAttachment(id, extra.sha256, 'rename', 'Appendix A');
   await manager.changeAttachment(id, extra.sha256, 'primary');
-  await manager.closeProject();
-  const reopened = (await manager.openProject(root)).project.sources[0];
+  await manager.closeWorkspace();
+  const reopened = (await manager.openWorkspace(root)).workspace.sources[0];
   expect(reopened.attachments[0]).toMatchObject({
     ...extra,
     name: 'Appendix A',
   });
   expect(reopened.highlights).toEqual([highlight]);
   expect(reopened.citekey).toBe(source.citekey);
-  const destination = join(scratch, 'second-project');
-  await manager.createProject(destination, 'Copy');
+  const destination = join(scratch, 'second-workspace');
+  await manager.createWorkspace(destination, 'Copy');
   const {
     copied: [copy],
-  } = await manager.copySourcesFromProject({
-    fromProjectId: originalProject,
+  } = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: originalWorkspace,
     sourceIds: [id],
     includeHighlights: true,
   });
@@ -460,7 +463,7 @@ test('multiple files retain distinct locations through promotion, copying, detac
   for (const file of copy.attachments) {
     expect(await Bun.file(join(destination, file.path)).exists()).toBe(false);
   }
-  await manager.openProject(root);
+  await manager.openWorkspace(root);
   const remaining = await manager.detachAttachment(id, extra.sha256);
   expect(remaining.attachments[0]).toEqual(source.attachments[0]);
   expect(remaining.highlights).toEqual([highlight]);
@@ -475,8 +478,8 @@ test('multiple files retain distinct locations through promotion, copying, detac
 });
 
 test('source copy reserves filenames case-insensitively even for untracked files', async () => {
-  const projectId = (await manager.getActiveProject())?.project.meta.id;
-  if (!projectId) throw new Error('Missing project');
+  const workspaceId = (await manager.getActiveWorkspace())?.workspace.meta.id;
+  if (!workspaceId) throw new Error('Missing workspace');
   const pdf = join(scratch, 'copy.pdf');
   await writeFile(pdf, '%PDF-1.7\nTest');
   const source = await manager.addSource({
@@ -484,11 +487,11 @@ test('source copy reserves filenames case-insensitively even for untracked files
     localFilePath: pdf,
   });
   const destination = join(scratch, 'destination');
-  await manager.createProject(destination, 'Destination');
+  await manager.createWorkspace(destination, 'Destination');
   const filename = `${source.citekey}.pdf`.toUpperCase();
   await writeFile(join(destination, 'sources', filename), 'untracked');
-  const { copied } = await manager.copySourcesFromProject({
-    fromProjectId: projectId,
+  const { copied } = await manager.copySourcesFromWorkspace({
+    fromWorkspaceId: workspaceId,
     sourceIds: [source.id],
   });
   expect(copied[0].attachments[0].path.toUpperCase()).not.toBe(

@@ -11,7 +11,7 @@ import {
   routes,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
-import { ProjectBlobs } from '../src/main/sync/blobs';
+import { WorkspaceBlobs } from '../src/main/sync/blobs';
 import {
   HttpBlobTransferAdapter,
   SyncHttpClient,
@@ -44,19 +44,19 @@ describe('desktop sync priority-first catch-up pacing', () => {
   test('subscribes open docs before background docs and caps concurrent catch-ups', async () => {
     const root = await makeTempDir('ziegel-pacing-');
     const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'paper');
+    const workspacesDir = join(root, 'workspaces');
+    const workspaceDir = join(workspacesDir, 'paper');
 
     const subscribeOrder: string[] = [];
     const pendingSubscribes = new Map<
       string,
-      Bun.ServerWebSocket<{ projectId: string }>
+      Bun.ServerWebSocket<{ workspaceId: string }>
     >();
     let activeCatchups = 0;
     let maxObservedCatchups = 0;
 
     const sendFrame = (
-      ws: Bun.ServerWebSocket<{ projectId: string }>,
+      ws: Bun.ServerWebSocket<{ workspaceId: string }>,
       frame: Frame,
     ) => {
       ws.sendBinary(encodeFrame(frame));
@@ -70,13 +70,13 @@ describe('desktop sync priority-first catch-up pacing', () => {
       sendFrame(ws, { type: 'catchup_done', docId, highWaterSeq: 0 });
     };
 
-    const server = Bun.serve<{ projectId: string }>({
+    const server = Bun.serve<{ workspaceId: string }>({
       hostname: '127.0.0.1',
       port: 0,
       async fetch(request, srv) {
         const url = new URL(request.url);
         if (url.pathname === routes.websocket) {
-          if (srv.upgrade(request, { data: { projectId: 'remote-pace-1' } }))
+          if (srv.upgrade(request, { data: { workspaceId: 'remote-pace-1' } }))
             return;
           return new Response('Upgrade failed', { status: 400 });
         }
@@ -102,7 +102,7 @@ describe('desktop sync priority-first catch-up pacing', () => {
               loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
               historyGeneration: 'test-generation',
               role: 'owner',
-              projectId: ws.data.projectId,
+              workspaceId: ws.data.workspaceId,
               serverTime: Date.now(),
               limits: { maxFrameBytes: 256 * 1024, maxBlobBytes: 1024 * 1024 },
             });
@@ -132,7 +132,7 @@ describe('desktop sync priority-first catch-up pacing', () => {
     const statuses: SyncStatus[] = [];
     const { manager, authStore, sync } = createSyncHarness(
       registryDir,
-      projectsDir,
+      workspacesDir,
       {
         endpointOverride: endpoint,
         onStatus: (status) => statuses.push(status),
@@ -147,19 +147,22 @@ describe('desktop sync priority-first catch-up pacing', () => {
     cleanups.push(() => sync.dispose());
 
     await sync.setOnline(false);
-    const project = await manager.createProject(projectDir, 'Paced Project');
+    const workspace = await manager.createWorkspace(
+      workspaceDir,
+      'Paced Workspace',
+    );
     for (let i = 0; i < 8; i++) {
       await manager.createNote(`notes/doc-${i}.md`, `# Note ${i}`);
     }
-    const storage = new DiskSyncStorage(projectDir);
+    const storage = new DiskSyncStorage(workspaceDir);
     await storage.saveConfig({
-      remoteProjectId: 'remote-pace-1',
+      remoteWorkspaceId: 'remote-pace-1',
       role: 'owner',
       endpointUrl: endpoint,
       blobPolicy: 'lazy',
     });
-    await manager.closeProject();
-    await manager.openProject(projectDir);
+    await manager.closeWorkspace();
+    await manager.openWorkspace(workspaceDir);
 
     // Open the last note in the editor before going online.
     const opened = await sync.openMirror('notes/doc-6.md');
@@ -177,7 +180,7 @@ describe('desktop sync priority-first catch-up pacing', () => {
     // Include all eight notes even though only one has a catch-up slot.
     await until(() => statuses.at(-1)?.progress?.total === queued + 8);
     expect(statuses.at(-1)).toMatchObject({
-      projectId: project.project.meta.id,
+      workspaceId: workspace.workspace.meta.id,
       state: 'ready',
       progress: { completed: 0, total: queued + 8 },
     });
@@ -285,7 +288,7 @@ describe('desktop signed-URL 302 blob downloads', () => {
       `http://localhost:${apiServer.port}`,
       'secret-token',
     );
-    const blobs = new ProjectBlobs(
+    const blobs = new WorkspaceBlobs(
       storage,
       'proj-1',
       new HttpBlobTransferAdapter(http),
@@ -338,8 +341,8 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
   async function beginDownload(failUploadOnce = false) {
     const root = await makeTempDir('ziegel-progress-reset-');
     const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'paper');
+    const workspacesDir = join(root, 'workspaces');
+    const workspaceDir = join(workspacesDir, 'paper');
     const pdf1 = join(root, 'first.pdf');
     const pdf2 = join(root, 'second.pdf');
     const bytes1 = new TextEncoder().encode('%PDF-1.7\n% First\n');
@@ -353,24 +356,26 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     let holdFirstGet = false;
     const firstGetStarted = Promise.withResolvers<void>();
     const releaseFirstGet = Promise.withResolvers<void>();
-    const activeSockets = new Set<Bun.ServerWebSocket<{ projectId: string }>>();
+    const activeSockets = new Set<
+      Bun.ServerWebSocket<{ workspaceId: string }>
+    >();
     let helloCount = 0;
     const docSeq = new Map<string, number>();
 
     const sendFrame = (
-      ws: Bun.ServerWebSocket<{ projectId: string }>,
+      ws: Bun.ServerWebSocket<{ workspaceId: string }>,
       frame: Frame,
     ) => {
       ws.sendBinary(encodeFrame(frame));
     };
 
-    const server = Bun.serve<{ projectId: string }>({
+    const server = Bun.serve<{ workspaceId: string }>({
       hostname: '127.0.0.1',
       port: 0,
       async fetch(request, srv) {
         const url = new URL(request.url);
         if (url.pathname === routes.websocket) {
-          if (srv.upgrade(request, { data: { projectId: 'remote-reset-1' } }))
+          if (srv.upgrade(request, { data: { workspaceId: 'remote-reset-1' } }))
             return;
           return new Response('Upgrade failed', { status: 400 });
         }
@@ -380,9 +385,8 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
           });
         }
-        const blobMatch = /^\/v1\/projects\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(
-          url.pathname,
-        );
+        const blobMatch =
+          /^\/v1\/workspaces\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(url.pathname);
         if (blobMatch) {
           const blobId = blobMatch[1];
           const data = blobContents.get(blobId);
@@ -444,7 +448,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
               loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
               historyGeneration: 'gen-reset',
               role: 'owner',
-              projectId: ws.data.projectId,
+              workspaceId: ws.data.workspaceId,
               serverTime: Date.now(),
               limits: { maxFrameBytes: 256 * 1024, maxBlobBytes: 1024 * 1024 },
             });
@@ -481,7 +485,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     const statuses: SyncStatus[] = [];
     const { manager, authStore, sync } = createSyncHarness(
       registryDir,
-      projectsDir,
+      workspacesDir,
       {
         endpointOverride: endpoint,
         onStatus: (status) => statuses.push(status),
@@ -496,7 +500,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     cleanups.push(() => sync.dispose());
 
     await sync.setOnline(false);
-    await manager.createProject(projectDir, 'Reset Progress Project');
+    await manager.createWorkspace(workspaceDir, 'Reset Progress Workspace');
     const source1 = await manager.addSource({
       title: 'Paper One',
       localFilePath: pdf1,
@@ -508,16 +512,16 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     const sha1 = source1.attachments[0]?.sha256 ?? '';
     const sha2 = source2.attachments[0]?.sha256 ?? '';
 
-    const storage = new DiskSyncStorage(projectDir);
+    const storage = new DiskSyncStorage(workspaceDir);
     cleanups.push(() => storage.close());
     await storage.saveConfig({
-      remoteProjectId: 'remote-reset-1',
+      remoteWorkspaceId: 'remote-reset-1',
       role: 'owner',
       endpointUrl: endpoint,
       blobPolicy: 'offline-all',
     });
-    await manager.closeProject();
-    await manager.openProject(projectDir);
+    await manager.closeWorkspace();
+    await manager.openWorkspace(workspaceDir);
 
     // 1. First upload throws HTTP 500 inside prepareSend -> pendingUploads must reset
     // and never stay stuck after retry succeeds.

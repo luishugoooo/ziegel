@@ -1,5 +1,5 @@
-import { PROJECT_FORMAT_VERSION, type SourceItem } from '@ziegel/shared';
-import type { ProjectSnapshot } from '../../src/shared/ipc';
+import { type SourceItem, WORKSPACE_FORMAT_VERSION } from '@ziegel/shared';
+import type { WorkspaceSnapshot } from '../../src/shared/ipc';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 
@@ -26,19 +26,19 @@ export function makeSource(
 }
 
 export function makeSnapshot(
-  projectId: string,
+  workspaceId: string,
   path: string,
   sources: SourceItem[],
-): ProjectSnapshot {
+): WorkspaceSnapshot {
   return {
     path,
-    project: {
+    workspace: {
       meta: {
-        id: projectId,
-        name: projectId,
+        id: workspaceId,
+        name: workspaceId,
         createdAt: timestamp,
         updatedAt: timestamp,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],

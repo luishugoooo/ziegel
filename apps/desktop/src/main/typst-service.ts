@@ -4,11 +4,11 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import type { TypstDiagnostic } from '@ziegel/shared';
 import type { TypstExportResult } from '../shared/ipc';
-import { projectPath, sibling } from './project-files';
 import {
   resolveTinymistBinary,
   type TinymistBundleOptions,
 } from './tinymist-binary';
+import { sibling, workspacePath } from './workspace-files';
 
 const exec = promisify(execFile);
 
@@ -66,12 +66,12 @@ export class TypstService {
   constructor(private readonly bundle: TinymistBundleOptions = {}) {}
 
   async exportPdf(
-    projectRoot: string,
+    workspaceRoot: string,
     relativePath: string,
     outputPath: string,
   ): Promise<TypstExportResult> {
-    const root = await realpath(projectRoot);
-    const input = await projectPath(root, relativePath, 'typst');
+    const root = await realpath(workspaceRoot);
+    const input = await workspacePath(root, relativePath, 'typst');
     const output = resolve(outputPath);
     if (!output.toLowerCase().endsWith('.pdf'))
       throw new Error('Choose a PDF destination.');

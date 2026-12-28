@@ -12,27 +12,27 @@ import {
   buildSourceLink,
   formatHighlightEmbed,
   type NoteSummary,
-  type ProjectData,
   parseZiegelUrl,
   type SourceItem,
   scanHighlightEmbeds,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import { rewriteMarkdownCitations } from '../../shared/citation-rewrite';
 import { renameLeadingNoteHeading } from '../../shared/note-heading';
-import type { FileChange } from '../project-files';
+import type { FileChange } from '../workspace-files';
 import {
   fileInfo,
-  projectPath,
-  withRecoveredProjectFiles,
-} from '../project-files';
+  withRecoveredWorkspaceFiles,
+  workspacePath,
+} from '../workspace-files';
 import { validateImportedImage } from './attachment-store';
 import {
   mapWithConcurrency,
-  type OpenProject,
-  type ProjectCommands,
-  ProjectDraft,
+  type OpenWorkspace,
   readIfPresent,
-} from './project-store';
+  type WorkspaceCommands,
+  WorkspaceDraft,
+} from './workspace-store';
 
 export async function listFiles(
   root: string,
@@ -58,24 +58,24 @@ function sortedUniqueIds(ids: string[]) {
   return [...new Set(ids)].sort();
 }
 
-function validateNoteCollectionId(project: ProjectData, id: string) {
-  if (!project.noteCollections.some((entry) => entry.id === id)) {
+function validateNoteCollectionId(workspace: WorkspaceData, id: string) {
+  if (!workspace.noteCollections.some((entry) => entry.id === id)) {
     throw new Error('Collection not found.');
   }
 }
 
 function validateNoteCollectionIds(
-  project: ProjectData,
+  workspace: WorkspaceData,
   collectionIds: string[],
 ): string[] {
   if (!Array.isArray(collectionIds))
     throw new Error('Collections must be an array.');
-  for (const id of collectionIds) validateNoteCollectionId(project, id);
+  for (const id of collectionIds) validateNoteCollectionId(workspace, id);
   return sortedUniqueIds(collectionIds);
 }
 
 export class NoteService {
-  constructor(private readonly commands: ProjectCommands) {}
+  constructor(private readonly commands: WorkspaceCommands) {}
 
   private root?: string;
   private readonly content = new Map<
@@ -88,8 +88,8 @@ export class NoteService {
   >();
   private readonly summaries = new Map<string, NoteSummary>();
 
-  reset(project?: OpenProject) {
-    this.root = project?.path;
+  reset(workspace?: OpenWorkspace) {
+    this.root = workspace?.path;
     this.content.clear();
     this.summaries.clear();
   }
@@ -99,24 +99,24 @@ export class NoteService {
     this.summaries.delete(path);
   }
 
-  current(project: OpenProject): NoteSummary[] | undefined {
-    if (this.root === project.path)
+  current(workspace: OpenWorkspace): NoteSummary[] | undefined {
+    if (this.root === workspace.path)
       return [...this.summaries.values()].sort((a, b) =>
         a.path.localeCompare(b.path),
       );
   }
 
-  cached(project: OpenProject, path: string) {
-    return this.root === project.path ? this.summaries.get(path) : undefined;
+  cached(workspace: OpenWorkspace, path: string) {
+    return this.root === workspace.path ? this.summaries.get(path) : undefined;
   }
 
   async summary(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     content?: string,
     validNoteCollectionIds?: Set<string>,
   ): Promise<NoteSummary> {
-    const absolute = await projectPath(project.path, path, 'notes');
+    const absolute = await workspacePath(workspace.path, path, 'notes');
     const info =
       content === undefined
         ? await fileInfo(absolute)
@@ -125,7 +125,7 @@ export class NoteService {
       throw new Error(`Note not found: ${path}`);
     const name = basename(path, extname(path));
     let cached =
-      this.root === project.path ? this.content.get(path) : undefined;
+      this.root === workspace.path ? this.content.get(path) : undefined;
     if (content !== undefined || !cached || cached.mtimeMs !== info?.mtimeMs) {
       const text = content ?? (await readFile(absolute, 'utf8'));
       cached = {
@@ -134,13 +134,13 @@ export class NoteService {
         title: noteHeading(text) ?? name,
         updatedAt: (info?.mtime ?? new Date()).toISOString(),
       };
-      if (this.root === project.path) this.content.set(path, cached);
+      if (this.root === workspace.path) this.content.set(path, cached);
     }
     const noteCollectionIds =
       validNoteCollectionIds ??
-      new Set(project.data.noteCollections.map(({ id }) => id));
+      new Set(workspace.data.noteCollections.map(({ id }) => id));
     const collectionIds = sortedUniqueIds(
-      (project.data.noteCollectionIds[path] ?? []).filter((id) =>
+      (workspace.data.noteCollectionIds[path] ?? []).filter((id) =>
         noteCollectionIds.has(id),
       ),
     );
@@ -156,34 +156,38 @@ export class NoteService {
       updatedAt: cached.updatedAt,
       collectionIds,
     };
-    if (this.root === project.path) this.summaries.set(path, summary);
+    if (this.root === workspace.path) this.summaries.set(path, summary);
     return summary;
   }
 
-  async list(project: OpenProject, cache = true) {
-    if (cache && this.root !== project.path) this.reset(project);
-    const paths = await listFiles(project.path);
-    if (this.root === project.path) {
+  async list(workspace: OpenWorkspace, cache = true) {
+    if (cache && this.root !== workspace.path) this.reset(workspace);
+    const paths = await listFiles(workspace.path);
+    if (this.root === workspace.path) {
       const existing = new Set(paths);
       for (const path of this.content.keys()) {
         if (!existing.has(path)) this.forget(path);
       }
     }
     const validNoteCollectionIds = new Set(
-      project.data.noteCollections.map(({ id }) => id),
+      workspace.data.noteCollections.map(({ id }) => id),
     );
     return mapWithConcurrency(paths, 32, (path) =>
-      this.summary(project, path, undefined, validNoteCollectionIds),
+      this.summary(workspace, path, undefined, validNoteCollectionIds),
     );
   }
   listNotes(): Promise<NoteSummary[]> {
     return this.commands.runRead(() => this.list(this.commands.active()));
   }
 
-  readNote(path: string, projectId?: string) {
+  readNote(path: string, workspaceId?: string) {
     return this.commands.runRead(async () =>
       readFile(
-        await projectPath(this.commands.active(projectId).path, path, 'notes'),
+        await workspacePath(
+          this.commands.active(workspaceId).path,
+          path,
+          'notes',
+        ),
         'utf8',
       ),
     );
@@ -191,7 +195,7 @@ export class NoteService {
 
   readNoteImage(path: string): Promise<Uint8Array> {
     return this.commands.runRead(async () => {
-      const absolute = await projectPath(
+      const absolute = await workspacePath(
         this.commands.active().path,
         path,
         'assets',
@@ -207,10 +211,10 @@ export class NoteService {
     png: Uint8Array,
   ): Promise<string> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
       validateImportedImage(png);
-      const note = await projectPath(project.path, notePath, 'notes');
+      const note = await workspacePath(workspace.path, notePath, 'notes');
       if (!(await fileInfo(note))?.isFile())
         throw new Error(`Note not found: ${notePath}`);
       const stem =
@@ -220,11 +224,11 @@ export class NoteService {
           .slice(0, 80) || 'image';
       const path = `notes/assets/${stem}-${randomUUID()}.png`;
       await this.commands.commit(
-        project,
-        new ProjectDraft(project),
+        workspace,
+        new WorkspaceDraft(workspace),
         [
           {
-            path: await projectPath(project.path, path, 'assets'),
+            path: await workspacePath(workspace.path, path, 'assets'),
             content: png,
           },
         ],
@@ -235,17 +239,17 @@ export class NoteService {
   }
 
   private async initializeNoteIdentity(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     content: string,
   ) {
-    const notes = this.current(project) ?? (await this.list(project));
+    const notes = this.current(workspace) ?? (await this.list(workspace));
     const reserved =
       notes.some(
         (note) =>
           note.linkId === path || note.links?.some((link) => link.id === path),
       ) ||
-      project.data.sources.some((source) =>
+      workspace.data.sources.some((source) =>
         source.highlights.some(
           ({ annotation }) =>
             annotation?.includes('#note:') &&
@@ -261,15 +265,15 @@ export class NoteService {
     content: string,
     create: boolean,
     collectionId?: string,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active(projectId);
+      const workspace = this.commands.active(workspaceId);
       const text = create
-        ? await this.initializeNoteIdentity(project, path, content)
+        ? await this.initializeNoteIdentity(workspace, path, content)
         : content;
-      await this.writeDocument(project, path, text, create, collectionId);
-      return this.cached(project, path) ?? this.summary(project, path);
+      await this.writeDocument(workspace, path, text, create, collectionId);
+      return this.cached(workspace, path) ?? this.summary(workspace, path);
     });
   }
 
@@ -277,37 +281,37 @@ export class NoteService {
     path: string,
     content = '',
     collectionId?: string,
-    projectId?: string,
+    workspaceId?: string,
   ) {
-    return this.writeNoteFile(path, content, true, collectionId, projectId);
+    return this.writeNoteFile(path, content, true, collectionId, workspaceId);
   }
 
-  writeNote(path: string, content: string, projectId?: string) {
-    return this.writeNoteFile(path, content, false, undefined, projectId);
+  writeNote(path: string, content: string, workspaceId?: string) {
+    return this.writeNoteFile(path, content, false, undefined, workspaceId);
   }
 
   appendNote(
     path: string,
     addition: string,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active(projectId);
-      this.commands.assertWritable(project);
+      const workspace = this.commands.active(workspaceId);
+      this.commands.assertWritable(workspace);
       const trimmedAddition = addition.trim();
       if (!trimmedAddition) {
         throw new Error('Content to append cannot be empty.');
       }
-      return withRecoveredProjectFiles(project.path, async () => {
-        const absolute = await projectPath(project.path, path, 'notes');
+      return withRecoveredWorkspaceFiles(workspace.path, async () => {
+        const absolute = await workspacePath(workspace.path, path, 'notes');
         if (!(await fileInfo(absolute))?.isFile()) {
           throw new Error(`File not found: ${path}`);
         }
         const existing = await readFile(absolute, 'utf8');
         const separator = existing.trimEnd().length ? '\n\n' : '';
         const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
-        await this.writeDocument(project, path, content, false);
-        return this.cached(project, path) ?? this.summary(project, path);
+        await this.writeDocument(workspace, path, content, false);
+        return this.cached(workspace, path) ?? this.summary(workspace, path);
       });
     });
   }
@@ -315,20 +319,20 @@ export class NoteService {
   updateNoteCollections(
     path: string,
     collectionIds: string[],
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active(projectId);
-      this.commands.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'notes');
+      const workspace = this.commands.active(workspaceId);
+      this.commands.assertWritable(workspace);
+      const absolute = await workspacePath(workspace.path, path, 'notes');
       if (!(await fileInfo(absolute)))
         throw new Error(`Note not found: ${path}`);
-      const draft = new ProjectDraft(project);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const validIds = validateNoteCollectionIds(data, collectionIds);
       if (validIds.length) data.noteCollectionIds[path] = validIds;
       else delete data.noteCollectionIds[path];
-      await this.commands.commit(project, draft, [], {
+      await this.commands.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'note:collectionsUpdated',
@@ -337,20 +341,24 @@ export class NoteService {
           },
         ],
       });
-      return this.summary(project, path);
+      return this.summary(workspace, path);
     });
   }
 
-  private async moveNote(project: OpenProject, path: string, newPath?: string) {
-    this.commands.assertWritable(project);
-    const absolute = await projectPath(project.path, path, 'notes');
+  private async moveNote(
+    workspace: OpenWorkspace,
+    path: string,
+    newPath?: string,
+  ) {
+    this.commands.assertWritable(workspace);
+    const absolute = await workspacePath(workspace.path, path, 'notes');
     if (!(await fileInfo(absolute))) {
       throw new Error(`File not found: ${path}`);
     }
     const files: FileChange[] = [{ path: absolute }];
     let content: string | undefined;
     if (newPath !== undefined) {
-      const destination = await projectPath(project.path, newPath, 'notes');
+      const destination = await workspacePath(workspace.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
       content = withNoteIdentity(
@@ -363,7 +371,7 @@ export class NoteService {
       );
       files.push({ path: destination, content });
     }
-    const draft = new ProjectDraft(project);
+    const draft = new WorkspaceDraft(workspace);
     const { data } = draft;
     if (Object.hasOwn(data.noteCollectionIds, path)) {
       const existingIds = data.noteCollectionIds[path];
@@ -371,22 +379,22 @@ export class NoteService {
       if (newPath !== undefined && existingIds.length)
         data.noteCollectionIds[newPath] = existingIds;
     }
-    await this.commands.commit(project, draft, files, {
+    await this.commands.commit(workspace, draft, files, {
       mutations:
         newPath !== undefined && content !== undefined
           ? [{ type: 'note:moved', path, newPath, content }]
           : [{ type: 'note:deleted', path }],
     });
-    this.commands.notifyNote(project, path, null);
+    this.commands.notifyNote(workspace, path, null);
     if (newPath !== undefined && content !== undefined)
-      this.commands.notifyNote(project, newPath, content);
+      this.commands.notifyNote(workspace, newPath, content);
   }
 
   renameNote(path: string, newPath: string): Promise<NoteSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      await this.moveNote(project, path, newPath);
-      return this.summary(project, newPath);
+      const workspace = this.commands.active();
+      await this.moveNote(workspace, path, newPath);
+      return this.summary(workspace, newPath);
     });
   }
 
@@ -396,7 +404,7 @@ export class NoteService {
 
   resolveNotePath(path: string): Promise<string> {
     return this.commands.run(async () => {
-      const absolute = await projectPath(
+      const absolute = await workspacePath(
         this.commands.active().path,
         path,
         'notes',
@@ -408,40 +416,40 @@ export class NoteService {
   }
 
   private async writeDocument(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     content: string,
     create: boolean,
     collectionId?: string,
   ) {
-    this.commands.assertWritable(project);
-    const absolute = await projectPath(project.path, path, 'notes');
+    this.commands.assertWritable(workspace);
+    const absolute = await workspacePath(workspace.path, path, 'notes');
     const exists = Boolean(await fileInfo(absolute));
     if (create === exists)
       throw new Error(
         create ? `File already exists: ${path}` : `File not found: ${path}`,
       );
     if (create && collectionId)
-      validateNoteCollectionId(project.data, collectionId);
+      validateNoteCollectionId(workspace.data, collectionId);
     const files = [{ path: absolute, content }];
-    const draft = new ProjectDraft(project);
+    const draft = new WorkspaceDraft(workspace);
     let collectionIds: string[] | undefined;
     if (create && collectionId) {
       collectionIds = [collectionId];
       draft.data.noteCollectionIds[path] = collectionIds;
     }
-    await this.commands.commit(project, draft, files, {
+    await this.commands.commit(workspace, draft, files, {
       mutations: [
         { type: 'note:written', path, content, created: create, collectionIds },
       ],
     });
-    this.commands.notifyNote(project, path, content);
+    this.commands.notifyNote(workspace, path, content);
   }
 }
 
 function rewriteMergedSourceLinks(
   text: string,
-  projectId: string,
+  workspaceId: string,
   duplicate: Pick<SourceItem, 'id' | 'citekey'>,
   target: Pick<SourceItem, 'id' | 'citekey'>,
   highlightIds: ReadonlyMap<string, string>,
@@ -460,11 +468,11 @@ function rewriteMergedSourceLinks(
     const parsed = parseZiegelUrl(link);
     if (
       parsed?.sourceId !== duplicate.id ||
-      (parsed.projectId && parsed.projectId !== projectId)
+      (parsed.workspaceId && parsed.workspaceId !== workspaceId)
     )
       return link;
     return buildSourceLink(target.id, {
-      projectId: parsed.projectId,
+      workspaceId: parsed.workspaceId,
       page: parsed.page,
       attachmentSha256: parsed.attachmentSha256,
       highlightId: parsed.highlightId
@@ -476,16 +484,16 @@ function rewriteMergedSourceLinks(
 }
 
 export async function planCitationNotes(
-  project: OpenProject,
+  workspace: OpenWorkspace,
   target: SourceItem,
   duplicate: SourceItem,
   highlightIds: Map<string, string>,
   sources: ReadonlyMap<string, SourceItem>,
 ) {
-  const projectId = project.data.meta.id;
+  const workspaceId = workspace.data.meta.id;
   const planned: Array<{ path: string; content: string }> = [];
-  for (const notePath of await listFiles(project.path)) {
-    const absolute = await projectPath(project.path, notePath, 'notes');
+  for (const notePath of await listFiles(workspace.path)) {
+    const absolute = await workspacePath(workspace.path, notePath, 'notes');
     const existing = await readIfPresent(absolute);
     if (existing === undefined) continue;
     const header = noteIdentityHeader(existing);
@@ -495,7 +503,7 @@ export async function planCitationNotes(
       rewriteMarkdownCitations(
         rewriteMergedSourceLinks(
           body,
-          projectId,
+          workspaceId,
           duplicate,
           target,
           highlightIds,
