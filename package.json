@@ -35,8 +35,8 @@
     "postinstall": "bun run --cwd apps/desktop install-electron"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
-    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "@biomejs/biome": "2.6.12",
+    "@sveltejs/ts-content-mapper": "^0.2.2",
     "typescript": "^7.1.2",
     "@types/bun": "1.5.0"
   },
@@ -46,16 +46,16 @@
     "esbuild"
   ],
   "catalog": {
-    "loro-crdt": "^1.21.2",
+    "loro-crdt": "^1.21.3",
     "parse5": "^8.1.1",
-    "fast-xml-parser": "^5.12.1",
+    "fast-xml-parser": "^5.12.2",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.3",
+    "@codemirror/view": "^6.44.5",
     "@lezer/markdown": "1.8.3"
   }
 }

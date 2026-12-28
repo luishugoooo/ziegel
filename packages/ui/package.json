@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "svelte": "^5.63.0",
-    "svelte-check": "^4.8.1"
+    "svelte-check": "^4.8.2"
   },
   "scripts": {
     "typecheck": "svelte-check --tsconfig ./tsconfig.json"

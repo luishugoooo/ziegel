@@ -106,18 +106,16 @@ async function bundlePopupFont(outdir: string): Promise<void> {
     Bun.resolveSync('@fontsource-variable/inter/wght.css', import.meta.dir),
   ).text();
   const latinFace = css
-    .split('/* inter-latin-wght-normal */')[1]
-    ?.split('}')[0];
-  if (!latinFace?.includes(`./files/${filename}`)) {
+    .match(/@font-face\s*\{[^}]*\}/g)
+    ?.find((face) => face.includes(`./files/${filename}`));
+  if (!latinFace) {
     throw new Error('Fontsource Inter CSS is missing the Latin variable face.');
   }
   await Promise.all([
     copyFile(font, join(outdir, filename)),
     Bun.write(
       join(outdir, 'inter.css'),
-      `${latinFace.trim().replace('./files/', './')}
-}
-`,
+      `${latinFace.replace('./files/', './')}\n`,
     ),
     copyFile(
       Bun.resolveSync('@fontsource-variable/inter/LICENSE', import.meta.dir),
