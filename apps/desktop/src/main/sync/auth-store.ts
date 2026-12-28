@@ -45,6 +45,7 @@ export class SyncAuthStore {
     endpointUrl: string,
     token: string,
     user: SyncCredential['user'],
+    expiresAt?: string,
   ): Promise<boolean> {
     let updated = false;
     await this.write(async () => {
@@ -56,7 +57,34 @@ export class SyncAuthStore {
       ) {
         return;
       }
-      await this.saveUnqueued({ ...current, user });
+      const nextExpiresAt =
+        typeof expiresAt === 'string' && Date.parse(expiresAt) > Date.now()
+          ? expiresAt
+          : current.expiresAt;
+      await this.saveUnqueued({ ...current, user, expiresAt: nextExpiresAt });
+      updated = true;
+    });
+    return updated;
+  }
+
+  /** Serialized compare-and-update for sliding session expiry without clobbering concurrent profile edits. */
+  async updateExpiry(
+    endpointUrl: string,
+    token: string,
+    expiresAt: string,
+  ): Promise<boolean> {
+    if (!(Date.parse(expiresAt) > Date.now())) return false;
+    let updated = false;
+    await this.write(async () => {
+      const current = await this.loadUnqueued();
+      if (
+        !current ||
+        current.endpointUrl !== endpointUrl ||
+        current.token !== token
+      ) {
+        return;
+      }
+      await this.saveUnqueued({ ...current, expiresAt });
       updated = true;
     });
     return updated;

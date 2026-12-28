@@ -161,6 +161,16 @@ function parseAccountStorage(value: unknown): AccountStorage | undefined {
   return { blobBytes, blobQuotaBytes, docBytes, docQuotaBytes };
 }
 
+function parseSessionExpiresAt(
+  value: unknown,
+  skewMs: number,
+): string | undefined {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
+    return undefined;
+  }
+  return adjustExpiryForClockSkew(value, skewMs);
+}
+
 export class SyncHttpClient {
   constructor(
     readonly endpointUrl: string,
@@ -328,6 +338,7 @@ export class SyncHttpClient {
   }
 
   async getMe(): Promise<MeResponse> {
+    const sentAt = Date.now();
     const response = await this.request(routes.me, { method: 'GET' }).catch(
       (error: unknown) => {
         if (
@@ -338,16 +349,20 @@ export class SyncHttpClient {
         throw error;
       },
     );
+    const receivedAt = Date.now();
+    const skewMs = serverClockSkewMs(response, sentAt, receivedAt);
     const me = (await response.json()) as MeResponse;
     if (!me?.billing || typeof me.billing.entitled !== 'boolean')
       throw new Error('Invalid billing data from sync server');
     const storage = parseAccountStorage(me.storage);
+    const sessionExpiresAt = parseSessionExpiresAt(me.sessionExpiresAt, skewMs);
     return {
       id: me.id,
       email: me.email,
       name: me.name,
       billing: me.billing,
       ...(storage ? { storage } : {}),
+      ...(sessionExpiresAt ? { sessionExpiresAt } : {}),
     };
   }
   createBillingCheckout(interval: BillingInterval) {
