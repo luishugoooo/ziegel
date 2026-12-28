@@ -102,6 +102,7 @@ function startStorageMockServer() {
     docBytes: 2 * MiB,
     docQuotaBytes: 2 * GiB,
   } satisfies AccountStorage;
+  const firstMeStarted = Promise.withResolvers<void>();
   let holdFirstMe: PromiseWithResolvers<void> | undefined;
 
   const server = Bun.serve({
@@ -131,6 +132,7 @@ function startStorageMockServer() {
         if (holdFirstMe) {
           const gate = holdFirstMe;
           holdFirstMe = undefined;
+          firstMeStarted.resolve();
           await gate.promise;
         }
         return Response.json(snapshot);
@@ -159,7 +161,7 @@ function startStorageMockServer() {
     holdNextMe() {
       const gate = Promise.withResolvers<void>();
       holdFirstMe = gate;
-      return gate;
+      return { started: firstMeStarted.promise, resolve: gate.resolve };
     },
   };
 }
@@ -193,6 +195,7 @@ describe('SyncService storage usage lifecycle', () => {
     // Overlapping older refresh must not overwrite newer storage usage.
     const slowMe = server.holdNextMe();
     const staleRefresh = sync.refreshAccount();
+    await slowMe.started;
     server.setStorage({
       blobBytes: 2 * GiB,
       blobQuotaBytes: 50 * GiB,
