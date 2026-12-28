@@ -10,8 +10,11 @@ import {
 } from '@ziegel/shared/cli';
 import { CliError } from './types';
 
-export function isSourceRead(source: SourceItem): boolean {
-  return source.readBy?.includes(LOCAL_READ_KEY) ?? false;
+export function isSourceRead(
+  source: SourceItem,
+  readerKey: string | null = LOCAL_READ_KEY,
+): boolean {
+  return Boolean(readerKey && source.readBy?.includes(readerKey));
 }
 
 export function formatSourceAuthors(source: SourceItem): string {
@@ -133,6 +136,7 @@ export function resolveSource(
 export function evaluateSmartCollection(
   project: ProjectData,
   smartCollection: SmartCollection,
+  readerKey: string | null = LOCAL_READ_KEY,
 ): SourceItem[] {
   return project.sources.filter((source) => {
     if (
@@ -147,7 +151,11 @@ export function evaluateSmartCollection(
     ) {
       return false;
     }
-    return matchesRules(source, smartCollection, isSourceRead(source));
+    return matchesRules(
+      source,
+      smartCollection,
+      isSourceRead(source, readerKey),
+    );
   });
 }
 
@@ -159,8 +167,11 @@ export function filterSources(
     smartCollection?: string;
     read?: boolean;
     query?: string;
+    readerKey?: string | null;
   },
 ): SourceItem[] {
+  const readerKey =
+    options.readerKey === undefined ? LOCAL_READ_KEY : options.readerKey;
   let sources = [...project.sources];
 
   if (options.smartCollection) {
@@ -168,7 +179,7 @@ export function filterSources(
       project.smartCollections,
       options.smartCollection,
     );
-    sources = evaluateSmartCollection(project, filter);
+    sources = evaluateSmartCollection(project, filter, readerKey);
   }
 
   if (options.collection) {
@@ -186,7 +197,9 @@ export function filterSources(
   }
 
   if (options.read !== undefined) {
-    sources = sources.filter((s) => isSourceRead(s) === options.read);
+    sources = sources.filter(
+      (s) => isSourceRead(s, readerKey) === options.read,
+    );
   }
 
   if (options.query) {

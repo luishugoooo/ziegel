@@ -20,6 +20,7 @@ export interface BridgeConfig {
 export interface BridgeRuntimeDescriptor {
   port: number;
   pid?: number;
+  token?: string;
   version?: string;
   startedAt?: string;
 }
@@ -29,6 +30,7 @@ export interface BridgeProjectSnapshot {
   project: ProjectData;
   path: string;
   notes: NoteSummary[];
+  readActor?: string | null;
 }
 
 export type CliLibraryAction =

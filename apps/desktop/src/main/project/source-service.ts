@@ -288,9 +288,10 @@ export class SourceService {
   private editHighlight<T>(
     sourceId: string,
     edit: (source: SourceItem, project: OpenProject) => T,
+    projectId?: string,
   ): Promise<T> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
+      const project = this.commands.active(projectId);
       this.commands.assertWritable(project);
       const draft = new ProjectDraft(project);
       const source = draft.update(
@@ -307,72 +308,95 @@ export class SourceService {
     sourceId: string,
     input: HighlightInput,
     restore?: HighlightIdentity,
+    projectId?: string,
   ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source, project) => {
-      if (
-        restore &&
-        (typeof restore.id !== 'string' ||
-          !/^[\w-]+$/.test(restore.id) ||
-          !Number.isFinite(Date.parse(restore.createdAt)) ||
-          project.data.sources.some((entry) =>
-            entry.highlights.some(({ id }) => id === restore.id),
-          ))
-      ) {
-        throw new Error('Could not restore the highlight identity.');
-      }
-      const timestamp = now();
-      const highlight: SourceHighlight = {
-        ...input,
-        id: restore?.id ?? randomUUID(),
-        sourceId,
-        createdAt: restore?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-      };
-      validateHighlight(highlight, source, {
-        requireAttachmentMatch: !restore,
-      });
-      source.highlights.push(highlight);
-      return highlight;
-    });
+    return this.editHighlight(
+      sourceId,
+      (source, project) => {
+        if (
+          restore &&
+          (typeof restore.id !== 'string' ||
+            !/^[\w-]+$/.test(restore.id) ||
+            !Number.isFinite(Date.parse(restore.createdAt)) ||
+            project.data.sources.some((entry) =>
+              entry.highlights.some(({ id }) => id === restore.id),
+            ))
+        ) {
+          throw new Error('Could not restore the highlight identity.');
+        }
+        const timestamp = now();
+        const highlight: SourceHighlight = {
+          ...input,
+          id: restore?.id ?? randomUUID(),
+          sourceId,
+          createdAt: restore?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+        };
+        validateHighlight(highlight, source, {
+          requireAttachmentMatch: !restore,
+        });
+        source.highlights.push(highlight);
+        return highlight;
+      },
+      projectId,
+    );
   }
 
   updateHighlight(
     sourceId: string,
     id: string,
     changes: HighlightUpdateFields,
+    projectId?: string,
   ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
-      const highlight = findById(source.highlights, id, 'Highlight');
-      const { text, annotation, section, color } = {
-        ...highlight,
-        ...changes,
-      };
-      Object.assign(highlight, {
-        text,
-        annotation,
-        section,
-        color,
-        updatedAt: now(),
-      });
-      if (
-        Object.hasOwn(changes, 'annotation') &&
-        changes.annotation === undefined
-      ) {
-        delete highlight.annotation;
-      }
-      if (Object.hasOwn(changes, 'section') && changes.section === undefined) {
-        delete highlight.section;
-      }
-      validateHighlight(highlight, source);
-      return highlight;
-    });
+    return this.editHighlight(
+      sourceId,
+      (source) => {
+        const highlight = findById(source.highlights, id, 'Highlight');
+        const { text, annotation, section, color } = {
+          ...highlight,
+          ...changes,
+        };
+        Object.assign(highlight, {
+          text,
+          annotation,
+          section,
+          color,
+          updatedAt: now(),
+        });
+        if (
+          Object.hasOwn(changes, 'annotation') &&
+          changes.annotation === undefined
+        ) {
+          delete highlight.annotation;
+        }
+        if (
+          Object.hasOwn(changes, 'section') &&
+          changes.section === undefined
+        ) {
+          delete highlight.section;
+        }
+        validateHighlight(highlight, source);
+        return highlight;
+      },
+      projectId,
+    );
   }
 
-  deleteHighlight(sourceId: string, id: string): Promise<void> {
-    return this.editHighlight(sourceId, (source) => {
-      findById(source.highlights, id, 'Highlight');
-      source.highlights = source.highlights.filter((entry) => entry.id !== id);
-    });
+  deleteHighlight(
+    sourceId: string,
+    id: string,
+    projectId?: string,
+  ): Promise<void> {
+    return this.editHighlight(
+      sourceId,
+      (source) => {
+        findById(source.highlights, id, 'Highlight');
+        source.highlights = source.highlights.filter(
+          (entry) => entry.id !== id,
+        );
+      },
+      projectId,
+    );
   }
 
   updateSource(

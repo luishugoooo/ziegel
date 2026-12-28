@@ -227,7 +227,7 @@ export class ProjectManager {
   private readonly commands: ProjectCommands = {
     run: (work) => this.run(work),
     runRead: (work) => this.store.runRead(work),
-    active: () => this.requireActive(),
+    active: (expectedProjectId) => this.requireActive(expectedProjectId),
     current: () => this.active,
     assertWritable: (project) => this.assertWritable(project),
     isWritable: (project) => this.isWritable(project),
@@ -1187,13 +1187,17 @@ export class ProjectManager {
         throw error;
       }
       if (!isSameProject) {
-        await ensureProjectAgentsMd(project.path).catch((error) =>
-          console.warn('Could not ensure project AGENTS.md:', error),
-        );
         await this.emitMutation(project, {
           type: 'project:activated',
           data: snapshot.project,
         });
+        if (this.isWritable(project)) {
+          await ensureProjectAgentsMd(project.path, {
+            createIfMissing: false,
+          }).catch((error) =>
+            console.warn('Could not refresh project AGENTS.md:', error),
+          );
+        }
       }
       if (
         !this.externalWatcherManaged &&
@@ -1467,9 +1471,12 @@ export class ProjectManager {
     }
   }
 
-  addCollection(input: CollectionInput): Promise<Collection> {
+  addCollection(
+    input: CollectionInput,
+    projectId?: string,
+  ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -1497,9 +1504,10 @@ export class ProjectManager {
   updateCollection(
     id: string,
     changes: Partial<CollectionInput>,
+    projectId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -1523,9 +1531,9 @@ export class ProjectManager {
     });
   }
 
-  deleteCollection(id: string): Promise<void> {
+  deleteCollection(id: string, projectId?: string): Promise<void> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -1555,9 +1563,12 @@ export class ProjectManager {
     });
   }
 
-  addNoteCollection(input: CollectionInput): Promise<Collection> {
+  addNoteCollection(
+    input: CollectionInput,
+    projectId?: string,
+  ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -1585,9 +1596,10 @@ export class ProjectManager {
   updateNoteCollection(
     id: string,
     changes: Partial<CollectionInput>,
+    projectId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -1611,9 +1623,9 @@ export class ProjectManager {
     });
   }
 
-  deleteNoteCollection(id: string): Promise<void> {
+  deleteNoteCollection(id: string, projectId?: string): Promise<void> {
     return this.run(async () => {
-      const project = this.requireActive();
+      const project = this.requireActive(projectId);
       this.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -3001,6 +3013,8 @@ export class ProjectManager {
   createNote = this.notes.createNote.bind(this.notes);
 
   writeNote = this.notes.writeNote.bind(this.notes);
+
+  appendNote = this.notes.appendNote.bind(this.notes);
 
   updateNoteCollections = this.notes.updateNoteCollections.bind(this.notes);
 

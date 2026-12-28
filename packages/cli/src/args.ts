@@ -50,7 +50,7 @@ export function extractGlobalOptions(argv: readonly string[]): {
       const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
       if (GLOBAL_VALUE_FLAGS.has(name)) {
         const value = eq >= 0 ? arg.slice(eq + 1) : argv[++i];
-        if (!value?.trim() || (eq < 0 && value.startsWith('-'))) {
+        if (!value?.trim()) {
           throw new CliError(`Option --${name} requires a value.`, 2);
         }
         if (name === 'project') globals.project = value;
@@ -150,10 +150,7 @@ export function parseCommandArgs(
     }
 
     const value = inlineValue !== undefined ? inlineValue : args[++i];
-    if (
-      value === undefined ||
-      (inlineValue === undefined && /^-(?:-|[a-zA-Z])/.test(value))
-    ) {
+    if (value === undefined) {
       throw new CliError(`Option --${name} requires a value.`, 2);
     }
     if (spec.multiple) {

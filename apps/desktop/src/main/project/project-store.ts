@@ -44,12 +44,15 @@ export const projectFile = '.ziegel/project.json';
 
 export async function ensureProjectAgentsMd(
   root: string,
+  options: { createIfMissing?: boolean } = {},
 ): Promise<'created' | 'updated' | 'unchanged' | 'skipped'> {
+  const { createIfMissing = true } = options;
   const rawPath = join(root, 'AGENTS.md');
   const existingInfo = await fileInfo(rawPath);
   if (existingInfo && !existingInfo.isFile()) return 'skipped';
   const agentsPath = await projectPath(root, 'AGENTS.md');
   if (!existingInfo) {
+    if (!createIfMissing) return 'skipped';
     await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
     return 'created';
   }
@@ -348,7 +351,7 @@ export interface ProjectCommitOptions {
 export interface ProjectCommands {
   run<T>(command: () => Promise<T> | T): Promise<T>;
   runRead<T>(command: () => Promise<T> | T): Promise<T>;
-  active(): OpenProject;
+  active(expectedProjectId?: string): OpenProject;
   current(): OpenProject | undefined;
   assertWritable(project: OpenProject): void;
   isWritable(project: OpenProject): boolean;

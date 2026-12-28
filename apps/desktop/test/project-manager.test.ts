@@ -1738,22 +1738,50 @@ test('openProject rejects duplicate highlight IDs across sources', async () => {
   );
 });
 
-test('auto-creates and refreshes minimal AGENTS.md on create and open while protecting custom files and symlinks', async () => {
+test('creates AGENTS.md only on project creation, never resurrects deleted files on open, refreshes existing managed files when writable, and skips read-only/custom/symlink files', async () => {
+  expect(PROJECT_AGENTS_MD).not.toContain('Edit plain text (Markdown, Typst)');
+  expect(PROJECT_AGENTS_MD).toContain('typst/');
+  expect(PROJECT_AGENTS_MD).toContain('ziegel');
+
   await manager.createProject(root, 'Research');
   const agentsPath = join(root, 'AGENTS.md');
   expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
 
-  // Opening an existing project missing AGENTS.md creates it automatically.
+  // Deleting AGENTS.md and reopening the project must NOT resurrect it.
   await manager.closeProject();
   await rm(agentsPath);
   await manager.openProject(root);
-  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+  await expect(readFile(agentsPath, 'utf8')).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 
-  // Outdated Ziegel-managed AGENTS.md is refreshed on open.
+  // Outdated Ziegel-managed AGENTS.md (legacy and previous templates) refreshes on open when writable.
   await manager.closeProject();
   await writeFile(agentsPath, LEGACY_PROJECT_AGENTS_MD);
   await manager.openProject(root);
   expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+
+  await manager.closeProject();
+  const previousManaged =
+    "# Ziegel Research Project\n\nEdit plain text (Markdown, Typst) directly. Never edit `.ziegel/` or `references.bib`.\nPrefer `ziegel` for PDFs and project data. It's faster and preserves more structure than `pdftotext`. Use `--help` and `--json`.\n";
+  await writeFile(agentsPath, previousManaged);
+  await manager.openProject(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+
+  // Read-only projects (e.g. synced viewer) must NOT have AGENTS.md written or refreshed on open.
+  await manager.closeProject();
+  await writeFile(agentsPath, LEGACY_PROJECT_AGENTS_MD);
+  const removeObserver = manager.addMutationObserver({
+    assertWritable: () => {
+      throw new Error('This synced project is read-only.');
+    },
+  });
+  try {
+    await manager.openProject(root);
+    expect(await readFile(agentsPath, 'utf8')).toBe(LEGACY_PROJECT_AGENTS_MD);
+  } finally {
+    removeObserver();
+  }
 
   // Custom user AGENTS.md is never overwritten on open.
   await manager.closeProject();

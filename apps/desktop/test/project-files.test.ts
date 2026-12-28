@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commitFiles } from '../src/main/project-files';
+import {
+  acquireProjectLock,
+  commitFiles,
+  PROJECT_LOCK_PATH,
+  ProjectLockError,
+} from '../src/main/project-files';
 import { ProjectManager } from '../src/main/project-manager';
 import { scanSyncPaths } from '../src/main/sync/projector';
 
@@ -116,4 +121,127 @@ test('a failed batch restores changes and leaves the next write usable', async (
   expect(await readFile(existing, 'utf8')).toBe('original');
   await commitFiles(root, [{ path: existing, content: 'retry' }]);
   expect(await readFile(existing, 'utf8')).toBe('retry');
+});
+
+test('cross-process lock serializes Desktop commitFiles against another process and supports re-entrant commits', async () => {
+  const notePath = join(root, 'notes', 'contended.md');
+  const moduleUrl = new URL('../src/main/project-files.ts', import.meta.url);
+
+  // Re-entrant commitFiles while holding acquireProjectLock in the same process does not deadlock.
+  const release = await acquireProjectLock(root);
+  try {
+    await commitFiles(root, [{ path: notePath, content: 'inside-lock' }]);
+    expect(await readFile(notePath, 'utf8')).toBe('inside-lock');
+    // A second exclusive acquireProjectLock in the same process times out while held.
+    await expect(
+      acquireProjectLock(root, { timeoutMs: 60, retryMs: 10 }),
+    ).rejects.toBeInstanceOf(ProjectLockError);
+  } finally {
+    await release();
+  }
+
+  // Cross-process contention: child holds lock, signals ready, waits 180ms, writes, releases.
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      '--eval',
+      `
+      import { acquireProjectLock, commitFiles } from ${JSON.stringify(moduleUrl.href)};
+      const release = await acquireProjectLock(${JSON.stringify(root)});
+      console.log('LOCKED');
+      await new Promise((r) => setTimeout(r, 180));
+      await commitFiles(${JSON.stringify(root)}, [{ path: ${JSON.stringify(notePath)}, content: 'from-child' }]);
+      await release();
+      `,
+    ],
+    { stdout: 'pipe', stderr: 'pipe' },
+  );
+
+  const reader = child.stdout.getReader();
+  let output = '';
+  while (!output.includes('LOCKED')) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    output += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+
+  // Attempting with a very short timeout fails with ProjectLockError while child holds the lock.
+  await expect(
+    acquireProjectLock(root, { timeoutMs: 40, retryMs: 10 }),
+  ).rejects.toMatchObject({ code: 'PROJECT_BUSY' });
+
+  // commitFiles waits for child to release, then installs its own change cleanly.
+  const started = Date.now();
+  await commitFiles(root, [{ path: notePath, content: 'from-parent' }]);
+  const elapsed = Date.now() - started;
+  expect(elapsed).toBeGreaterThanOrEqual(80);
+  expect(await readFile(notePath, 'utf8')).toBe('from-parent');
+
+  const [exitCode, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+  ]);
+  expect(stderr).toBe('');
+  expect(exitCode).toBe(0);
+});
+
+test('recovers stale cross-process lock files left by dead PIDs and releases locks on SIGTERM', async () => {
+  // Spawn and await a short-lived process to get a guaranteed-dead PID.
+  const deadChild = Bun.spawn([process.execPath, '--eval', 'process.exit(0)']);
+  await deadChild.exited;
+  const deadPid = deadChild.pid;
+
+  const lockFile = join(root, PROJECT_LOCK_PATH);
+  await writeFile(
+    lockFile,
+    JSON.stringify({
+      pid: deadPid,
+      hostname: hostname(),
+      createdAt: Date.now(),
+      token: 'stale-token',
+    }),
+  );
+
+  const notePath = join(root, 'notes', 'recovered.md');
+  await commitFiles(root, [{ path: notePath, content: 'recovered-write' }]);
+  expect(await readFile(notePath, 'utf8')).toBe('recovered-write');
+  await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+
+  // Verify SIGTERM triggers CLI lock signal cleanup.
+  const cliFsUrl = new URL(
+    '../../../packages/cli/src/project-fs.ts',
+    import.meta.url,
+  );
+  const sigChild = Bun.spawn(
+    [
+      process.execPath,
+      '--eval',
+      `
+      import { acquireProjectLock, installCliLockSignalHandlers } from ${JSON.stringify(cliFsUrl.href)};
+      installCliLockSignalHandlers();
+      await acquireProjectLock(${JSON.stringify(root)});
+      console.log('HELD');
+      await new Promise(() => {});
+      `,
+    ],
+    { stdout: 'pipe', stderr: 'pipe' },
+  );
+  const reader = sigChild.stdout.getReader();
+  let output = '';
+  while (!output.includes('HELD')) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    output += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+
+  expect(await readFile(lockFile, 'utf8')).toContain(String(sigChild.pid));
+  sigChild.kill('SIGTERM');
+  await sigChild.exited;
+  await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });
