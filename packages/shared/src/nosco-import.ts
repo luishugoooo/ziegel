@@ -19,11 +19,13 @@ import type {
   NoscoPerson,
 } from './nosco-contract.js';
 import {
+  firstAuthorMatches,
   normalizeTitle,
   preparedAuthorsMatch,
   preparedTitleSimilarity,
   prepareFirstAuthor,
   prepareTitle,
+  titleSimilarity,
 } from './title-matching.js';
 import type {
   BibliographicFields,
@@ -212,7 +214,7 @@ export class DuplicateMatcher {
   private readonly byToken = new Map<string, IndexedTitle[]>();
   private readonly byTitle = new Map<string, IndexedTitle[]>();
   private hasAuthorless = false;
-  private readonly titles = new Map<SourceItem, IndexedTitle>();
+  private nextOrder = 0;
 
   constructor(sources: readonly SourceItem[] = []) {
     for (const source of sources) this.add(source);
@@ -234,9 +236,8 @@ export class DuplicateMatcher {
       source,
       title: prepareTitle(source.title ?? ''),
       author: prepareFirstAuthor(source.authors),
-      order: this.titles.size,
+      order: this.nextOrder++,
     };
-    this.titles.set(source, entry);
     const index = (map: Map<string, IndexedTitle[]>, key: string) => {
       const bucket = map.get(key);
       if (bucket) bucket.push(entry);
@@ -293,105 +294,123 @@ export class DuplicateMatcher {
     return this.match(candidate) !== null;
   }
 
-  match(
-    candidate: Partial<SourceItem>,
-    pool?: ReadonlySet<SourceItem>,
-  ): DuplicateMatch | null {
-    // Import planning can restrict a lookup to a conflict-free, ordered pool.
-    const exacts = this.citations.exact(candidate, undefined, {
-      allowConflicts: true,
-      isbnParts: true,
-    });
-    const exact = pool
-      ? exacts
-          .map(({ kind, matches }) => {
-            const eligible = new Set(matches);
-            return {
-              kind,
-              matches: [...pool].filter((source) => eligible.has(source)),
-            };
-          })
-          .find((group) => group.matches.length)
-      : exacts[0];
-    if (exact) {
-      const existing = exact.matches[0];
-      const upgrade =
-        exact.kind === 'arXiv' &&
-        (existing.type === 'preprint' || !hasPublishedDoi(existing)) &&
-        isPublished(candidate);
-      return {
-        kind: upgrade ? 'preprint-upgrade' : 'duplicate',
-        existingSourceId: existing.id,
-        reason: `Matching ${exact.kind}`,
-        confidence: exact.matches.length === 1 ? 'exact' : 'fuzzy',
-        matchCount: exact.matches.length,
-      };
-    }
-    let best: SourceItem | undefined;
-    let bestSimilarity = 0;
-    let matchCount = 0;
-    let bestBothAuthors = false;
+  match(candidate: Partial<SourceItem>): DuplicateMatch | null {
+    const exact = exactDuplicate(candidate, this.citations);
+    if (exact) return exact;
     const title = prepareTitle(candidate.title ?? '');
     if (!title.text) return null;
     this.prepareTitles();
     const author = prepareFirstAuthor(candidate.authors);
-    const candidates = pool
-      ? [...pool].map((source) => this.titles.get(source))
-      : this.candidates(author, title);
-    for (const entry of candidates) {
-      if (!entry) continue;
-      const existing = entry.source;
-      const bothAuthors = Boolean(
-        candidate.authors?.length && existing.authors?.length,
-      );
-      if (bothAuthors && !preparedAuthorsMatch(author, entry.author)) continue;
-      const minimum = bothAuthors ? 0.88 : 0.94;
-      const similarity = preparedTitleSimilarity(title, entry.title, minimum);
-      if (similarity < minimum) continue;
-      matchCount++;
-      if (similarity <= bestSimilarity) continue;
-      best = existing;
-      bestSimilarity = similarity;
-      bestBothAuthors = bothAuthors;
-    }
-    if (!best) return null;
-    const yearCompatible =
-      !candidate.year ||
-      !best.year ||
-      Math.abs(Number(candidate.year) - Number(best.year)) <= 1;
-    const candidateIds = sourceIdentifiers(candidate);
-    const bestIds = sourceIdentifiers(best);
-    const conflictingIdentifier = (
-      Object.keys(candidateIds) as Array<keyof typeof candidateIds>
-    ).some(
-      (kind) =>
-        candidateIds[kind] &&
-        bestIds[kind] &&
-        candidateIds[kind] !== bestIds[kind],
+    return rankDuplicates(
+      candidate,
+      this.candidates(author, title),
+      (entry, bothAuthors, minimum) => {
+        if (bothAuthors && !preparedAuthorsMatch(author, entry.author))
+          return 0;
+        return preparedTitleSimilarity(title, entry.title, minimum);
+      },
     );
-    const highConfidence =
-      !conflictingIdentifier &&
-      matchCount === 1 &&
-      bestBothAuthors &&
-      bestSimilarity >= 0.94 &&
-      yearCompatible;
-    const upgrade =
-      (best.type === 'preprint' || !!best.arxivId) && isPublished(candidate);
-    return {
-      kind: upgrade ? 'preprint-upgrade' : 'duplicate',
-      existingSourceId: best.id,
-      reason: 'Similar title and compatible authors',
-      confidence: highConfidence ? 'high' : 'fuzzy',
-      matchCount,
-    };
   }
+}
+
+function exactDuplicate(
+  candidate: Partial<SourceItem>,
+  index: WorkMatcherIndex<SourceItem>,
+): DuplicateMatch | undefined {
+  const exact = index.exact(candidate, undefined, {
+    allowConflicts: true,
+    isbnParts: true,
+  })[0];
+  if (!exact) return;
+  const existing = exact.matches[0];
+  const upgrade =
+    exact.kind === 'arXiv' &&
+    (existing.type === 'preprint' || !hasPublishedDoi(existing)) &&
+    isPublished(candidate);
+  return {
+    kind: upgrade ? 'preprint-upgrade' : 'duplicate',
+    existingSourceId: existing.id,
+    reason: `Matching ${exact.kind}`,
+    confidence: exact.matches.length === 1 ? 'exact' : 'fuzzy',
+    matchCount: exact.matches.length,
+  };
+}
+
+function rankDuplicates<T extends { source: SourceItem }>(
+  candidate: Partial<SourceItem>,
+  entries: T[],
+  score: (entry: T, bothAuthors: boolean, minimum: number) => number,
+): DuplicateMatch | null {
+  let best: SourceItem | undefined;
+  let bestSimilarity = 0;
+  let matchCount = 0;
+  let bestBothAuthors = false;
+  for (const entry of entries) {
+    const existing = entry.source;
+    const bothAuthors = Boolean(
+      candidate.authors?.length && existing.authors?.length,
+    );
+    const minimum = bothAuthors ? 0.88 : 0.94;
+    const similarity = score(entry, bothAuthors, minimum);
+    if (similarity < minimum) continue;
+    matchCount++;
+    if (similarity <= bestSimilarity) continue;
+    best = existing;
+    bestSimilarity = similarity;
+    bestBothAuthors = bothAuthors;
+  }
+  if (!best) return null;
+  const yearCompatible =
+    !candidate.year ||
+    !best.year ||
+    Math.abs(Number(candidate.year) - Number(best.year)) <= 1;
+  const candidateIds = sourceIdentifiers(candidate);
+  const bestIds = sourceIdentifiers(best);
+  const conflictingIdentifier = (
+    Object.keys(candidateIds) as Array<keyof typeof candidateIds>
+  ).some(
+    (kind) =>
+      candidateIds[kind] &&
+      bestIds[kind] &&
+      candidateIds[kind] !== bestIds[kind],
+  );
+  const highConfidence =
+    !conflictingIdentifier &&
+    matchCount === 1 &&
+    bestBothAuthors &&
+    bestSimilarity >= 0.94 &&
+    yearCompatible;
+  const upgrade =
+    (best.type === 'preprint' || !!best.arxivId) && isPublished(candidate);
+  return {
+    kind: upgrade ? 'preprint-upgrade' : 'duplicate',
+    existingSourceId: best.id,
+    reason: 'Similar title and compatible authors',
+    confidence: highConfidence ? 'high' : 'fuzzy',
+    matchCount,
+  };
 }
 
 export function detectDuplicateOrPreprint(
   candidate: Partial<SourceItem>,
   existingSources: SourceItem[],
 ): DuplicateMatch | null {
-  return new DuplicateMatcher(existingSources).match(candidate);
+  const exact = exactDuplicate(
+    candidate,
+    indexCitationSources(existingSources),
+  );
+  if (exact) return exact;
+  // A single lookup (including an already filtered import pool) doesn't
+  // benefit from building the batch matcher's title and author indexes.
+  return rankDuplicates(
+    candidate,
+    existingSources.map((source) => ({ source })),
+    ({ source }, bothAuthors) => {
+      if (bothAuthors && !firstAuthorMatches(candidate.authors, source.authors))
+        return 0;
+      return titleSimilarity(candidate.title ?? '', source.title);
+    },
+  );
 }
 
 export function indexCitationSources(sources: SourceItem[]) {

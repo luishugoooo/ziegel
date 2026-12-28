@@ -1359,7 +1359,7 @@ test('batch duplicate matching preserves author variants, ties, exact precedence
     matchCount: 2,
   });
   expect(
-    matcher.match(candidate, new Set([second, first]))?.existingSourceId,
+    new DuplicateMatcher([second, first]).match(candidate)?.existingSourceId,
   ).toBe('second');
   const publication = {
     ...candidate,
@@ -1371,7 +1371,9 @@ test('batch duplicate matching preserves author variants, ties, exact precedence
     confidence: 'exact',
     existingSourceId: 'second',
   });
-  expect(matcher.match(publication, new Set([first]))?.confidence).toBe('high');
+  expect(detectDuplicateOrPreprint(publication, [first])?.confidence).toBe(
+    'high',
+  );
   expect(matcher.match({ title })?.matchCount).toBe(3);
   for (const item of [
     candidate,
@@ -1380,7 +1382,9 @@ test('batch duplicate matching preserves author variants, ties, exact precedence
     { title: 'Unrelated' },
     { title },
   ]) {
-    expect(matcher.hasMatch(item)).toBe(matcher.match(item) !== null);
+    const expected = detectDuplicateOrPreprint(item, [wrong, first, second]);
+    expect(matcher.match(item)).toEqual(expected);
+    expect(matcher.hasMatch(item)).toBe(expected !== null);
   }
 });
 

@@ -6,7 +6,7 @@ import {
   attachmentExtensionForKind,
   authorSortKey,
   type Collection,
-  DuplicateMatcher,
+  detectDuplicateOrPreprint,
   firstAuthorKey,
   generateCitekey,
   isBookCompatibleIsbnMatch,
@@ -66,7 +66,6 @@ function hasConflictingIdentifiers(
 }
 
 interface DuplicateLookupIndex {
-  matcher: DuplicateMatcher;
   byDoi: Map<string, SourceItem[]>;
   byArxiv: Map<string, SourceItem[]>;
   byPmid: Map<string, SourceItem[]>;
@@ -114,7 +113,6 @@ function buildDuplicateLookupIndex(
   sources: SourceItem[],
 ): DuplicateLookupIndex {
   const index: DuplicateLookupIndex = {
-    matcher: new DuplicateMatcher(),
     byDoi: new Map(),
     byArxiv: new Map(),
     byPmid: new Map(),
@@ -133,7 +131,6 @@ function indexSourceForDuplicates(
   index: DuplicateLookupIndex,
   source: SourceItem,
 ) {
-  index.matcher.add(source);
   const ids = sourceIdentifiers(source);
   pushToIndex(index.byDoi, ids.DOI, source);
   pushToIndex(index.byArxiv, ids.arXiv, source);
@@ -208,9 +205,9 @@ function findUnambiguousDuplicate(
         if (!hasConflictingIdentifiers(candidate, source))
           titlePool.add(source);
       }
-      const match = index.matcher.match(
+      const match = detectDuplicateOrPreprint(
         { ...candidate, isbn: undefined },
-        titlePool,
+        [...titlePool],
       );
       if (
         match &&
