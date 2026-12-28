@@ -104,80 +104,33 @@
 </script>
 
 <main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
-  <div class="grid w-full max-w-96 gap-4">
+  <div class="grid w-full max-w-88 gap-5">
     <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
       <ZiegelMark size={20} /> Welcome to Ziegel
     </h1>
 
-    <section
-      aria-label="PDF engine setup"
-      class="grid gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
-    >
-      <div class="grid gap-1">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex min-w-0 items-center gap-1.5">
-            <h2 class="text-sm font-medium">PDF engine</h2>
-            {#if !noscoReady}
-              <span class="shrink-0 text-xs font-medium text-primary">· Recommended</span>
-            {/if}
-            <Tooltip.Root
-              bind:open={infoOpen}
-              delayDuration={150}
-              disableCloseOnTriggerClick
-            >
-              <Tooltip.Trigger>
-                {#snippet child({ props })}
-                  <button
-                    {...props}
-                    type="button"
-                    aria-label="About the PDF engine"
-                    aria-expanded={infoOpen}
-                    onclick={() => {
-                      infoOpen = !infoOpen;
-                    }}
-                    class="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                  >
-                    <Info size={13} strokeWidth={1.75} />
-                  </button>
-                {/snippet}
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content
-                  side="top"
-                  align="start"
-                  sideOffset={6}
-                  collisionPadding={8}
-                  class="ziegel-pop-in z-[60] w-64 rounded-md border bg-popover p-2.5 text-xs leading-relaxed text-popover-foreground shadow-popover"
-                >
-                  <div class="font-medium text-foreground">Powered by Nosco</div>
-                  <p class="mt-1 text-muted-foreground">
-                    Local, open-source PDF parser and offline models. Everything stays on your device, and you can remove or customize it anytime in Settings.
-                  </p>
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
-          </div>
-          {#if noscoReady}
-            <span class="inline-flex shrink-0 items-center gap-1 text-xs text-foreground">
-              <Check size={12} strokeWidth={1.75} class="text-ziegel-success" />
-              Ready
-            </span>
-          {:else if noscoSizeLabel}
-            <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-              {noscoSizeLabel}
-            </span>
-          {/if}
-        </div>
-        <p class="text-xs leading-relaxed text-muted-foreground">
-          {#if noscoReady}
-            Offline PDF metadata, references, and full-text indexing are ready.
-          {:else if isHeaderOnly}
-            Downloads full offline models for references, outlines, and full-text search.
-          {:else}
-            Extracts metadata, references, and full text from your PDFs locally.
-          {/if}
-        </p>
-      </div>
+    <section aria-label="PDF engine setup" class="grid gap-2.5">
+      <Button
+        variant="default"
+        size="lg"
+        class="w-full"
+        disabled={busy}
+        onclick={() => void runSetup()}
+      >
+        {#if installing}
+          <Loader2 size={14} strokeWidth={1.75} class="animate-spin motion-reduce:animate-none" />
+          Installing…
+        {:else if noscoReady}
+          Continue
+        {:else}
+          <Download size={14} strokeWidth={1.75} />
+          {error
+            ? 'Retry install'
+            : isHeaderOnly
+              ? 'Install full PDF models'
+              : 'Install PDF engine'}
+        {/if}
+      </Button>
 
       {#if installing}
         <div class="grid gap-1.5">
@@ -195,43 +148,64 @@
             {/if}
           </div>
         </div>
+      {:else}
+        <div class="flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+          {#if noscoReady}
+            <Check size={12} strokeWidth={1.75} class="shrink-0 text-ziegel-success" />
+            <span>PDF engine ready</span>
+          {:else}
+            <span>Recommended{noscoSizeLabel ? ` · ${noscoSizeLabel}` : ''}</span>
+          {/if}
+          <Tooltip.Root
+            bind:open={infoOpen}
+            delayDuration={150}
+            disableCloseOnTriggerClick
+          >
+            <Tooltip.Trigger>
+              {#snippet child({ props })}
+                <button
+                  {...props}
+                  type="button"
+                  aria-label="About the PDF engine"
+                  aria-expanded={infoOpen}
+                  onclick={() => {
+                    infoOpen = !infoOpen;
+                  }}
+                  class="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <Info size={12} strokeWidth={1.75} />
+                </button>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Content
+                side="bottom"
+                align="start"
+                sideOffset={6}
+                collisionPadding={8}
+                class="ziegel-pop-in z-[60] w-64 rounded-md border bg-popover p-2.5 text-xs leading-relaxed text-popover-foreground shadow-popover"
+              >
+                <div class="font-medium text-foreground">Powered by Nosco</div>
+                <p class="mt-1 text-muted-foreground">
+                  Extracts metadata, references, and full text offline on your device. Remove or customize it anytime in Settings.
+                </p>
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
+        </div>
       {/if}
 
       {#if error}
         <p role="alert" class="wrap-break-word text-xs text-destructive">{error}</p>
       {/if}
-
-      <div class="pt-0.5">
-        <Button
-          variant="default"
-          size="lg"
-          class="w-full"
-          disabled={busy}
-          onclick={() => void runSetup()}
-        >
-          {#if installing}
-            <Loader2 size={14} strokeWidth={1.75} class="animate-spin motion-reduce:animate-none" />
-            Installing…
-          {:else if noscoReady}
-            Continue
-          {:else}
-            <Download size={14} strokeWidth={1.75} />
-            {error
-              ? 'Retry install'
-              : isHeaderOnly
-                ? 'Install full models'
-                : 'Install PDF engine'}
-          {/if}
-        </Button>
-      </div>
     </section>
 
-    <div class="flex items-center justify-between gap-4 text-xs text-muted-foreground">
+    <div class="flex items-center justify-between gap-4 text-xs">
       <button
         type="button"
         disabled={installing}
         onclick={openSettings}
-        class="cursor-pointer rounded-sm text-muted-foreground/80 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+        class="cursor-pointer rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
       >
         Settings
       </button>
@@ -240,7 +214,7 @@
           type="button"
           disabled={busy}
           onclick={() => void skipSetup()}
-          class="cursor-pointer rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+          class="cursor-pointer rounded-sm text-muted-foreground/70 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
         >
           {isHeaderOnly ? 'Continue without full models' : 'Continue without PDF indexing'}
         </button>
