@@ -4,7 +4,7 @@ A workspace is a self-contained folder on your computer holding your sources, no
 
 ## How to organize my workspaces
 
-There are two common ways to organize Ziegel, and Ziegel supports both:
+There are two common ways to organize workspaces, and Ziegel supports both:
 
 **One workspace for all your research.** Keep your whole library, reading notes and multiple drafts in a single workspace, using collections and folders to separate topics or papers. Your papers, highlights and embedded passages stay live across everything you write without needing to copy them between workspaces.
 
