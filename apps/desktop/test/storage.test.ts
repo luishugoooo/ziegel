@@ -8,9 +8,9 @@ import {
 } from '../src/renderer/src/lib/storage';
 import {
   chromeViewKey,
-  projectViewKey,
   readViewState,
   saveViewState,
+  workspaceViewKey,
 } from '../src/renderer/src/lib/view-state';
 
 const originalStorage = Object.getOwnPropertyDescriptor(
@@ -59,26 +59,26 @@ describe('debounced renderer storage', () => {
     });
   });
 
-  test('stores project views under the project namespace and ignores legacy raw keys', () => {
-    const key = projectViewKey('project', 'pdf', 'source', 'hash');
+  test('stores workspace views under the workspace namespace and ignores legacy raw keys', () => {
+    const key = workspaceViewKey('workspace', 'pdf', 'source', 'hash');
     storage.set(
-      'ziegel:view:v1:["project","pdf","source","hash"]',
+      'ziegel:view:v1:["workspace","pdf","source","hash"]',
       '{"page":3}',
     );
     expect(readViewState(key)).toEqual({});
     saveViewState(key, { page: 4 });
     expect(readViewState(key)).toEqual({ page: 4 });
     flushAllStorage();
-    expect(readStorage('ziegel:v1:view:project')).toEqual({
+    expect(readStorage('ziegel:v1:view:workspace')).toEqual({
       '["pdf","source","hash"]': { page: 4 },
     });
   });
 
   test('evicts the least recently used view and retains manual unread overrides', () => {
     const view = (index: number) =>
-      projectViewKey('project', 'pdf', String(index));
-    const override = projectViewKey(
-      'project',
+      workspaceViewKey('workspace', 'pdf', String(index));
+    const override = workspaceViewKey(
+      'workspace',
       'read-suppressed',
       'user',
       'source',

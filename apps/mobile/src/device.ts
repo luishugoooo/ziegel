@@ -8,7 +8,7 @@ import { openDatabaseSync } from 'expo-sqlite';
 import { Linking } from 'react-native';
 import {
   type BearerSession,
-  type ListProjectsResponse,
+  type ListWorkspacesResponse,
   routes,
   type WsTicketResponse,
 } from '../../../packages/sync-protocol/src/rest';
@@ -18,7 +18,7 @@ const db = openDatabaseSync('ziegel.db');
 db.execSync(
   'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(scope TEXT,key TEXT,value TEXT NOT NULL, PRIMARY KEY(scope,key))',
 );
-// A PDF can be retained by several projects or a local import. Only the
+// A PDF can be retained by several workspaces or a local import. Only the
 // last unpin can move a downloaded copy back into evictable storage.
 db.execSync(
   'CREATE TABLE IF NOT EXISTS retained(hash TEXT, scope TEXT, PRIMARY KEY(hash,scope))',
@@ -95,7 +95,7 @@ function openBlob(hash: string, kind: BlobKind) {
     return alternate.open(FileMode.ReadOnly);
   }
 }
-async function download(project: string, hash: string, kind: BlobKind) {
+async function download(workspace: string, hash: string, kind: BlobKind) {
   const permanent = blobFile(hash, true, kind),
     cache = blobFile(hash, false, kind);
   if (permanent.exists) return permanent.size;
@@ -107,7 +107,7 @@ async function download(project: string, hash: string, kind: BlobKind) {
   const { origin, token } = await auth();
   const tmp = new File(Paths.cache, `${randomUUID()}.part`);
   try {
-    let response = await fetch(origin + routes.blob(project, hash), {
+    let response = await fetch(origin + routes.blob(workspace, hash), {
       headers: { Authorization: `Bearer ${token}` },
       redirect: 'manual',
     });
@@ -201,12 +201,13 @@ export const device: Device = {
     await request(routes.logout, {}).catch(() => {});
     await SecureStore.deleteItemAsync(authKey);
   },
-  async projects() {
-    return (await request<ListProjectsResponse>(routes.projects)).projects;
+  async workspaces() {
+    return (await request<ListWorkspacesResponse>(routes.workspaces))
+      .workspaces;
   },
-  async socket(projectId) {
+  async socket(workspaceId) {
     const { ticket } = await request<WsTicketResponse>(routes.wsTicket, {
-      projectId,
+      workspaceId,
     });
     const url = new URL(routes.websocket, (await auth()).origin);
     url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
@@ -260,14 +261,14 @@ export const device: Device = {
       if (permanent.exists && !cache.exists) permanent.moveSync(cache);
     }
   },
-  async ensure(project, hash, kind = 'pdf') {
+  async ensure(workspace, hash, kind = 'pdf') {
     const key = `${kind}:${hash}`;
     const running = pending.get(key);
     if (running) {
       await running;
-      return device.ensure(project, hash, kind);
+      return device.ensure(workspace, hash, kind);
     }
-    const job = download(project, hash, kind);
+    const job = download(workspace, hash, kind);
     pending.set(key, job);
     try {
       return await job;
@@ -288,11 +289,11 @@ export const device: Device = {
       handle.close();
     }
   },
-  async upload(project, hash) {
+  async upload(workspace, hash) {
     const { origin, token } = await auth();
     const image = blobFile(hash, true, 'png');
     const file = image.exists ? image : blobFile(hash, true);
-    const result = await file.upload(origin + routes.blob(project, hash), {
+    const result = await file.upload(origin + routes.blob(workspace, hash), {
       httpMethod: 'PUT',
       headers: {
         Authorization: `Bearer ${token}`,

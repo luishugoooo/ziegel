@@ -78,11 +78,11 @@ class Modals {
   }
 
   prompt(request: Prompt) {
-    const key = workbench.project.projectKey;
+    const key = workbench.workspace.workspaceKey;
     const scoped =
       (action: Action): Action =>
       (value, sync) =>
-        key === workbench.project.projectKey
+        key === workbench.workspace.workspaceKey
           ? action(value, sync)
           : Promise.resolve(true);
     this.request = {
@@ -137,7 +137,7 @@ function confirm(
     destructive: true,
     async action() {
       await remove();
-      workbench.project.notify(success, 'success');
+      workbench.workspace.notify(success, 'success');
       return true;
     },
   });
@@ -154,7 +154,8 @@ export function deleteCollection(
   confirm(
     'Delete collection?',
     'Delete collection',
-    () => `Delete “${collection.name}”? Its ${kind} will stay in the project.`,
+    () =>
+      `Delete “${collection.name}”? Its ${kind} will stay in the workspace.`,
     () => api.delete(collection.id),
     'Collection deleted',
   );
@@ -165,7 +166,7 @@ export function deleteSource(source: SourceItem) {
     'Delete source?',
     'Delete source',
     () => {
-      const sources = workbench.project.snapshot?.project.sources ?? [];
+      const sources = workbench.workspace.snapshot?.workspace.sources ?? [];
       const current = sources.find(({ id }) => id === source.id) ?? source;
       const others = sources.filter(({ id }) => id !== current.id);
       const used = new Set(
@@ -183,7 +184,7 @@ export function deleteSource(source: SourceItem) {
         (current.highlights.length
           ? ' Notes will keep their links, but these highlights will no longer be available.'
           : '');
-      return `Delete “${current.title}” from this project?${detail}`;
+      return `Delete “${current.title}” from this workspace?${detail}`;
     },
     () => window.ziegel.sources.delete(source.id),
     'Source deleted',
@@ -195,7 +196,7 @@ export function deleteNote(note: NoteSummary) {
     'Delete note?',
     'Delete note',
     () =>
-      `Delete “${note.title}”? This removes the Markdown file from the project.`,
+      `Delete “${note.title}”? This removes the Markdown file from the workspace.`,
     () => window.ziegel.notes.delete(note.path),
     'Note deleted',
   );
@@ -211,7 +212,7 @@ export function deleteTypstEntry(node: TypstTreeNode) {
       `Delete “${node.path.slice('typst/'.length)}”? ${
         folder
           ? 'This permanently removes the folder and all files inside it.'
-          : 'This removes the file from the project.'
+          : 'This removes the file from the workspace.'
       }`,
     () => workbench.typst.deleteTypstEntry(node.path),
     folder ? 'Folder deleted' : 'File deleted',

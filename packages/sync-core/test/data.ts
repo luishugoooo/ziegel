@@ -1,8 +1,8 @@
 import {
-  PROJECT_FORMAT_VERSION,
-  type ProjectData,
   type SourceHighlight,
   type SourceItem,
+  WORKSPACE_FORMAT_VERSION,
+  type WorkspaceData,
 } from '@ziegel/shared';
 
 export const time = '2026-01-01';
@@ -40,13 +40,13 @@ export function source(
     ...overrides,
   };
 }
-export const project: ProjectData = {
+export const workspace: WorkspaceData = {
   meta: {
-    id: 'project',
+    id: 'workspace',
     name: 'Test',
     createdAt: time,
     updatedAt: time,
-    version: PROJECT_FORMAT_VERSION,
+    version: WORKSPACE_FORMAT_VERSION,
   },
   collections: [],
   noteCollections: [],

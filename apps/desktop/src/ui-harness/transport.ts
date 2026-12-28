@@ -1,4 +1,4 @@
-import type { ProjectSnapshot } from '../shared/ipc';
+import type { WorkspaceSnapshot } from '../shared/ipc';
 import type { ScenarioLayoutSeed } from './fixtures';
 
 const scenarioNames = [
@@ -25,8 +25,8 @@ export const HARNESS_ENDPOINT = '/__harness/api';
 export const HARNESS_HEADER = 'x-ziegel-harness';
 
 export interface State {
-  activeProjectId: string | null;
-  snapshot: ProjectSnapshot | null;
+  activeWorkspaceId: string | null;
+  snapshot: WorkspaceSnapshot | null;
   notes: Record<string, string>;
   typst: Record<string, string>;
 }

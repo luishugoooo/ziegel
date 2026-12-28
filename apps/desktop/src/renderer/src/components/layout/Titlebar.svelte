@@ -10,8 +10,8 @@
   import Tooltip from '../ui/Tooltip.svelte';
 
   let {
-    newProject,
-    openProject,
+    newWorkspace,
+    openWorkspace,
     importFromZotero,
     openSettings,
     openPalette,
@@ -19,8 +19,8 @@
     openSyncJoin,
     setupActive = false,
   }: {
-    newProject: () => void;
-    openProject: () => void;
+    newWorkspace: () => void;
+    openWorkspace: () => void;
     importFromZotero: () => void;
     openSettings: () => void;
     openPalette: () => void;
@@ -28,9 +28,9 @@
     openSyncJoin: () => void;
     setupActive?: boolean;
   } = $props();
-  let project = $derived(setupActive ? undefined : workbench.project.snapshot?.project.meta);
+  let workspace = $derived(setupActive ? undefined : workbench.workspace.snapshot?.workspace.meta);
   let syncStatus = $derived(syncStore.status);
-  let syncLinked = $derived(project && syncStatus.projectId === project.id && syncStatus.remoteProjectId);
+  let syncLinked = $derived(workspace && syncStatus.workspaceId === workspace.id && syncStatus.remoteWorkspaceId);
   let progress = $derived(workbench.syncProgress);
   let syncing = $derived(syncStatus.state === 'connecting' || syncStatus.state === 'catching-up' || !!progress);
   let syncDotClass = $derived(
@@ -68,37 +68,37 @@
           { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
         ]
       : [
-          ...workbench.project.recentProjects.map((entry): MenuEntry => ({
+          ...workbench.workspace.recentWorkspaces.map((entry): MenuEntry => ({
             label: entry.name,
-            icon: entry.id === project?.id ? Check : undefined,
-            disabled: workbench.project.loading,
-            action: () => { if (entry.id !== project?.id) void workbench.project.changeProject(() => window.ziegel.projects.openRecent(entry.id)); },
+            icon: entry.id === workspace?.id ? Check : undefined,
+            disabled: workbench.workspace.loading,
+            action: () => { if (entry.id !== workspace?.id) void workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(entry.id)); },
           })),
-          ...(workbench.remoteProjects.length
+          ...(workbench.remoteWorkspaces.length
             ? [
-                ...(workbench.project.recentProjects.length ? [{ separator: true } as const] : []),
-                ...workbench.remoteProjects.map((entry): MenuEntry => {
+                ...(workbench.workspace.recentWorkspaces.length ? [{ separator: true } as const] : []),
+                ...workbench.remoteWorkspaces.map((entry): MenuEntry => {
                   const billingPaused =
                     entry.syncAvailability === 'billing_paused';
                   return {
                     label: billingPaused ? `${entry.name} (paused)` : entry.name,
                     icon: Cloud,
-                    disabled: workbench.project.loading || billingPaused,
+                    disabled: workbench.workspace.loading || billingPaused,
                     action: () => {
-                      void workbench.openRemoteProject(entry.id);
+                      void workbench.openRemoteWorkspace(entry.id);
                     },
                   };
                 }),
               ]
             : []),
-          ...(workbench.project.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),
-          { label: 'New project…', action: newProject, disabled: workbench.project.loading },
-          { label: 'Open project…', action: openProject, disabled: workbench.project.loading },
-          { label: 'Import from Zotero…', action: importFromZotero, disabled: workbench.project.loading },
-          { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.project.loading },
-          ...(project ? [{ label: 'Share / Sync project…', action: openSyncShare, disabled: workbench.project.loading }] : []),
-          { label: 'Reveal folder', action: () => void workbench.project.run(() => window.ziegel.shell.revealProject()), disabled: !project },
-          ...(project ? [{ label: 'Close project', action: () => void workbench.project.closeProject(), disabled: workbench.project.loading }] : []),
+          ...(workbench.workspace.recentWorkspaces.length || workbench.remoteWorkspaces.length ? [{ separator: true } as const] : []),
+          { label: 'New workspace…', action: newWorkspace, disabled: workbench.workspace.loading },
+          { label: 'Open workspace…', action: openWorkspace, disabled: workbench.workspace.loading },
+          { label: 'Import from Zotero…', action: importFromZotero, disabled: workbench.workspace.loading },
+          { label: 'Join synced workspace…', action: openSyncJoin, disabled: workbench.workspace.loading },
+          ...(workspace ? [{ label: 'Share / Sync workspace…', action: openSyncShare, disabled: workbench.workspace.loading }] : []),
+          { label: 'Reveal folder', action: () => void workbench.workspace.run(() => window.ziegel.shell.revealWorkspace()), disabled: !workspace },
+          ...(workspace ? [{ label: 'Close workspace', action: () => void workbench.workspace.closeWorkspace(), disabled: workbench.workspace.loading }] : []),
           { separator: true },
           { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
           { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
@@ -112,16 +112,16 @@
       'flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1',
       isMac ? 'pl-[76px]' : 'pl-1',
     ]}
-    style:width={project && workbench.layout.sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
+    style:width={workspace && workbench.layout.sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">
+    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch workspace'} title={workspace?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteWorkspaces(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">
       {#snippet trigger()}
         <ZiegelMark class="shrink-0" />
-        <span class="truncate font-medium">{project?.name ?? 'Ziegel'}</span>
+        <span class="truncate font-medium">{workspace?.name ?? 'Ziegel'}</span>
         <ChevronDown size={12} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
       {/snippet}
     </DropdownMenu>
-    {#if project}
+    {#if workspace}
       <Tooltip label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('Shift', 'B')}>
         {#snippet trigger(props)}
           <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.layout.sidebarOpen} onclick={() => { workbench.layout.sidebarOpen = !workbench.layout.sidebarOpen; }}>

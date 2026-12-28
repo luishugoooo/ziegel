@@ -76,7 +76,7 @@ describe('ui-harness fixtures and browser API', () => {
       const seed = createScenarioSeed(scenario);
       expect(seed.name).toBe(scenario);
       const { api } = await connectHarness({ scenario, latencyMs: 0 });
-      const active = await api.projects.getActive();
+      const active = await api.workspaces.getActive();
       if (scenario === 'welcome') {
         expect(active).toBeNull();
       } else {
@@ -88,10 +88,10 @@ describe('ui-harness fixtures and browser API', () => {
     }
   });
 
-  test('project search returns PDF locations and respects the selected zone', async () => {
+  test('workspace search returns PDF locations and respects the selected zone', async () => {
     const { api } = await connectHarness({ scenario: 'pdf', latencyMs: 0 });
     expect(
-      await api.projects.search('configurations', ['caption']),
+      await api.workspaces.search('configurations', ['caption']),
     ).toMatchObject([
       {
         sourceId: 'src-vance-2025',
@@ -100,7 +100,7 @@ describe('ui-harness fixtures and browser API', () => {
         bboxes: [{ page: 2, x: 64, y: 145, width: 420, height: 68 }],
       },
     ]);
-    expect(await api.projects.search('configurations', ['body'])).toEqual([]);
+    expect(await api.workspaces.search('configurations', ['body'])).toEqual([]);
   });
 
   test('setup can install and remove managed Nosco', async () => {
@@ -200,7 +200,7 @@ describe('ui-harness fixtures and browser API', () => {
       api.notes.updateCollections('notes/vance2025.md', ['ncol-drafts']),
     ).resolves.toMatchObject({ collectionIds: ['ncol-drafts'] });
     await api.sources.delete('src-vance-2025');
-    const afterDelete = await api.projects.getActive();
+    const afterDelete = await api.workspaces.getActive();
     expect(
       afterDelete?.notes.some((n) => n.path === 'notes/vance2025.md'),
     ).toBe(true);
@@ -219,7 +219,7 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     scenario: 'typst',
     latencyMs: 0,
   });
-  const active = await api.projects.getActive();
+  const active = await api.workspaces.getActive();
   expect(active?.typstFolders).toContainEqual({
     path: 'typst/appendix',
     name: 'appendix',
@@ -259,7 +259,7 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
   await api.sources.openAttachmentExternal('src-vance-2025');
   await api.typst.openExternal('typst/figures/diagram.svg');
   expect(controller.logs.externalLinks.map(({ url }) => url)).toEqual([
-    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.attachments[0]?.path}`,
+    `${active?.path}/${active?.workspace.sources.find(({ id }) => id === 'src-vance-2025')?.attachments[0]?.path}`,
     `${active?.path}/typst/figures/diagram.svg`,
   ]);
   await expect(api.typst.reveal('typst')).resolves.toBeUndefined();
@@ -292,7 +292,7 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     await api.typst.readAsset('typst/backmatter/imported/report.pdf'),
   ).toEqual(SAMPLE_PDF_PRIMARY);
   await api.typst.delete('typst/backmatter');
-  const updated = await api.projects.getActive();
+  const updated = await api.workspaces.getActive();
   expect(
     updated?.typstAssets.some(({ path }) =>
       path.startsWith('typst/backmatter/'),
@@ -307,5 +307,5 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     'File not found',
   );
   await controller.loadScenario('empty');
-  expect(controller.getState().snapshot?.project.sources).toEqual([]);
+  expect(controller.getState().snapshot?.workspace.sources).toEqual([]);
 });

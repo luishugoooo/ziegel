@@ -10,7 +10,6 @@ import {
   decodeNoscoDocument,
   NoscoContractError,
   type NoscoDocument,
-  ProjectSearchIndex,
   paragraphs,
   rootSections,
   type SearchHit,
@@ -21,26 +20,27 @@ import {
   sourceAttachments,
   type VisualCitationContext,
   type VisualCitationGraph,
+  WorkspaceSearchIndex,
 } from '@ziegel/shared';
 import type {
   NoscoAvailability,
   PdfIndexUpdatedEvent,
-  ProjectChangeEvent,
+  WorkspaceChangeEvent,
 } from '../shared/ipc';
 import { searchDocuments, searchLocation } from './attachment-search';
 import { NoscoError, type NoscoService } from './nosco-service';
-import { mapWithConcurrency } from './project/project-store';
+import { mapWithConcurrency } from './workspace/workspace-store';
 import {
   atomicWrite,
   computeFileSha256,
   fileInfo,
   isMissing,
-  projectPath,
-} from './project-files';
-import type { ProjectManager } from './project-manager';
+  workspacePath,
+} from './workspace-files';
+import type { WorkspaceManager } from './workspace-manager';
 
-type ProjectContext = NonNullable<
-  Awaited<ReturnType<ProjectManager['getActiveProjectReadonly']>>
+type WorkspaceContext = NonNullable<
+  Awaited<ReturnType<WorkspaceManager['getActiveWorkspaceReadonly']>>
 >;
 
 const citationFields = [
@@ -65,7 +65,7 @@ function pdfAttachment(source: SourceItem, hash?: string) {
 }
 
 interface ActiveIndex {
-  projectId: string;
+  workspaceId: string;
   path: string;
   sources: Map<string, SourceItem>;
   pdfs: Map<string, SemanticPdfIndex>;
@@ -77,7 +77,7 @@ interface ActiveIndex {
   };
   graphRevision: number;
   searchRevision: number;
-  search: ProjectSearchIndex | null;
+  search: WorkspaceSearchIndex | null;
   building?: Promise<void>;
   pendingNotes?: Map<string, string | null>;
   pendingPdfHashes?: Set<string>;
@@ -109,7 +109,7 @@ interface PdfIndexMetaEntry {
 type PdfIndexMetaMap = Record<string, PdfIndexMetaEntry>;
 
 async function indexMetaPath(root: string) {
-  return projectPath(root, '.ziegel/cache/index-meta.json', 'cache');
+  return workspacePath(root, '.ziegel/cache/index-meta.json', 'cache');
 }
 
 async function readIndexMeta(root: string): Promise<PdfIndexMetaMap> {
@@ -129,7 +129,7 @@ async function readIndexMeta(root: string): Promise<PdfIndexMetaMap> {
 }
 
 async function writeIndexMeta(root: string, entries: PdfIndexMetaMap) {
-  const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
+  const ignorePath = await workspacePath(root, '.ziegel/cache/.gitignore');
   if (!(await fileInfo(ignorePath))) {
     await atomicWrite(ignorePath, '*\n');
   }
@@ -155,7 +155,7 @@ function putCachedPdf(
 
 async function cachePath(root: string, sha256: string) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid PDF hash.');
-  return projectPath(root, `.ziegel/cache/${sha256}.json`, 'cache');
+  return workspacePath(root, `.ziegel/cache/${sha256}.json`, 'cache');
 }
 
 async function readIndex(
@@ -194,7 +194,7 @@ function indexExtraction(document: NoscoDocument) {
   };
 }
 
-export class ProjectIndexService {
+export class WorkspaceIndexService {
   private readonly inFlight = new Map<
     string,
     {
@@ -207,16 +207,16 @@ export class ProjectIndexService {
   private readonly waiting: Array<() => void> = [];
 
   constructor(
-    private readonly projects: ProjectManager,
+    private readonly workspaces: WorkspaceManager,
     private readonly nosco: NoscoService,
     private readonly onIndexUpdated?: (event: PdfIndexUpdatedEvent) => void,
   ) {
-    projects.addListener({
-      onProjectChange: (event, updatedPdfHashes) =>
-        this.projectUpdated(event, updatedPdfHashes),
-      onNoteUpdated: ({ projectId, path, content }) => {
+    workspaces.addListener({
+      onWorkspaceChange: (event, updatedPdfHashes) =>
+        this.workspaceUpdated(event, updatedPdfHashes),
+      onNoteUpdated: ({ workspaceId, path, content }) => {
         const active = this.active;
-        if (!active || active.projectId !== projectId) return;
+        if (!active || active.workspaceId !== workspaceId) return;
         if (active.search) {
           if (content === null) active.search.removeNote(path);
           else active.search.setNote(noteSearchDocument(path, content));
@@ -227,15 +227,17 @@ export class ProjectIndexService {
     });
   }
 
-  private useProject(project: ProjectContext): ActiveIndex {
+  private useWorkspace(workspace: WorkspaceContext): ActiveIndex {
     if (
-      this.active?.projectId !== project.projectId ||
-      this.active.path !== project.path
+      this.active?.workspaceId !== workspace.workspaceId ||
+      this.active.path !== workspace.path
     ) {
       this.active = {
-        projectId: project.projectId,
-        path: project.path,
-        sources: new Map(project.sources.map((source) => [source.id, source])),
+        workspaceId: workspace.workspaceId,
+        path: workspace.path,
+        sources: new Map(
+          workspace.sources.map((source) => [source.id, source]),
+        ),
         pdfs: new Map(),
         readingPdfs: new Map(),
         graph: null,
@@ -248,38 +250,38 @@ export class ProjectIndexService {
     return this.active;
   }
 
-  private projectUpdated(
+  private workspaceUpdated(
     {
-      projectId,
-      activeProjectId,
+      workspaceId,
+      activeWorkspaceId,
       snapshot,
       upsertedSources,
       deletedSourceIds,
       kind,
-    }: ProjectChangeEvent,
+    }: WorkspaceChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
-    if (!activeProjectId) {
+    if (!activeWorkspaceId) {
       this.active = undefined;
       return;
     }
-    if (projectId !== activeProjectId) return;
+    if (workspaceId !== activeWorkspaceId) return;
     if (snapshot && kind === 'activated') {
       if (
         !this.active ||
-        this.active.projectId !== projectId ||
+        this.active.workspaceId !== workspaceId ||
         this.active.path !== snapshot.path
       ) {
-        this.useProject({
-          projectId,
+        this.useWorkspace({
+          workspaceId,
           path: snapshot.path,
-          sources: snapshot.project.sources,
+          sources: snapshot.workspace.sources,
         });
         return;
       }
     }
     const active = this.active;
-    if (!active || active.projectId !== projectId) return;
+    if (!active || active.workspaceId !== workspaceId) return;
     for (const sha256 of updatedPdfHashes ?? []) {
       active.pdfs.delete(sha256);
       active.readingPdfs.delete(sha256);
@@ -413,12 +415,16 @@ export class ProjectIndexService {
   }
 
   private async resolvePdf(
-    project: Pick<ProjectContext, 'path' | 'projectId'>,
+    workspace: Pick<WorkspaceContext, 'path' | 'workspaceId'>,
     source: SourceItem,
     attachment = pdfAttachment(source),
   ) {
     if (attachment?.kind !== 'pdf') return null;
-    const path = await projectPath(project.path, attachment.path, 'pdfSources');
+    const path = await workspacePath(
+      workspace.path,
+      attachment.path,
+      'pdfSources',
+    );
     if (!(await fileInfo(path))) return null;
     return { relative: attachment.path, sha256: attachment.sha256 };
   }
@@ -427,17 +433,17 @@ export class ProjectIndexService {
     sourceId: string,
     hash?: string,
   ): Promise<SemanticPdfIndex | null> {
-    const project = await this.projects.getActiveProjectReadonly();
-    const source = project?.sources.find(({ id }) => id === sourceId);
+    const workspace = await this.workspaces.getActiveWorkspaceReadonly();
+    const source = workspace?.sources.find(({ id }) => id === sourceId);
     const attachment = source ? pdfAttachment(source, hash) : undefined;
-    if (!project || !source || !attachment) return null;
-    const active = this.useProject(project);
-    const pdf = await this.resolvePdf(project, source, attachment);
+    if (!workspace || !source || !attachment) return null;
+    const active = this.useWorkspace(workspace);
+    const pdf = await this.resolvePdf(workspace, source, attachment);
     if (!pdf) return null;
     const cached = await this.readCachedIndex(active, pdf.sha256);
     if (!cached)
       void this.index(
-        project,
+        workspace,
         source,
         false,
         active,
@@ -445,27 +451,31 @@ export class ProjectIndexService {
         attachment,
       ).catch(console.warn);
     else if (cached.pageLabels && !attachment.pageLabels)
-      void this.projects
-        .storePdfPageLabels(project.path, pdf.sha256, cached.pageLabels)
+      void this.workspaces
+        .storePdfPageLabels(workspace.path, pdf.sha256, cached.pageLabels)
         .catch(console.warn);
     return cached;
   }
 
   async indexSource(
     sourceId: string,
-    options?: { force?: boolean; projectId?: string },
+    options?: { force?: boolean; workspaceId?: string },
   ): Promise<SemanticPdfIndex | null> {
-    const project = await this.projects.getActiveProjectReadonly();
+    const workspace = await this.workspaces.getActiveWorkspaceReadonly();
     if (
-      !project ||
-      (options?.projectId && project.projectId !== options.projectId)
+      !workspace ||
+      (options?.workspaceId && workspace.workspaceId !== options.workspaceId)
     )
       return null;
-    const source = project.sources.find(({ id }) => id === sourceId);
+    const source = workspace.sources.find(({ id }) => id === sourceId);
     if (!source) return null;
     const [primary] = await Promise.all(
       searchDocuments(source).map((doc) =>
-        this.index(project, { ...doc, id: source.id }, Boolean(options?.force)),
+        this.index(
+          workspace,
+          { ...doc, id: source.id },
+          Boolean(options?.force),
+        ),
       ),
     );
     return primary;
@@ -476,35 +486,35 @@ export class ProjectIndexService {
   }
 
   private async index(
-    project: ProjectContext,
+    workspace: WorkspaceContext,
     source: SourceItem,
     force: boolean,
-    active = this.useProject(project),
+    active = this.useWorkspace(workspace),
     previousIndex?: SemanticPdfIndex,
     attachment?: SourceAttachment,
   ) {
-    const pdf = await this.resolvePdf(project, source, attachment);
+    const pdf = await this.resolvePdf(workspace, source, attachment);
     if (!pdf) return null;
     const { sha256, relative } = pdf;
     if (!force) {
       const cached = await this.readCachedIndex(active, sha256);
       if (cached?.engine === 'nosco') return cached;
     }
-    const key = `${project.path}:${sha256}`;
+    const key = `${workspace.path}:${sha256}`;
     let job = this.inFlight.get(key);
     if (!job) {
       const sourceIds = new Set<string>();
-      const result = this.parse(project.path, relative, sha256, previousIndex)
+      const result = this.parse(workspace.path, relative, sha256, previousIndex)
         .then(async (index) => {
           if (index === previousIndex) return index;
           if (index.pageLabels)
-            await this.projects
-              .storePdfPageLabels(project.path, sha256, index.pageLabels)
+            await this.workspaces
+              .storePdfPageLabels(workspace.path, sha256, index.pageLabels)
               .catch(console.warn);
-          const current = await this.projects.getActiveProjectReadonly();
+          const current = await this.workspaces.getActiveWorkspaceReadonly();
           if (
-            this.active?.path === project.path &&
-            this.active.projectId === project.projectId
+            this.active?.path === workspace.path &&
+            this.active.workspaceId === workspace.workspaceId
           ) {
             const active = this.active;
             putCachedPdf(active.pdfs, sha256, index);
@@ -521,8 +531,8 @@ export class ProjectIndexService {
           }
           for (const sourceId of sourceIds) {
             if (
-              current?.path === project.path &&
-              current.projectId === project.projectId &&
+              current?.path === workspace.path &&
+              current.workspaceId === workspace.workspaceId &&
               !current.sources.some(
                 (entry) =>
                   entry.id === sourceId && !!sourceAttachment(entry, sha256),
@@ -530,7 +540,7 @@ export class ProjectIndexService {
             )
               continue;
             this.onIndexUpdated?.({
-              projectId: project.projectId,
+              workspaceId: workspace.workspaceId,
               sourceId,
               index,
             });
@@ -554,7 +564,7 @@ export class ProjectIndexService {
     if (this.running < DEFAULT_PARSE_CONCURRENCY) this.running++;
     else await new Promise<void>((resolve) => this.waiting.push(resolve));
     try {
-      const pdfPath = await projectPath(root, relative, 'pdfSources');
+      const pdfPath = await workspacePath(root, relative, 'pdfSources');
       const base = {
         version: 2 as const,
         sha256,
@@ -688,11 +698,11 @@ export class ProjectIndexService {
       }
       if (
         (await computeFileSha256(
-          await projectPath(root, relative, 'pdfSources'),
+          await workspacePath(root, relative, 'pdfSources'),
         )) !== sha256
       )
         throw new Error('The PDF changed during indexing.');
-      const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
+      const ignorePath = await workspacePath(root, '.ziegel/cache/.gitignore');
       if (!(await fileInfo(ignorePath))) {
         await atomicWrite(ignorePath, '*\n');
       }
@@ -705,30 +715,30 @@ export class ProjectIndexService {
     }
   }
 
-  async indexProjectInBackground(): Promise<void> {
-    const project = await this.projects.getActiveProjectReadonly();
-    if (!project) return;
-    const active = this.useProject(project);
+  async indexWorkspaceInBackground(): Promise<void> {
+    const workspace = await this.workspaces.getActiveWorkspaceReadonly();
+    if (!workspace) return;
+    const active = this.useWorkspace(workspace);
     let availability: Promise<NoscoAvailability | undefined> | undefined;
     const getAvailability = () => {
       availability ??= this.nosco.checkAvailability().catch(() => undefined);
       return availability;
     };
-    const meta = await readIndexMeta(project.path);
+    const meta = await readIndexMeta(workspace.path);
     let metaDirty = false;
-    const targets = project.sources.flatMap((source) =>
+    const targets = workspace.sources.flatMap((source) =>
       sourceAttachments(source)
         .filter((file) => file.kind === 'pdf')
         .map((attachment) => ({ source, attachment })),
     );
     await mapWithConcurrency(targets, 8, async ({ source, attachment }) => {
       try {
-        const pdf = await this.resolvePdf(project, source, attachment);
+        const pdf = await this.resolvePdf(workspace, source, attachment);
         if (!pdf) return;
         await this.inFlight
-          .get(`${project.path}:${pdf.sha256}`)
+          .get(`${workspace.path}:${pdf.sha256}`)
           ?.result.catch(() => undefined);
-        const filePath = await cachePath(project.path, pdf.sha256);
+        const filePath = await cachePath(workspace.path, pdf.sha256);
         const statInfo = await fileInfo(filePath);
         let summary: {
           engine: SemanticPdfIndex['engine'];
@@ -767,7 +777,7 @@ export class ProjectIndexService {
         }
         if (!summary) {
           const indexed = await this.index(
-            project,
+            workspace,
             source,
             false,
             active,
@@ -794,7 +804,7 @@ export class ProjectIndexService {
           (summary.engine === 'inspect' && nosco?.modelMode === 'full')
         ) {
           const indexed = await this.index(
-            project,
+            workspace,
             source,
             false,
             active,
@@ -820,7 +830,7 @@ export class ProjectIndexService {
         ) {
           cached ??= await this.readCachedIndex(active, pdf.sha256);
           const indexed = await this.index(
-            project,
+            workspace,
             source,
             true,
             active,
@@ -855,20 +865,20 @@ export class ProjectIndexService {
       }
     }
     if (metaDirty) {
-      await writeIndexMeta(project.path, meta).catch(console.warn);
+      await writeIndexMeta(workspace.path, meta).catch(console.warn);
     }
   }
 
   private async currentIndex() {
-    const location = await this.projects.getActiveProjectLocation();
+    const location = await this.workspaces.getActiveWorkspaceLocation();
     if (!location) return undefined;
     if (
-      this.active?.projectId === location.projectId &&
+      this.active?.workspaceId === location.workspaceId &&
       this.active.path === location.path
     )
       return this.active;
-    const project = await this.projects.getActiveProjectReadonly();
-    return project ? this.useProject(project) : undefined;
+    const workspace = await this.workspaces.getActiveWorkspaceReadonly();
+    return workspace ? this.useWorkspace(workspace) : undefined;
   }
 
   async isFullNoscoAvailable(): Promise<boolean> {
@@ -880,16 +890,16 @@ export class ProjectIndexService {
 
   async getVisualCitationGraph(
     enrichment?: CitationEnrichmentCache | null,
-    expectedProjectId?: string,
+    expectedWorkspaceId?: string,
   ): Promise<VisualCitationGraph | null> {
     if (!(await this.isFullNoscoAvailable())) return null;
     const active = await this.currentIndex();
     if (!active) return null;
-    if (expectedProjectId && active.projectId !== expectedProjectId) {
+    if (expectedWorkspaceId && active.workspaceId !== expectedWorkspaceId) {
       return null;
     }
-    // Enrichment jobs pass a mutable working copy with an explicit project ID.
-    const canReuse = expectedProjectId === undefined;
+    // Enrichment jobs pass a mutable working copy with an explicit workspace ID.
+    const canReuse = expectedWorkspaceId === undefined;
     const enrichmentCache = enrichment ?? null;
     while (this.active === active) {
       if (canReuse && active.visualGraph?.enrichment === enrichmentCache) {
@@ -915,7 +925,7 @@ export class ProjectIndexService {
         return graph;
       }
     }
-    return this.getVisualCitationGraph(enrichment, expectedProjectId);
+    return this.getVisualCitationGraph(enrichment, expectedWorkspaceId);
   }
 
   async getCitationContexts(
@@ -979,13 +989,13 @@ export class ProjectIndexService {
     active.pendingPdfHashes = pendingPdfHashes;
     try {
       const revision = active.searchRevision;
-      const snapshot = await this.projects.getActiveProject();
+      const snapshot = await this.workspaces.getActiveWorkspace();
       if (!snapshot || this.active !== active) return;
-      const search = new ProjectSearchIndex();
+      const search = new WorkspaceSearchIndex();
       // Publish incrementally-updatable index immediately after populating so
       // concurrent background PDF finishes / note edits apply cleanly without
       // throwing away a 95%-complete build and livelocking.
-      const sources = snapshot.project.sources.flatMap(searchDocuments);
+      const sources = snapshot.workspace.sources.flatMap(searchDocuments);
       const [indices, notes] = await Promise.all([
         mapWithConcurrency(sources, 8, (source) =>
           this.sourceIndex(active, source),
@@ -993,7 +1003,7 @@ export class ProjectIndexService {
         mapWithConcurrency(snapshot.notes, 16, async (note) => ({
           ...note,
           content: await readFile(
-            await projectPath(active.path, note.path, 'notes'),
+            await workspacePath(active.path, note.path, 'notes'),
             'utf8',
           ).catch((error) => {
             if (!isMissing(error)) throw error;

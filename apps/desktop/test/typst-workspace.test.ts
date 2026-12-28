@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProjectManager } from '../src/main/project-manager';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import { clearMovedTypstPreviewStatus } from '../src/renderer/src/lib/stores/typst.svelte';
 import {
   buildTypstTree,
@@ -417,25 +417,25 @@ describe('typst workspace tree helpers', () => {
   test('clears stale previewStatus entries on move instead of remapping dead proxy URLs', () => {
     const statuses = {
       'typst/main.typ': {
-        projectId: 'p1',
+        workspaceId: 'p1',
         path: 'typst/main.typ',
         status: 'ready' as const,
         url: 'http://127.0.0.1:4100/old-main',
       },
       'typst/other.typ': {
-        projectId: 'p1',
+        workspaceId: 'p1',
         path: 'typst/other.typ',
         status: 'ready' as const,
         url: 'http://127.0.0.1:4100/other',
       },
       'typst/chapters/ch1.typ': {
-        projectId: 'p1',
+        workspaceId: 'p1',
         path: 'typst/chapters/ch1.typ',
         status: 'ready' as const,
         url: 'http://127.0.0.1:4100/old-ch1',
       },
       'typst/chapters2/ch2.typ': {
-        projectId: 'p1',
+        workspaceId: 'p1',
         path: 'typst/chapters2/ch2.typ',
         status: 'compiling' as const,
       },
@@ -496,8 +496,10 @@ describe('typst workspace filesystem moves and image imports', () => {
   test('rewrites local Typst imports on move and stores pasted images cleanly under assets/', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ziegel-typst-ws-'));
     dirs.push(root);
-    const manager = new ProjectManager({ registryDir: join(root, 'registry') });
-    await manager.createProject(join(root, 'project'), 'Project');
+    const manager = new WorkspaceManager({
+      registryDir: join(root, 'registry'),
+    });
+    await manager.createWorkspace(join(root, 'workspace'), 'Workspace');
     try {
       await manager.createTypstFile(
         'typst/main.typ',
@@ -561,7 +563,7 @@ describe('typst workspace filesystem moves and image imports', () => {
         ),
       ).toContain('#import "../layout/main-layout.typ": paper');
     } finally {
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 
@@ -571,15 +573,15 @@ describe('typst workspace filesystem moves and image imports', () => {
     );
     dirs.push(root);
     const invalidated: string[][] = [];
-    const manager = new ProjectManager({
+    const manager = new WorkspaceManager({
       registryDir: join(root, 'registry'),
-      onTypstFilesCreated: (_projectId, _root, paths) => {
+      onTypstFilesCreated: (_workspaceId, _root, paths) => {
         invalidated.push(paths);
       },
     });
-    const { path: projectRoot } = await manager.createProject(
-      join(root, 'project'),
-      'Project',
+    const { path: workspaceRoot } = await manager.createWorkspace(
+      join(root, 'workspace'),
+      'Workspace',
     );
     try {
       await manager.createTypstFile('typst/standalone.typ', '= Standalone\n');
@@ -604,8 +606,8 @@ describe('typst workspace filesystem moves and image imports', () => {
       expect(invalidated).toHaveLength(1);
       expect(invalidated[0]).toEqual(
         expect.arrayContaining([
-          join(projectRoot, 'typst/standalone.typ'),
-          join(projectRoot, 'typst/renamed.typ'),
+          join(workspaceRoot, 'typst/standalone.typ'),
+          join(workspaceRoot, 'typst/renamed.typ'),
         ]),
       );
       invalidated.length = 0;
@@ -615,12 +617,12 @@ describe('typst workspace filesystem moves and image imports', () => {
       expect(invalidated).toHaveLength(1);
       expect(invalidated[0]).toEqual(
         expect.arrayContaining([
-          join(projectRoot, 'typst/components'),
-          join(projectRoot, 'typst/theme'),
-          join(projectRoot, 'typst/components/layout.typ'),
-          join(projectRoot, 'typst/theme/layout.typ'),
-          join(projectRoot, 'typst/main.typ'),
-          join(projectRoot, 'typst/chapters/ch1.typ'),
+          join(workspaceRoot, 'typst/components'),
+          join(workspaceRoot, 'typst/theme'),
+          join(workspaceRoot, 'typst/components/layout.typ'),
+          join(workspaceRoot, 'typst/theme/layout.typ'),
+          join(workspaceRoot, 'typst/main.typ'),
+          join(workspaceRoot, 'typst/chapters/ch1.typ'),
         ]),
       );
       // Both importers were updated cleanly via commitFiles with no leftover transaction journal.
@@ -630,11 +632,11 @@ describe('typst workspace filesystem moves and image imports', () => {
       expect(await manager.readTypstFile('typst/chapters/ch1.typ')).toContain(
         '#import "../theme/layout.typ": paper',
       );
-      expect(await readdir(join(projectRoot, '.ziegel'))).not.toContain(
+      expect(await readdir(join(workspaceRoot, '.ziegel'))).not.toContain(
         '.ziegel-file-transaction',
       );
     } finally {
-      await manager.closeProject();
+      await manager.closeWorkspace();
     }
   });
 });

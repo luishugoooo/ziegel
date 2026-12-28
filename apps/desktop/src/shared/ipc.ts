@@ -6,10 +6,6 @@ import type {
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
-  ProjectCitationGraph,
-  ProjectData,
-  ProjectFileData,
-  ProjectRegistryEntry,
   SearchHit,
   SemanticPdfIndex,
   SmartCollection,
@@ -22,6 +18,10 @@ import type {
   TypstFolderSummary,
   VisualCitationContext,
   VisualCitationGraph,
+  WorkspaceCitationGraph,
+  WorkspaceData,
+  WorkspaceFileData,
+  WorkspaceRegistryEntry,
 } from '@ziegel/shared';
 import type {
   FileRevision,
@@ -36,24 +36,24 @@ import type {
   BlobDownloadPolicy,
   CreateInviteRequest,
   CreateInviteResponse,
-  HostedProject,
+  HostedWorkspace,
   InvitePreviewResponse,
   ListInvitesResponse,
   ListMembersResponse,
   MemberRole,
   OtpRequestResponse,
-  ProjectMember,
-  ProjectRole,
+  WorkspaceMember,
+  WorkspaceRole,
 } from '@ziegel-app/sync-protocol';
 import type {
   English,
-  ProjectProofreading,
   ProofreadingChange,
+  WorkspaceProofreading,
 } from './proofreading';
 
-export interface ProjectSnapshot {
+export interface WorkspaceSnapshot {
   revision?: number;
-  project: ProjectData;
+  workspace: WorkspaceData;
   path: string;
   notes: NoteSummary[];
   typstFiles: TypstFileSummary[];
@@ -71,30 +71,30 @@ export interface TypstMoveResult {
   kind: TypstEntryKind;
 }
 
-export type ProjectMutationOrigin = 'local' | 'sync';
+export type WorkspaceMutationOrigin = 'local' | 'sync';
 
-export interface ProjectUpdatedEvent {
-  projectId: string | null;
-  activeProjectId: string | null;
-  snapshot: ProjectSnapshot | null;
-  origin?: ProjectMutationOrigin;
+export interface WorkspaceUpdatedEvent {
+  workspaceId: string | null;
+  activeWorkspaceId: string | null;
+  snapshot: WorkspaceSnapshot | null;
+  origin?: WorkspaceMutationOrigin;
 }
 
-export interface ProjectChangeEvent
-  extends Omit<ProjectUpdatedEvent, 'snapshot' | 'projectId'> {
-  projectId: string;
+export interface WorkspaceChangeEvent
+  extends Omit<WorkspaceUpdatedEvent, 'snapshot' | 'workspaceId'> {
+  workspaceId: string;
   revision: number;
   kind: 'activated' | 'closed' | 'delta';
-  snapshot?: ProjectSnapshot | null;
+  snapshot?: WorkspaceSnapshot | null;
   upsertedSources?: SourceItem[];
   deletedSourceIds?: string[];
   collectionsChanged?: boolean;
-  metadata?: ProjectFileData;
+  metadata?: WorkspaceFileData;
   upsertedNotes?: NoteSummary[];
   deletedNotePaths?: string[];
   typstChanged?: boolean;
   typstEntries?: Pick<
-    ProjectSnapshot,
+    WorkspaceSnapshot,
     'typstFiles' | 'typstAssets' | 'typstFolders'
   >;
   updatedTypstFiles?: Array<{ path: string; content: string }>;
@@ -102,10 +102,10 @@ export interface ProjectChangeEvent
 }
 
 export interface NoteUpdatedEvent {
-  projectId: string;
+  workspaceId: string;
   path: string;
   content: string | null;
-  origin?: ProjectMutationOrigin;
+  origin?: WorkspaceMutationOrigin;
 }
 
 export type LibraryAction =
@@ -252,7 +252,7 @@ export interface TypstSignatureHelp {
 
 export interface TypstDefinitionTarget {
   kind: 'typst' | 'bib' | 'external';
-  /** Project-relative POSIX path if inside the project. */
+  /** Workspace-relative POSIX path if inside the workspace. */
   path?: string;
   /** Citekey extracted when kind === 'bib'. */
   citekey?: string;
@@ -269,21 +269,21 @@ export interface TypstPreviewStartResult {
   taskId: string;
 }
 
-export type TypstProjectDiagnostic = TypstDiagnostic & {
-  /** Project-relative paths in the compiler diagnostic trace. */
+export type TypstWorkspaceDiagnostic = TypstDiagnostic & {
+  /** Workspace-relative paths in the compiler diagnostic trace. */
   relatedPaths?: string[];
 };
 
 export interface TypstDiagnosticsEvent {
-  projectId: string;
-  /** Project-relative POSIX path (e.g. 'typst/main.typ'). */
+  workspaceId: string;
+  /** Workspace-relative POSIX path (e.g. 'typst/main.typ'). */
   path: string;
-  diagnostics: TypstProjectDiagnostic[];
+  diagnostics: TypstWorkspaceDiagnostic[];
 }
 
 export interface TypstShowDocumentEvent {
-  projectId: string;
-  /** Project-relative POSIX path (e.g. 'typst/main.typ'). */
+  workspaceId: string;
+  /** Workspace-relative POSIX path (e.g. 'typst/main.typ'). */
   path: string;
   /** 1-indexed line. */
   line: number;
@@ -292,7 +292,7 @@ export interface TypstShowDocumentEvent {
 }
 
 export interface TypstPreviewStatusEvent {
-  projectId: string;
+  workspaceId: string;
   path: string;
   status: 'ready' | 'compiling' | 'disposed' | 'error';
   message?: string;
@@ -310,7 +310,7 @@ export type StartupBehavior = 'reopen' | 'welcome';
 
 export interface AppSettings extends NoscoSettings {
   startupBehavior?: StartupBehavior;
-  projectsDir?: string;
+  workspacesDir?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
   autoUpdateCheckEnabled?: boolean;
@@ -319,7 +319,7 @@ export interface AppSettings extends NoscoSettings {
   spellcheckLanguages?: string[];
   spellcheckWords?: string[];
   spellcheckEnglish?: English;
-  spellcheckProjects?: Record<string, ProjectProofreading>;
+  spellcheckWorkspaces?: Record<string, WorkspaceProofreading>;
 }
 
 export type ProofreadKind =
@@ -364,7 +364,7 @@ export interface SpellcheckState {
   activeLanguages: string[];
   availableLanguages: string[];
   english: English;
-  projects: Record<string, ProjectProofreading>;
+  workspaces: Record<string, WorkspaceProofreading>;
   words: string[];
 }
 
@@ -374,19 +374,19 @@ export interface SetupState {
   noscoDownloadBytes?: number;
 }
 
-export interface ProjectsDirInfo {
+export interface WorkspacesDirInfo {
   current: string;
   custom?: string;
   defaultDir: string;
 }
 
-export interface CreateProjectOptions {
+export interface CreateWorkspaceOptions {
   customFolder?: boolean;
   sync?: boolean;
 }
 
-export interface CopySourcesFromProjectInput {
-  fromProjectId: string;
+export interface CopySourcesFromWorkspaceInput {
+  fromWorkspaceId: string;
   sourceIds: string[];
   includeHighlights?: boolean;
   targetCollectionId?: string;
@@ -400,7 +400,7 @@ export interface SkippedCopySource {
   existingSourceId: string;
 }
 
-export interface CopySourcesFromProjectResult {
+export interface CopySourcesFromWorkspaceResult {
   copied: SourceItem[];
   skipped: SkippedCopySource[];
 }
@@ -429,19 +429,19 @@ export interface NoscoInstallProgressEvent {
 }
 
 export interface PdfIndexUpdatedEvent {
-  projectId: string;
+  workspaceId: string;
   sourceId: string;
   index: SemanticPdfIndex | null;
 }
 
 export interface SourceUpgradedEvent {
-  projectId: string;
+  workspaceId: string;
   source: SourceItem;
   provider: string;
 }
 
 export interface PdfFetchStatusEvent {
-  projectId: string;
+  workspaceId: string;
   sourceId: string;
   status: 'fetching' | 'attached' | 'not_found' | 'error';
   message?: string;
@@ -456,7 +456,7 @@ export interface ImportAttachmentOptions {
 }
 
 export interface CitationEnrichmentStatusEvent {
-  projectId: string;
+  workspaceId: string;
   state: 'idle' | 'enriching' | 'error';
   message?: string;
   enrichedAt?: string;
@@ -464,7 +464,7 @@ export interface CitationEnrichmentStatusEvent {
 }
 
 export interface PromoteGraphNodeInput {
-  projectId: string;
+  workspaceId: string;
   payload: BibliographicFields & { pdfUrl?: string };
 }
 
@@ -492,14 +492,14 @@ export interface AppInfo {
   platform: string;
 }
 
-export interface JoinSyncProject {
+export interface JoinSyncWorkspace {
   tokenOrUrl: string;
   customFolderPath?: string;
   blobPolicy?: BlobDownloadPolicy;
 }
 
-export interface OpenRemoteProject {
-  remoteProjectId: string;
+export interface OpenRemoteWorkspace {
+  remoteWorkspaceId: string;
   customFolderPath?: string;
   blobPolicy?: BlobDownloadPolicy;
 }
@@ -518,9 +518,9 @@ export interface SyncStatus {
     | 'billing-paused'
     | 'fenced-update-required'
     | 'failed';
-  projectId?: string;
-  remoteProjectId?: string;
-  role?: ProjectRole;
+  workspaceId?: string;
+  remoteWorkspaceId?: string;
+  role?: WorkspaceRole;
   blobPolicy?: BlobDownloadPolicy;
   /** Present while syncing. A zero total means the amount of work is unknown. */
   progress?: { completed: number; total: number };
@@ -558,7 +558,7 @@ export type SyncDeepLinkEvent =
   | {
       kind: 'source';
       sourceId: string;
-      projectId?: string;
+      workspaceId?: string;
       page?: number;
       highlightId?: string;
       attachmentSha256?: string;
@@ -602,20 +602,23 @@ export interface ZiegelApi {
     requestEmailChange(email: string): Promise<OtpRequestResponse>;
     verifyEmailChange(email: string, code: string): Promise<SyncAccount>;
     getStatus(): Promise<SyncStatus>;
-    listRemoteProjects(): Promise<HostedProject[]>;
-    openRemoteProject(input: OpenRemoteProject): Promise<ProjectSnapshot>;
-    shareActiveProject(): Promise<HostedProject>;
+    listRemoteWorkspaces(): Promise<HostedWorkspace[]>;
+    openRemoteWorkspace(input: OpenRemoteWorkspace): Promise<WorkspaceSnapshot>;
+    shareActiveWorkspace(): Promise<HostedWorkspace>;
     previewInvite(tokenOrUrl: string): Promise<InvitePreviewResponse>;
-    joinProject(input: JoinSyncProject): Promise<ProjectSnapshot>;
-    leaveActiveProject(): Promise<void>;
-    unlinkActiveProject(): Promise<void>;
-    deleteActiveProject(): Promise<boolean>;
-    deleteRemoteProject(
-      remoteProjectId: string,
+    joinWorkspace(input: JoinSyncWorkspace): Promise<WorkspaceSnapshot>;
+    leaveActiveWorkspace(): Promise<void>;
+    unlinkActiveWorkspace(): Promise<void>;
+    deleteActiveWorkspace(): Promise<boolean>;
+    deleteRemoteWorkspace(
+      remoteWorkspaceId: string,
       name?: string,
     ): Promise<boolean>;
     listMembers(): Promise<ListMembersResponse>;
-    updateMemberRole(userId: string, role: MemberRole): Promise<ProjectMember>;
+    updateMemberRole(
+      userId: string,
+      role: MemberRole,
+    ): Promise<WorkspaceMember>;
     removeMember(userId: string): Promise<void>;
     createInvite(input: CreateInviteRequest): Promise<CreateInviteResponse>;
     listInvites(): Promise<ListInvitesResponse>;
@@ -639,26 +642,26 @@ export interface ZiegelApi {
     pickJoinFolder(): Promise<string | null>;
     consumePendingDeepLinks(): Promise<SyncDeepLinkEvent[]>;
   };
-  projects: {
+  workspaces: {
     search(query: string, zones?: SearchHit['zone'][]): Promise<SearchHit[]>;
     create(
       name: string,
-      options?: CreateProjectOptions,
-    ): Promise<ProjectSnapshot | null>;
-    listSources(projectId: string): Promise<SourceItem[]>;
+      options?: CreateWorkspaceOptions,
+    ): Promise<WorkspaceSnapshot | null>;
+    listSources(workspaceId: string): Promise<SourceItem[]>;
     getStartupBehavior(): Promise<StartupBehavior>;
     setStartupBehavior(value: StartupBehavior): Promise<StartupBehavior>;
-    getProjectsDir(): Promise<ProjectsDirInfo>;
-    pickProjectsDir(): Promise<string | null>;
-    setProjectsDir(dir: string | null): Promise<ProjectsDirInfo>;
-    open(): Promise<ProjectSnapshot | null>;
-    openRecent(projectId: string): Promise<ProjectSnapshot>;
-    getActive(): Promise<ProjectSnapshot | null>;
-    listRecent(): Promise<ProjectRegistryEntry[]>;
-    rename(name: string): Promise<ProjectSnapshot>;
+    getWorkspacesDir(): Promise<WorkspacesDirInfo>;
+    pickWorkspacesDir(): Promise<string | null>;
+    setWorkspacesDir(dir: string | null): Promise<WorkspacesDirInfo>;
+    open(): Promise<WorkspaceSnapshot | null>;
+    openRecent(workspaceId: string): Promise<WorkspaceSnapshot>;
+    getActive(): Promise<WorkspaceSnapshot | null>;
+    listRecent(): Promise<WorkspaceRegistryEntry[]>;
+    rename(name: string): Promise<WorkspaceSnapshot>;
     close(): Promise<void>;
-    forget(projectId: string): Promise<void>;
-    delete(projectId: string): Promise<boolean>;
+    forget(workspaceId: string): Promise<void>;
+    delete(workspaceId: string): Promise<boolean>;
   };
   collections: {
     create(input: CollectionInput): Promise<Collection>;
@@ -671,25 +674,25 @@ export interface ZiegelApi {
     delete(id: string): Promise<void>;
   };
   sources: {
-    bulk(projectId: string, action: LibraryAction): Promise<number>;
+    bulk(workspaceId: string, action: LibraryAction): Promise<number>;
     exportBibliography(
-      projectId: string,
+      workspaceId: string,
       ids: string[],
       format: BibliographyFormat,
     ): Promise<boolean>;
     merge(targetId: string, duplicateId: string): Promise<SourceItem>;
     findDuplicates(): Promise<Array<[string, string]>>;
-    copyFromProject(
-      input: CopySourcesFromProjectInput,
-    ): Promise<CopySourcesFromProjectResult>;
+    copyFromWorkspace(
+      input: CopySourcesFromWorkspaceInput,
+    ): Promise<CopySourcesFromWorkspaceResult>;
     add(input: Omit<SourceInput, 'localFilePath'>): Promise<SourceItem>;
     addReference(
       input: Omit<SourceInput, 'localFilePath'>,
     ): Promise<SourceItem>;
-    findPdf(id: string, projectId: string): Promise<PdfFetchStatusEvent>;
+    findPdf(id: string, workspaceId: string): Promise<PdfFetchStatusEvent>;
     openInBrowser(
       id: string,
-      projectId: string,
+      workspaceId: string,
     ): Promise<{ url: string; jobId: string } | null>;
     update(id: string, changes: SourceUpdateFields): Promise<SourceItem>;
     setRead(id: string, read: boolean): Promise<SourceItem>;
@@ -738,7 +741,7 @@ export interface ZiegelApi {
     pickModelsDir(): Promise<string | null>;
     getIndex(sourceId: string, hash?: string): Promise<SemanticPdfIndex | null>;
     reindex(sourceId: string): Promise<SemanticPdfIndex | null>;
-    getCitationGraph(): Promise<ProjectCitationGraph>;
+    getCitationGraph(): Promise<WorkspaceCitationGraph>;
     getVisualCitationGraph(): Promise<VisualCitationGraph | null>;
     getCitationContexts(
       fromSourceIds: string[],
@@ -774,7 +777,7 @@ export interface ZiegelApi {
   notes: {
     list(): Promise<NoteSummary[]>;
     read(path: string): Promise<string>;
-    exportMarkdown(projectId: string, path: string): Promise<boolean>;
+    exportMarkdown(workspaceId: string, path: string): Promise<boolean>;
     readImage(path: string): Promise<Uint8Array>;
     importImage(
       notePath: string,
@@ -861,7 +864,7 @@ export interface ZiegelApi {
   };
   shell: {
     openExternal(url: string): Promise<void>;
-    revealProject(): Promise<void>;
+    revealWorkspace(): Promise<void>;
     setWindowTheme(dark: boolean): Promise<void>;
     getAppInfo(): Promise<AppInfo>;
   };
@@ -928,8 +931,8 @@ export interface ZiegelApi {
     onPdfFetchStatus(
       listener: (event: PdfFetchStatusEvent) => void,
     ): () => void;
-    onProjectUpdated(
-      listener: (event: ProjectUpdatedEvent | ProjectChangeEvent) => void,
+    onWorkspaceUpdated(
+      listener: (event: WorkspaceUpdatedEvent | WorkspaceChangeEvent) => void,
     ): () => void;
     onNoteUpdated(listener: (event: NoteUpdatedEvent) => void): () => void;
     onTypstDiagnostics(
@@ -955,7 +958,7 @@ export const SYNC_TEXT_DELTA = 'ziegel:sync-text-delta';
 export const SYNC_EPHEMERAL = 'ziegel:sync-ephemeral';
 export const SYNC_DEEP_LINK = 'ziegel:sync-deep-link';
 export const SYNC_NOTIFICATION = 'ziegel:sync-notification';
-export const PROJECT_UPDATED = 'ziegel:project-updated';
+export const WORKSPACE_UPDATED = 'ziegel:workspace-updated';
 export const NOTE_UPDATED = 'ziegel:note-updated';
 
 export const PDF_INDEX_UPDATED = 'ziegel:pdf-index-updated';
@@ -1038,7 +1041,7 @@ export interface ZoteroDetectionResult {
 }
 
 export type ZoteroImportMode =
-  'per-library' | 'per-collection' | 'monoproject' | 'current-project';
+  'per-library' | 'per-collection' | 'monoworkspace' | 'current-workspace';
 
 export type ZoteroCollectionGranularity = 'top-level' | 'every';
 
@@ -1047,9 +1050,9 @@ export interface ZoteroImportRequest {
   jobId?: string;
   dataDir: string;
   mode: ZoteroImportMode;
-  targetProjectId?: string;
+  targetWorkspaceId?: string;
   collectionGranularity?: ZoteroCollectionGranularity;
-  monoprojectName?: string;
+  monoworkspaceName?: string;
   libraryIds?: number[];
   collectionIdsByLibrary?: Record<number, number[]>;
   allCollections?: boolean;
@@ -1069,9 +1072,9 @@ export interface ImportProgressEvent {
   stage: 'reading' | 'creating' | 'importing' | 'done' | 'cancelled' | 'error';
   current: number;
   total: number;
-  projectIndex?: number;
-  projectCount?: number;
-  projectName?: string;
+  workspaceIndex?: number;
+  workspaceCount?: number;
+  workspaceName?: string;
   label?: string;
   message?: string;
 }
@@ -1079,7 +1082,7 @@ export interface ImportProgressEvent {
 export interface ZoteroImportSummary {
   jobId: string;
   mode: ZoteroImportMode;
-  projects: Array<{
+  workspaces: Array<{
     id: string;
     name: string;
     path: string;
@@ -1091,7 +1094,7 @@ export interface ZoteroImportSummary {
     notesImported: number;
   }>;
   totals: {
-    projectsCreated: number;
+    workspacesCreated: number;
     collectionsCreated: number;
     importedSources: number;
     mergedSources: number;
@@ -1102,14 +1105,14 @@ export interface ZoteroImportSummary {
     highlightsImported: number;
     notesImported: number;
   };
-  openedProjectId?: string;
+  openedWorkspaceId?: string;
 }
 
 export type ReferenceFileFormat = 'bibtex' | 'ris' | 'csl-json';
 
 export interface ReferenceFileImportRequest {
   jobId?: string;
-  targetProjectId?: string;
+  targetWorkspaceId?: string;
   filePaths?: string[];
   inline?: {
     format: ReferenceFileFormat;

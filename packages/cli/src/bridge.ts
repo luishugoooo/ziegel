@@ -7,11 +7,11 @@ import type {
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared/cli';
-import { isPidAlive } from '@ziegel/shared/project-files';
+import { isPidAlive } from '@ziegel/shared/workspace-files';
 import {
   type BridgeConfig,
-  type BridgeProjectSnapshot,
   type BridgeRuntimeDescriptor,
+  type BridgeWorkspaceSnapshot,
   CliError,
   type CliHighlightInput,
   type CliHighlightUpdateFields,
@@ -149,7 +149,7 @@ export async function discoverBridgeCandidates(options: {
 
 export interface BridgeProbeResult {
   config: BridgeConfig;
-  activeProject: BridgeProjectSnapshot | null;
+  activeWorkspace: BridgeWorkspaceSnapshot | null;
 }
 
 class BridgeHttpError extends CliError {
@@ -268,13 +268,13 @@ export async function probeBridge(options: {
         if (data.app !== 'ziegel') continue;
         recognized = true;
       }
-      const { data: projectResponse, isZiegelConnector } = await fetchJson<{
+      const { data: workspaceResponse, isZiegelConnector } = await fetchJson<{
         ok: true;
         app?: string;
         version?: string;
-        project: BridgeProjectSnapshot | null;
-      }>(config, '/api/cli/project', { timeoutMs: PROBE_TIMEOUT_MS });
-      if (!isZiegelConnector && projectResponse.app !== 'ziegel') {
+        workspace: BridgeWorkspaceSnapshot | null;
+      }>(config, '/api/cli/workspace', { timeoutMs: PROBE_TIMEOUT_MS });
+      if (!isZiegelConnector && workspaceResponse.app !== 'ziegel') {
         throw new BridgeHttpError(
           'Endpoint is not a Ziegel Desktop bridge.',
           200,
@@ -283,11 +283,11 @@ export async function probeBridge(options: {
         );
       }
       if (
-        projectResponse.project !== null &&
-        !projectResponse.project?.project?.meta?.id
+        workspaceResponse.workspace !== null &&
+        !workspaceResponse.workspace?.workspace?.meta?.id
       ) {
         throw new BridgeHttpError(
-          'Invalid project response from Ziegel Desktop.',
+          'Invalid workspace response from Ziegel Desktop.',
           200,
           isZiegelConnector,
           'BRIDGE_ERROR',
@@ -295,7 +295,7 @@ export async function probeBridge(options: {
       }
       return {
         config,
-        activeProject: projectResponse.project ?? null,
+        activeWorkspace: workspaceResponse.workspace ?? null,
       };
     } catch (error) {
       if (
@@ -322,7 +322,7 @@ export async function probeBridge(options: {
 export class BridgeClient {
   constructor(
     readonly config: BridgeConfig,
-    readonly projectId: string,
+    readonly workspaceId: string,
   ) {}
 
   private async uploadPdf(bytes: Uint8Array) {
@@ -341,7 +341,7 @@ export class BridgeClient {
       {
         method: 'POST',
         body: {
-          projectId: this.projectId,
+          workspaceId: this.workspaceId,
           sources,
           pdfName: pdf ? sources[0].attachments[0].name : undefined,
           uploadId: pdf ? await this.uploadPdf(pdf) : undefined,
@@ -359,7 +359,7 @@ export class BridgeClient {
       {
         method: 'POST',
         body: {
-          projectId: this.projectId,
+          workspaceId: this.workspaceId,
           sourceId,
           pdfName,
           uploadId: await this.uploadPdf(pdf),
@@ -380,7 +380,7 @@ export class BridgeClient {
       source: SourceItem;
     }>(this.config, '/api/cli/sources/update', {
       method: 'POST',
-      body: { projectId: this.projectId, sourceId, changes, read },
+      body: { workspaceId: this.workspaceId, sourceId, changes, read },
     });
     return response.source;
   }
@@ -391,7 +391,7 @@ export class BridgeClient {
       '/api/cli/sources/bulk',
       {
         method: 'POST',
-        body: { projectId: this.projectId, action },
+        body: { workspaceId: this.workspaceId, action },
       },
     );
     return response.updated;
@@ -406,7 +406,7 @@ export class BridgeClient {
       highlight: SourceHighlight;
     }>(this.config, '/api/cli/highlights/add', {
       method: 'POST',
-      body: { projectId: this.projectId, sourceId, input },
+      body: { workspaceId: this.workspaceId, sourceId, input },
     });
     return response.highlight;
   }
@@ -422,7 +422,7 @@ export class BridgeClient {
     }>(this.config, '/api/cli/highlights/update', {
       method: 'POST',
       body: {
-        projectId: this.projectId,
+        workspaceId: this.workspaceId,
         sourceId,
         highlightId,
         changes: {
@@ -440,7 +440,7 @@ export class BridgeClient {
   async deleteHighlight(sourceId: string, highlightId: string): Promise<void> {
     await fetchJson<{ ok: true }>(this.config, '/api/cli/highlights/delete', {
       method: 'POST',
-      body: { projectId: this.projectId, sourceId, highlightId },
+      body: { workspaceId: this.workspaceId, sourceId, highlightId },
     });
   }
 
@@ -455,7 +455,7 @@ export class BridgeClient {
       `/api/cli/collections/${action}`,
       {
         method: 'POST',
-        body: { projectId: this.projectId, ...changes, id, notes },
+        body: { workspaceId: this.workspaceId, ...changes, id, notes },
       },
     );
     return response.collection;
@@ -464,7 +464,7 @@ export class BridgeClient {
   async updateNoteCollections(path: string, collectionIds: string[]) {
     await fetchJson(this.config, '/api/cli/notes/collections', {
       method: 'POST',
-      body: { projectId: this.projectId, path, collectionIds },
+      body: { workspaceId: this.workspaceId, path, collectionIds },
     });
   }
 
@@ -475,7 +475,7 @@ export class BridgeClient {
       content: string;
     }>(this.config, '/api/cli/notes/read', {
       method: 'POST',
-      body: { projectId: this.projectId, path },
+      body: { workspaceId: this.workspaceId, path },
     });
     return response.content;
   }
@@ -490,7 +490,7 @@ export class BridgeClient {
       note: NoteSummary;
     }>(this.config, '/api/cli/notes/create', {
       method: 'POST',
-      body: { projectId: this.projectId, path, content, collectionId },
+      body: { workspaceId: this.workspaceId, path, content, collectionId },
     });
     return response.note;
   }
@@ -501,7 +501,7 @@ export class BridgeClient {
       note: NoteSummary;
     }>(this.config, '/api/cli/notes/write', {
       method: 'POST',
-      body: { projectId: this.projectId, path, content },
+      body: { workspaceId: this.workspaceId, path, content },
     });
     return response.note;
   }
@@ -512,7 +512,7 @@ export class BridgeClient {
       note: NoteSummary;
     }>(this.config, '/api/cli/notes/append', {
       method: 'POST',
-      body: { projectId: this.projectId, path, content },
+      body: { workspaceId: this.workspaceId, path, content },
     });
     return response.note;
   }
@@ -523,7 +523,7 @@ export class BridgeClient {
       '/api/cli/bib',
       {
         method: 'POST',
-        body: { projectId: this.projectId },
+        body: { workspaceId: this.workspaceId },
       },
     );
     return response.bibtex;

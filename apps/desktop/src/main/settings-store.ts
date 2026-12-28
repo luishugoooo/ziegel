@@ -5,9 +5,9 @@ import type { AppSettings } from '../shared/ipc';
 import {
   type DocumentProofreading,
   isLanguage,
-  type ProjectProofreading,
+  type WorkspaceProofreading,
 } from '../shared/proofreading';
-import { atomicWrite, isMissing } from './project-files';
+import { atomicWrite, isMissing } from './workspace-files';
 
 function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -39,14 +39,14 @@ function normalizeSpellcheckWords(value: unknown): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
-function normalizeProjects(raw: unknown) {
+function normalizeWorkspaces(raw: unknown) {
   if (!raw || typeof raw !== 'object') return undefined;
-  const projects = new Map<string, ProjectProofreading>();
-  for (const [id, project] of Object.entries(raw)) {
-    if (!project || typeof project !== 'object') continue;
-    const words = normalizeSpellcheckWords(project.words);
+  const workspaces = new Map<string, WorkspaceProofreading>();
+  for (const [id, workspace] of Object.entries(raw)) {
+    if (!workspace || typeof workspace !== 'object') continue;
+    const words = normalizeSpellcheckWords(workspace.words);
     const documents = new Map<string, DocumentProofreading>();
-    for (const [path, value] of Object.entries(project.documents ?? {})) {
+    for (const [path, value] of Object.entries(workspace.documents ?? {})) {
       if (!value || typeof value !== 'object') continue;
       const doc = value as DocumentProofreading;
       const language =
@@ -57,12 +57,12 @@ function normalizeProjects(raw: unknown) {
       if (language || ignored) documents.set(path, { language, ignored });
     }
     if (words || documents.size)
-      projects.set(id, {
+      workspaces.set(id, {
         words,
         documents: documents.size ? Object.fromEntries(documents) : undefined,
       });
   }
-  return projects.size ? Object.fromEntries(projects) : undefined;
+  return workspaces.size ? Object.fromEntries(workspaces) : undefined;
 }
 
 function parseSettings(raw: unknown): AppSettings {
@@ -79,7 +79,7 @@ function parseSettings(raw: unknown): AppSettings {
       noscoBinaryPath: binary,
       noscoModelsPath: models,
     }),
-    projectsDir: text(settings?.projectsDir),
+    workspacesDir: text(settings?.workspacesDir),
     startupBehavior:
       settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
     setupCompleted: settings?.setupCompleted === true ? true : undefined,
@@ -102,7 +102,7 @@ function parseSettings(raw: unknown): AppSettings {
       settings?.spellcheckEnglish === 'en-US'
         ? settings.spellcheckEnglish
         : undefined,
-    spellcheckProjects: normalizeProjects(settings?.spellcheckProjects),
+    spellcheckWorkspaces: normalizeWorkspaces(settings?.spellcheckWorkspaces),
     spellcheckWords: normalizeSpellcheckWords(settings?.spellcheckWords),
   };
 }

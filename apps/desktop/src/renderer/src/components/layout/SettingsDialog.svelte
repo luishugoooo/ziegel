@@ -5,7 +5,7 @@
     AppInfo,
     NoscoAvailability,
     NoscoSettings,
-    ProjectsDirInfo,
+    WorkspacesDirInfo,
     StartupBehavior,
     NoscoInstallProgressEvent,
   } from '../../../../shared/ipc';
@@ -43,9 +43,9 @@
   let connectorReady = $state<boolean | null>(null);
   let checkingConnector = $state(false);
   let appInfo = $state<AppInfo | null>(null);
-  let projectsDir = $state<ProjectsDirInfo | null>(null);
-  let projectsDirBusy = $state(false);
-  let projectsDirError = $state('');
+  let workspacesDir = $state<WorkspacesDirInfo | null>(null);
+  let workspacesDirBusy = $state(false);
+  let workspacesDirError = $state('');
   let startupBehavior = $state<StartupBehavior>('reopen');
   let startupBusy = $state(false);
   let startupError = $state('');
@@ -58,7 +58,7 @@
     startupBusy = true;
     startupError = '';
     try {
-      const api = window.ziegel.projects;
+      const api = window.ziegel.workspaces;
       startupBehavior = value
         ? await api.setStartupBehavior(value)
         : await api.getStartupBehavior();
@@ -111,24 +111,24 @@
       .catch(() => {});
   }
 
-  async function updateProjectsDir(action: 'load' | 'browse' | 'reset') {
-    if (projectsDirBusy) return;
-    projectsDirBusy = true;
-    projectsDirError = '';
+  async function updateWorkspacesDir(action: 'load' | 'browse' | 'reset') {
+    if (workspacesDirBusy) return;
+    workspacesDirBusy = true;
+    workspacesDirError = '';
     try {
-      const api = window.ziegel.projects;
+      const api = window.ziegel.workspaces;
       if (action === 'load') {
-        projectsDir = await api.getProjectsDir();
+        workspacesDir = await api.getWorkspacesDir();
       } else {
-        const picked = action === 'browse' ? await api.pickProjectsDir() : null;
+        const picked = action === 'browse' ? await api.pickWorkspacesDir() : null;
         if (action === 'browse' && !picked) return;
-        projectsDir = await api.setProjectsDir(picked);
-        await workbench.project.refreshRecents();
+        workspacesDir = await api.setWorkspacesDir(picked);
+        await workbench.workspace.refreshRecents();
       }
     } catch (error) {
-      projectsDirError = errorMessage(error);
+      workspacesDirError = errorMessage(error);
     } finally {
-      projectsDirBusy = false;
+      workspacesDirBusy = false;
     }
   }
 
@@ -167,7 +167,7 @@
     try {
       await action();
     } catch (error) {
-      workbench.project.notify(errorMessage(error), 'error');
+      workbench.workspace.notify(errorMessage(error), 'error');
     } finally {
       spellcheckBusy = false;
     }
@@ -179,9 +179,9 @@
     try {
       const token = await window.ziegel.connector.getToken();
       await navigator.clipboard.writeText(token);
-      workbench.project.notify('Connector pairing token copied', 'success');
+      workbench.workspace.notify('Connector pairing token copied', 'success');
     } catch {
-      workbench.project.notify('Could not copy pairing token.', 'error');
+      workbench.workspace.notify('Could not copy pairing token.', 'error');
     } finally {
       copyingToken = false;
     }
@@ -281,7 +281,7 @@
     );
     untrack(() => {
       void updatePdfEngine('check');
-      void updateProjectsDir('load');
+      void updateWorkspacesDir('load');
       void updateStartupBehavior();
       void updateAutoUpdateCheck();
       checkConnector();
@@ -405,7 +405,7 @@
                     }
                   }
                   options={[
-                    { value: 'reopen', label: 'Reopen last project' },
+                    { value: 'reopen', label: 'Reopen last workspace' },
                     { value: 'welcome', label: 'Show welcome screen' },
                   ]}
                 />
@@ -488,46 +488,46 @@
                 <Button variant="outline" onclick={() => { dictionaryOpen = true; }}>Manage…</Button>
               </div>
               {#if dictionaryOpen}
-                <DictionaryDialog bind:open={dictionaryOpen} projectId={workbench.project.snapshot?.project.meta.id} personal />
+                <DictionaryDialog bind:open={dictionaryOpen} workspaceId={workbench.workspace.snapshot?.workspace.meta.id} personal />
               {/if}
             </section>
 
-            <section aria-label="Projects folder" class="grid gap-2 border-t pt-4">
+            <section aria-label="Workspaces folder" class="grid gap-2 border-t pt-4">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
                   <div>
-                    Projects folder
+                    Workspaces folder
                   </div>
-                  {#if projectsDir}
+                  {#if workspacesDir}
                     <div class="wrap-break-word font-mono text-2xs text-muted-foreground">
-                      {projectsDir.current}
+                      {workspacesDir.current}
                     </div>
                   {/if}
                 </div>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <Button
                     size="sm"
-                    disabled={projectsDirBusy}
-                    aria-label="Browse for projects folder"
-                    onclick={() => void updateProjectsDir('browse')}
+                    disabled={workspacesDirBusy}
+                    aria-label="Browse for workspaces folder"
+                    onclick={() => void updateWorkspacesDir('browse')}
                   >
                     Browse…
                   </Button>
-                  {#if projectsDir?.custom}
+                  {#if workspacesDir?.custom}
                     <Button
                       size="sm"
-                      disabled={projectsDirBusy}
-                      aria-label="Reset projects folder"
-                      onclick={() => void updateProjectsDir('reset')}
+                      disabled={workspacesDirBusy}
+                      aria-label="Reset workspaces folder"
+                      onclick={() => void updateWorkspacesDir('reset')}
                     >
                       Reset
                     </Button>
                   {/if}
                 </div>
               </div>
-              {#if projectsDirError}
+              {#if workspacesDirError}
                 <p role="alert" class="wrap-break-word text-xs text-destructive">
-                  {projectsDirError}
+                  {workspacesDirError}
                 </p>
               {/if}
             </section>
@@ -679,7 +679,7 @@
             </div>
           </div>
         {:else if activeTab === 'sync'}
-          <SyncSettings onOpenProject={() => { open = false; }} />
+          <SyncSettings onOpenWorkspace={() => { open = false; }} />
         {:else}
           <div class="grid gap-4">
             <div class="flex items-center gap-2.5">

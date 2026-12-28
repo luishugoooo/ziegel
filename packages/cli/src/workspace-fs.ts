@@ -2,40 +2,40 @@ import { readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  assertUniqueProjectSources,
-  assertValidProjectFileData,
+  assertUniqueWorkspaceSources,
+  assertValidWorkspaceFileData,
   decodeNoscoDocument,
   generateBibtex,
   isLegalFilenameSegment,
   isValidSourceItem,
   NoscoContractError,
   type NoteSummary,
-  type ProjectData,
-  type ProjectFileData,
   parseSourceAuthor,
   type SemanticPdfIndex,
   type SourceItem,
   scanHighlightEmbeds,
+  type WorkspaceData,
+  type WorkspaceFileData,
 } from '@ziegel/shared/cli';
 import {
-  acquireProjectLock as acquireSharedProjectLock,
+  acquireWorkspaceLock as acquireSharedWorkspaceLock,
   atomicWrite,
   canonicalJson,
   commitFiles,
   type FileChange,
   fileInfo,
   isMissing,
-  PROJECT_LOCK_PATH,
-  ProjectLockError,
-  type ProjectLockOptions,
-  projectPath,
-  withRecoveredProjectFiles,
-} from '@ziegel/shared/project-files';
+  WORKSPACE_LOCK_PATH,
+  WorkspaceLockError,
+  type WorkspaceLockOptions,
+  withRecoveredWorkspaceFiles,
+  workspacePath,
+} from '@ziegel/shared/workspace-files';
 import { CliError } from './types';
 
-export { atomicWrite, canonicalJson, PROJECT_LOCK_PATH };
+export { atomicWrite, canonicalJson, WORKSPACE_LOCK_PATH };
 
-export const PROJECT_META_REL = '.ziegel/project.json';
+export const WORKSPACE_META_REL = '.ziegel/workspace.json';
 
 let signalHandlersInstalled = false;
 
@@ -47,15 +47,15 @@ export function installCliLockSignalHandlers(): void {
   process.once('SIGTERM', () => process.exit(143));
 }
 
-export async function acquireProjectLock(
+export async function acquireWorkspaceLock(
   root: string,
-  options?: ProjectLockOptions,
+  options?: WorkspaceLockOptions,
 ) {
   try {
-    return await acquireSharedProjectLock(root, options);
+    return await acquireSharedWorkspaceLock(root, options);
   } catch (error) {
-    if (error instanceof ProjectLockError) {
-      throw new CliError(error.message, 1, 'PROJECT_BUSY');
+    if (error instanceof WorkspaceLockError) {
+      throw new CliError(error.message, 1, 'WORKSPACE_BUSY');
     }
     throw error;
   }
@@ -77,13 +77,13 @@ export async function readStandaloneSyncConfig(
   if (!syncDirInfo) return undefined;
   if (!syncDirInfo.isDirectory()) {
     throw new CliError(
-      'Invalid .ziegel/sync entry in project directory.',
+      'Invalid .ziegel/sync entry in workspace directory.',
       1,
       'SYNC_STATE_ERROR',
     );
   }
 
-  const dbPath = await projectPath(root, '.ziegel/sync/state.db');
+  const dbPath = await workspacePath(root, '.ziegel/sync/state.db');
   const dbInfo = await fileInfo(dbPath);
   if (dbInfo?.isFile()) {
     let db: DatabaseSync | undefined;
@@ -103,7 +103,7 @@ export async function readStandaloneSyncConfig(
       }
     } catch (error) {
       throw new CliError(
-        `Could not inspect sync state (${error instanceof Error ? error.message : String(error)}). Open the project in Ziegel Desktop before mutating it.`,
+        `Could not inspect sync state (${error instanceof Error ? error.message : String(error)}). Open the workspace in Ziegel Desktop before mutating it.`,
         1,
         'SYNC_STATE_ERROR',
       );
@@ -112,7 +112,7 @@ export async function readStandaloneSyncConfig(
     }
   }
 
-  const jsonPath = await projectPath(root, '.ziegel/sync/config.json');
+  const jsonPath = await workspacePath(root, '.ziegel/sync/config.json');
   const jsonInfo = await fileInfo(jsonPath);
   if (jsonInfo?.isFile()) {
     try {
@@ -123,7 +123,7 @@ export async function readStandaloneSyncConfig(
       throw new Error('Sync config must be a JSON object.');
     } catch (error) {
       throw new CliError(
-        `Could not read .ziegel/sync/config.json (${error instanceof Error ? error.message : String(error)}). Open the project in Ziegel Desktop before mutating it.`,
+        `Could not read .ziegel/sync/config.json (${error instanceof Error ? error.message : String(error)}). Open the workspace in Ziegel Desktop before mutating it.`,
         1,
         'SYNC_STATE_ERROR',
       );
@@ -133,23 +133,23 @@ export async function readStandaloneSyncConfig(
   return undefined;
 }
 
-export async function assertStandaloneProjectWritable(
+export async function assertStandaloneWorkspaceWritable(
   root: string,
 ): Promise<void> {
   const syncConfig = await readStandaloneSyncConfig(root);
   if (!syncConfig) return;
   if (syncConfig.updateRequired === true) {
     throw new CliError(
-      'This synced project is read-only until Ziegel is updated.',
+      'This synced workspace is read-only until Ziegel is updated.',
       1,
-      'PROJECT_READ_ONLY',
+      'WORKSPACE_READ_ONLY',
     );
   }
   if (syncConfig.role === 'viewer' || syncConfig.readOnly === true) {
     throw new CliError(
-      'This synced project is read-only (viewer role). Standalone CLI mutations are not allowed.',
+      'This synced workspace is read-only (viewer role). Standalone CLI mutations are not allowed.',
       1,
-      'PROJECT_READ_ONLY',
+      'WORKSPACE_READ_ONLY',
     );
   }
   const pausedStatus =
@@ -163,19 +163,19 @@ export async function assertStandaloneProjectWritable(
           ? ' (billing-paused)'
           : '';
     throw new CliError(
-      `Sync is paused for this project${reason}. Open Ziegel Desktop to resolve sync before mutating it in standalone mode.`,
+      `Sync is paused for this workspace${reason}. Open Ziegel Desktop to resolve sync before mutating it in standalone mode.`,
       1,
       'SYNC_PAUSED',
     );
   }
 }
 
-export async function findNearestProjectRoot(
+export async function findNearestWorkspaceRoot(
   startDir: string,
 ): Promise<string | undefined> {
   let current = resolve(startDir);
   while (true) {
-    const candidate = join(current, PROJECT_META_REL);
+    const candidate = join(current, WORKSPACE_META_REL);
     const info = await fileInfo(candidate);
     if (info?.isFile()) {
       return realpath(current).catch(() => current);
@@ -186,15 +186,15 @@ export async function findNearestProjectRoot(
   }
 }
 
-export async function canonicalProjectRoot(path: string): Promise<string> {
+export async function canonicalWorkspaceRoot(path: string): Promise<string> {
   const abs = resolve(path);
   const root = await realpath(abs).catch(() => abs);
-  const meta = await fileInfo(join(root, PROJECT_META_REL));
+  const meta = await fileInfo(join(root, WORKSPACE_META_REL));
   if (!meta?.isFile()) {
     throw new CliError(
-      `Not a Ziegel project (missing ${PROJECT_META_REL}): ${abs}`,
+      `Not a Ziegel workspace (missing ${WORKSPACE_META_REL}): ${abs}`,
       1,
-      'NOT_A_PROJECT',
+      'NOT_A_WORKSPACE',
     );
   }
   return root;
@@ -215,7 +215,7 @@ export function normalizeReadBy(value: unknown): string[] | undefined {
   return ids.length ? ids : undefined;
 }
 
-export function toProjectFileData(data: ProjectData): ProjectFileData {
+export function toWorkspaceFileData(data: WorkspaceData): WorkspaceFileData {
   return {
     meta: data.meta,
     collections: data.collections,
@@ -227,20 +227,25 @@ export function toProjectFileData(data: ProjectData): ProjectFileData {
   };
 }
 
-export async function readProjectFromDisk(root: string): Promise<ProjectData> {
-  const raw = await readFile(await projectPath(root, PROJECT_META_REL), 'utf8');
-  let file: ProjectFileData;
+export async function readWorkspaceFromDisk(
+  root: string,
+): Promise<WorkspaceData> {
+  const raw = await readFile(
+    await workspacePath(root, WORKSPACE_META_REL),
+    'utf8',
+  );
+  let file: WorkspaceFileData;
   try {
-    file = assertValidProjectFileData(JSON.parse(raw));
+    file = assertValidWorkspaceFileData(JSON.parse(raw));
   } catch (error) {
     throw new CliError(
       error instanceof Error
         ? error.message
-        : `Invalid Ziegel project metadata in ${root}`,
+        : `Invalid Ziegel workspace metadata in ${root}`,
     );
   }
 
-  const sourcesDir = await projectPath(root, '.ziegel/sources', undefined, {
+  const sourcesDir = await workspacePath(root, '.ziegel/sources', undefined, {
     directory: true,
   });
   const dirInfo = await fileInfo(sourcesDir);
@@ -279,7 +284,7 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
       );
     }
     try {
-      assertUniqueProjectSources(sources);
+      assertUniqueWorkspaceSources(sources);
     } catch (error) {
       throw new CliError(
         error instanceof Error ? error.message : 'Duplicate source metadata.',
@@ -312,7 +317,7 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
 
 export async function saveChanges(
   root: string,
-  data: ProjectData,
+  data: WorkspaceData,
   options: {
     metadata?: boolean;
     sources?: SourceItem[];
@@ -324,9 +329,9 @@ export async function saveChanges(
   const changes = options.files ? [...options.files] : [];
   if (options.metadata) {
     data.meta.updatedAt = new Date().toISOString();
-    const meta = assertValidProjectFileData(toProjectFileData(data));
+    const meta = assertValidWorkspaceFileData(toWorkspaceFileData(data));
     changes.push({
-      path: await projectPath(root, PROJECT_META_REL),
+      path: await workspacePath(root, WORKSPACE_META_REL),
       content: canonicalJson(meta),
     });
   }
@@ -334,7 +339,7 @@ export async function saveChanges(
     if (!isValidSourceItem(source))
       throw new CliError('Invalid source metadata.');
     changes.push({
-      path: await projectPath(
+      path: await workspacePath(
         root,
         `.ziegel/sources/${source.id}.json`,
         'sourceData',
@@ -344,7 +349,7 @@ export async function saveChanges(
   }
   for (const source of options.deleted ?? []) {
     changes.push({
-      path: await projectPath(
+      path: await workspacePath(
         root,
         `.ziegel/sources/${source.id}.json`,
         'sourceData',
@@ -358,16 +363,16 @@ export async function saveChanges(
           ),
         )
       ) {
-        const path = await projectPath(root, file.path, 'sources');
+        const path = await workspacePath(root, file.path, 'sources');
         if (!changes.some((change) => change.path === path))
           changes.push({ path });
       }
     }
   }
   if (options.bibliography) {
-    assertUniqueProjectSources(data.sources);
+    assertUniqueWorkspaceSources(data.sources);
     changes.push({
-      path: await projectPath(root, 'references.bib'),
+      path: await workspacePath(root, 'references.bib'),
       content: generateBibtex(data.sources),
     });
   }
@@ -379,7 +384,7 @@ export async function writeBibliographyFile(
   sources: readonly SourceItem[],
 ): Promise<string> {
   const bibtex = generateBibtex([...sources]);
-  const bibPath = await projectPath(root, 'references.bib');
+  const bibPath = await workspacePath(root, 'references.bib');
   const existing = await readFile(bibPath, 'utf8').catch((error: unknown) => {
     if (!isMissing(error)) throw error;
     return undefined;
@@ -395,7 +400,7 @@ export async function readCachedPdfIndex(
   sha256: string,
 ): Promise<SemanticPdfIndex | null> {
   if (!/^[a-f0-9]{64}$/.test(sha256)) return null;
-  const cacheFile = await projectPath(
+  const cacheFile = await workspacePath(
     root,
     `.ziegel/cache/${sha256}.json`,
     'cache',
@@ -487,21 +492,23 @@ function extractNoteTitle(content: string, fallbackName: string): string {
 
 export async function listNotesFromDisk(
   root: string,
-  project: ProjectData,
+  workspace: WorkspaceData,
   visit?: (note: NoteSummary, content: string) => void,
 ): Promise<NoteSummary[]> {
   const paths = await listTextPaths(root, 'notes', '.md');
-  const validCollectionIds = new Set(project.noteCollections.map((c) => c.id));
+  const validCollectionIds = new Set(
+    workspace.noteCollections.map((c) => c.id),
+  );
   const summaries: NoteSummary[] = [];
   for (const rel of paths) {
-    const abs = await projectPath(root, rel, 'notes');
+    const abs = await workspacePath(root, rel, 'notes');
     const info = await fileInfo(abs);
     if (!info?.isFile()) continue;
     const content = await readFile(abs, 'utf8');
     const name = basename(rel, extname(rel));
     const highlightIds = scanHighlightEmbeds(content).map((embed) => embed.id);
     const collectionIds = sortedUnique(
-      (project.noteCollectionIds[rel] ?? []).filter((id) =>
+      (workspace.noteCollectionIds[rel] ?? []).filter((id) =>
         validCollectionIds.has(id),
       ),
     );
@@ -524,7 +531,7 @@ export async function readNoteFromDisk(
   notePath: string,
 ): Promise<string> {
   const rel = validateNoteRelativePath(notePath);
-  const abs = await projectPath(root, rel, 'notes');
+  const abs = await workspacePath(root, rel, 'notes');
   try {
     return await readFile(abs, 'utf8');
   } catch (error) {
@@ -535,13 +542,13 @@ export async function readNoteFromDisk(
 
 export async function writeNoteToDisk(
   root: string,
-  project: ProjectData,
+  workspace: WorkspaceData,
   notePath: string,
   content: string,
   options: { create: boolean; collectionId?: string },
 ): Promise<NoteSummary> {
   const rel = validateNoteRelativePath(notePath);
-  const abs = await projectPath(root, rel, 'notes');
+  const abs = await workspacePath(root, rel, 'notes');
   const exists = Boolean(await fileInfo(abs));
   if (options.create && exists) {
     throw new CliError(`Note already exists: ${rel}`);
@@ -550,12 +557,12 @@ export async function writeNoteToDisk(
     throw new CliError(`Note not found: ${rel}`);
   }
   if (options.create && options.collectionId) {
-    if (!project.noteCollections.some((c) => c.id === options.collectionId)) {
+    if (!workspace.noteCollections.some((c) => c.id === options.collectionId)) {
       throw new CliError(`Note collection not found: ${options.collectionId}`);
     }
-    project.noteCollectionIds[rel] = [options.collectionId];
+    workspace.noteCollectionIds[rel] = [options.collectionId];
   }
-  await saveChanges(root, project, {
+  await saveChanges(root, workspace, {
     metadata: Boolean(options.create && options.collectionId),
     files: [{ path: abs, content }],
   });
@@ -566,7 +573,7 @@ export async function writeNoteToDisk(
     path: rel,
     name,
     title: extractNoteTitle(content, name),
-    collectionIds: sortedUnique(project.noteCollectionIds[rel] ?? []),
+    collectionIds: sortedUnique(workspace.noteCollectionIds[rel] ?? []),
     updatedAt: (info?.mtime ?? new Date()).toISOString(),
     ...(highlightIds.length ? { highlightIds } : {}),
   };
@@ -574,7 +581,7 @@ export async function writeNoteToDisk(
 
 export async function appendNoteToDisk(
   root: string,
-  project: ProjectData,
+  workspace: WorkspaceData,
   notePath: string,
   addition: string,
 ): Promise<NoteSummary> {
@@ -583,17 +590,17 @@ export async function appendNoteToDisk(
     throw new CliError('Content to append cannot be empty.', 2);
   }
   const rel = validateNoteRelativePath(notePath);
-  return withRecoveredProjectFiles(root, async () => {
+  return withRecoveredWorkspaceFiles(root, async () => {
     const existing = (await readNoteFromDisk(root, rel)).trimEnd();
     const content = `${existing}${existing ? '\n\n' : ''}${trimmedAddition}\n`;
-    return writeNoteToDisk(root, project, rel, content, { create: false });
+    return writeNoteToDisk(root, workspace, rel, content, { create: false });
   });
 }
 
 // Use the editor parsers so a key change leaves literal code, links and labels intact.
 export async function planCitekeyChange(
   root: string,
-  data: ProjectData,
+  data: WorkspaceData,
   source: SourceItem,
   from: string,
 ) {
@@ -622,7 +629,7 @@ export async function planCitekeyChange(
     ['typst', '.typ'],
   ] as const) {
     for (const path of await listTextPaths(root, kind, extension)) {
-      const absolute = await projectPath(root, path, kind);
+      const absolute = await workspacePath(root, path, kind);
       const previous = await readFile(absolute, 'utf8');
       const content =
         kind === 'notes'

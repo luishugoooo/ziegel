@@ -7,8 +7,8 @@ import {
 
 const maxViews = 128;
 
-export interface ProjectViewKey {
-  readonly projectId: string;
+export interface WorkspaceViewKey {
+  readonly workspaceId: string;
   readonly view: string;
   readonly parts: readonly string[];
 }
@@ -19,16 +19,18 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function isChromeKey(key: ProjectViewKey): boolean {
+function isChromeKey(key: WorkspaceViewKey): boolean {
   return (
     key === chromeViewKey ||
-    (key.projectId === 'app' && key.view === 'chrome' && key.parts.length === 0)
+    (key.workspaceId === 'app' &&
+      key.view === 'chrome' &&
+      key.parts.length === 0)
   );
 }
 
-function viewLocation(key: ProjectViewKey) {
+function viewLocation(key: WorkspaceViewKey) {
   return {
-    bucket: `ziegel:v1:view:${key.projectId}`,
+    bucket: `ziegel:v1:view:${key.workspaceId}`,
     entry: JSON.stringify([key.view, ...key.parts]),
     view: key.view,
   };
@@ -40,7 +42,7 @@ function touch(entries: Record<string, unknown>, key: string, value: object) {
   entries[key] = value;
 }
 
-export function readViewState(key: ProjectViewKey): Record<string, unknown> {
+export function readViewState(key: WorkspaceViewKey): Record<string, unknown> {
   if (isChromeKey(key)) {
     return asRecord(readStorageRecord(preferencesKey).chrome) ?? {};
   }
@@ -58,7 +60,7 @@ export function readViewState(key: ProjectViewKey): Record<string, unknown> {
   return value;
 }
 
-export function saveViewState(key: ProjectViewKey, value: object) {
+export function saveViewState(key: WorkspaceViewKey, value: object) {
   if (isChromeKey(key)) {
     savePreferences({ chrome: value });
     return;
@@ -84,12 +86,15 @@ export function saveViewState(key: ProjectViewKey, value: object) {
   saveDebounced(bucket, entries);
 }
 
-export function projectViewKey(
-  projectId: string,
+export function workspaceViewKey(
+  workspaceId: string,
   view: string,
   ...parts: string[]
-): ProjectViewKey {
-  return { projectId, view, parts };
+): WorkspaceViewKey {
+  return { workspaceId, view, parts };
 }
 
-export const chromeViewKey: ProjectViewKey = projectViewKey('app', 'chrome');
+export const chromeViewKey: WorkspaceViewKey = workspaceViewKey(
+  'app',
+  'chrome',
+);

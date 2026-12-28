@@ -2,44 +2,44 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ProjectMutationEvent } from '../src/main/project-events';
-import { ProjectManager } from '../src/main/project-manager';
-import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
+import type { WorkspaceMutationEvent } from '../src/main/workspace-events';
+import { WorkspaceManager } from '../src/main/workspace-manager';
+import type { NoteUpdatedEvent, WorkspaceChangeEvent } from '../src/shared/ipc';
 
 let scratch: string;
 let root: string;
 let registryDir: string;
-let manager: ProjectManager;
-let mutations: ProjectMutationEvent[];
-let projectEvents: ProjectChangeEvent[];
+let manager: WorkspaceManager;
+let mutations: WorkspaceMutationEvent[];
+let workspaceEvents: WorkspaceChangeEvent[];
 let noteEvents: NoteUpdatedEvent[];
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-sync-boundary-'));
-  root = join(scratch, 'project');
+  root = join(scratch, 'workspace');
   registryDir = join(scratch, 'registry');
   mutations = [];
-  projectEvents = [];
+  workspaceEvents = [];
   noteEvents = [];
-  manager = new ProjectManager({
+  manager = new WorkspaceManager({
     registryDir,
-    onProjectChange: (event) => projectEvents.push(event),
+    onWorkspaceChange: (event) => workspaceEvents.push(event),
     onNoteUpdated: (event) => noteEvents.push(event),
   });
   manager.addMutationObserver({
-    onProjectMutation: (event) => {
+    onWorkspaceMutation: (event) => {
       mutations.push(event);
     },
   });
 });
 
 afterEach(async () => {
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await rm(scratch, { recursive: true, force: true });
 });
 
 test('persists highlight author attribution and preserves it across highlight updates', async () => {
-  await manager.createProject(root, 'Collaboration');
+  await manager.createWorkspace(root, 'Collaboration');
   const record = await manager.addSource({ title: 'Distributed Systems' });
   const localFilePath = join(scratch, 'consensus.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
@@ -75,9 +75,9 @@ test('persists highlight author attribution and preserves it across highlight up
 });
 
 test('separates local mutation events from sync-originated projections and enforces assertWritable', async () => {
-  const snapshot = await manager.createProject(root, 'Sync Test');
-  const projectId = snapshot.project.meta.id;
-  expect(mutations.map((event) => event.type)).toEqual(['project:activated']);
+  const snapshot = await manager.createWorkspace(root, 'Sync Test');
+  const workspaceId = snapshot.workspace.meta.id;
+  expect(mutations.map((event) => event.type)).toEqual(['workspace:activated']);
 
   const col = await manager.addCollection({ name: 'Papers' });
   const source = await manager.addSource({
@@ -87,7 +87,7 @@ test('separates local mutation events from sync-originated projections and enfor
   await manager.createNote('notes/ideas.md', '# Ideas\n');
   await manager.createTypstFile('typst/main.typ', '= Hello\n');
   expect(mutations.map((event) => event.type)).toEqual([
-    'project:activated',
+    'workspace:activated',
     'collection:upserted',
     'source:upserted',
     'note:written',
@@ -97,7 +97,7 @@ test('separates local mutation events from sync-originated projections and enfor
   // Apply a sync-originated projection: updates renderer events with origin 'sync'
   // and does NOT emit local mutation events back to observers.
   const mutationCountBefore = mutations.length;
-  const projectedData = structuredClone(snapshot.project);
+  const projectedData = structuredClone(snapshot.workspace);
   projectedData.meta.name = 'Renamed Remotely';
   projectedData.collections = [col];
   projectedData.sources = [source];
@@ -105,7 +105,7 @@ test('separates local mutation events from sync-originated projections and enfor
     join(root, 'notes/ideas.md'),
     '# Ideas\n\nRemote paragraph\n',
   );
-  await manager.applySyncProjection(projectId, {
+  await manager.applySyncProjection(workspaceId, {
     data: projectedData,
     updatedNotes: [
       { path: 'notes/ideas.md', content: '# Ideas\n\nRemote paragraph\n' },
@@ -113,10 +113,10 @@ test('separates local mutation events from sync-originated projections and enfor
   });
 
   expect(mutations).toHaveLength(mutationCountBefore);
-  expect(projectEvents.at(-1)?.origin).toBe('sync');
-  expect(projectEvents.at(-1)?.metadata?.meta.name).toBe('Renamed Remotely');
+  expect(workspaceEvents.at(-1)?.origin).toBe('sync');
+  expect(workspaceEvents.at(-1)?.metadata?.meta.name).toBe('Renamed Remotely');
   expect(noteEvents.at(-1)).toEqual({
-    projectId,
+    workspaceId,
     path: 'notes/ideas.md',
     content: '# Ideas\n\nRemote paragraph\n',
     origin: 'sync',
@@ -126,12 +126,12 @@ test('separates local mutation events from sync-originated projections and enfor
   const fenced = true;
   const disposeFence = manager.addMutationObserver({
     assertWritable: (id) => {
-      if (fenced && id === projectId) {
-        throw new Error('Project is read-only until Ziegel is updated.');
+      if (fenced && id === workspaceId) {
+        throw new Error('Workspace is read-only until Ziegel is updated.');
       }
     },
   });
-  await expect(manager.renameProject('Should Fail')).rejects.toThrow(
+  await expect(manager.renameWorkspace('Should Fail')).rejects.toThrow(
     'read-only',
   );
   await expect(manager.writeNote('notes/ideas.md', 'Blocked')).rejects.toThrow(
@@ -142,13 +142,13 @@ test('separates local mutation events from sync-originated projections and enfor
 
 test('supports external watcher handoff via setExternalWatcherManaged and notifyTypstFsChanges', async () => {
   manager.setExternalWatcherManaged(true);
-  const snapshot = await manager.createProject(root, 'Watcher Handoff');
-  const projectId = snapshot.project.meta.id;
-  projectEvents = [];
+  const snapshot = await manager.createWorkspace(root, 'Watcher Handoff');
+  const workspaceId = snapshot.workspace.meta.id;
+  workspaceEvents = [];
 
   await writeFile(join(root, 'typst/external.typ'), '= External\n');
   await writeFile(join(root, 'notes/ignore-me.md'), '# Not Typst\n');
-  await manager.notifyTypstFsChanges(projectId, {
+  await manager.notifyTypstFsChanges(workspaceId, {
     paths: new Set([
       'typst\\external.typ',
       'notes/ignore-me.md',
@@ -156,19 +156,19 @@ test('supports external watcher handoff via setExternalWatcherManaged and notify
     ]),
   });
 
-  expect(projectEvents.at(-1)?.typstEntries?.typstFiles).toMatchObject([
+  expect(workspaceEvents.at(-1)?.typstEntries?.typstFiles).toMatchObject([
     { path: 'typst/external.typ', name: 'external' },
   ]);
-  expect(projectEvents.at(-1)?.typstEntries?.typstAssets).toEqual([]);
+  expect(workspaceEvents.at(-1)?.typstEntries?.typstAssets).toEqual([]);
   manager.setExternalWatcherManaged(false);
 });
 
-test('runs serialized sync projection callback, pre-snapshot opening hook, and pre-dispose close on deleteProject', async () => {
-  const snapshot = await manager.createProject(root, 'Lifecycle');
-  const projectId = snapshot.project.meta.id;
+test('runs serialized sync projection callback, pre-snapshot opening hook, and pre-dispose close on deleteWorkspace', async () => {
+  const snapshot = await manager.createWorkspace(root, 'Lifecycle');
+  const workspaceId = snapshot.workspace.meta.id;
 
   // Serialized callback projection executes disk write + in-memory update together
-  await manager.applySyncProjection(projectId, async ({ path, data }) => {
+  await manager.applySyncProjection(workspaceId, async ({ path, data }) => {
     await writeFile(join(path, 'notes/remote.md'), '# Remote\n');
     data.meta.name = 'Projected Atomically';
     return {
@@ -176,65 +176,65 @@ test('runs serialized sync projection callback, pre-snapshot opening hook, and p
       updatedNotes: [{ path: 'notes/remote.md', content: '# Remote\n' }],
     };
   });
-  expect((await manager.getActiveProject())?.project.meta.name).toBe(
+  expect((await manager.getActiveWorkspace())?.workspace.meta.name).toBe(
     'Projected Atomically',
   );
 
-  // deleteProject closes before dispose runs, and reactivates if user cancels
+  // deleteWorkspace closes before dispose runs, and reactivates if user cancels
   const order: string[] = [];
   const disposeOrderObserver = manager.addMutationObserver({
-    onProjectMutation: (event) => {
+    onWorkspaceMutation: (event) => {
       if (
-        event.type === 'project:closed' ||
-        event.type === 'project:activated'
+        event.type === 'workspace:closed' ||
+        event.type === 'workspace:activated'
       ) {
         order.push(event.type);
       }
     },
   });
-  await manager.deleteProject(projectId, async () => {
+  await manager.deleteWorkspace(workspaceId, async () => {
     order.push('dispose-cancelled');
     return false;
   });
   expect(order).toEqual([
-    'project:closed',
+    'workspace:closed',
     'dispose-cancelled',
-    'project:activated',
+    'workspace:activated',
   ]);
   disposeOrderObserver();
 
-  // Reopening with onProjectOpening returning { reload: true } reflects repaired disk state
-  await manager.closeProject();
+  // Reopening with onWorkspaceOpening returning { reload: true } reflects repaired disk state
+  await manager.closeWorkspace();
   const disposeOpening = manager.addMutationObserver({
-    onProjectOpening: async ({ projectPath }) => {
-      const file = join(projectPath, '.ziegel/project.json');
+    onWorkspaceOpening: async ({ workspacePath }) => {
+      const file = join(workspacePath, '.ziegel/workspace.json');
       const parsed = JSON.parse(await readFile(file, 'utf8'));
       parsed.meta.name = 'Repaired On Open';
       await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`);
       return { reload: true };
     },
   });
-  const reopened = await manager.openProject(root);
-  expect(reopened.project.meta.name).toBe('Repaired On Open');
+  const reopened = await manager.openWorkspace(root);
+  expect(reopened.workspace.meta.name).toBe('Repaired On Open');
   disposeOpening();
 });
 
-test('applySyncProjection skips redundant PROJECT_UPDATED events when projection is a no-op', async () => {
-  const snapshot = await manager.createProject(root, 'Steady Project');
-  const projectId = snapshot.project.meta.id;
+test('applySyncProjection skips redundant WORKSPACE_UPDATED events when projection is a no-op', async () => {
+  const snapshot = await manager.createWorkspace(root, 'Steady Workspace');
+  const workspaceId = snapshot.workspace.meta.id;
   await manager.addSource({ title: 'Stable Paper' });
-  const current = await manager.getActiveProject();
-  if (!current) throw new Error('Expected active project');
+  const current = await manager.getActiveWorkspace();
+  if (!current) throw new Error('Expected active workspace');
 
-  projectEvents = [];
-  await manager.applySyncProjection(projectId, {
-    data: structuredClone(current.project),
+  workspaceEvents = [];
+  await manager.applySyncProjection(workspaceId, {
+    data: structuredClone(current.workspace),
   });
-  expect(projectEvents).toHaveLength(0);
+  expect(workspaceEvents).toHaveLength(0);
 
-  const changed = structuredClone(current.project);
+  const changed = structuredClone(current.workspace);
   changed.meta.name = 'Actually Changed';
-  await manager.applySyncProjection(projectId, { data: changed });
-  expect(projectEvents).toHaveLength(1);
-  expect(projectEvents[0]?.metadata?.meta.name).toBe('Actually Changed');
+  await manager.applySyncProjection(workspaceId, { data: changed });
+  expect(workspaceEvents).toHaveLength(1);
+  expect(workspaceEvents[0]?.metadata?.meta.name).toBe('Actually Changed');
 });

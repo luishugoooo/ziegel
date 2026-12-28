@@ -1,4 +1,4 @@
-# Project search
+# Workspace search
 
 Press *Ctrl+Shift+P* (⌘⇧P on Mac) and type a few words to jump to a passage in a paper, open a note or run a command from one place.
 
@@ -10,4 +10,4 @@ You can also narrow results with `abs:` for abstracts, `body:` for main text, `r
 
 ## Jump to a file or command
 
-Press *Ctrl+P* (⌘P on Mac) to open any file by name. To run a command from project search, start with `>`, such as `>Open citation graph`.
+Press *Ctrl+P* (⌘P on Mac) to open any file by name. To run a command from workspace search, start with `>`, such as `>Open citation graph`.

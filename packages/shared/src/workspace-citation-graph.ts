@@ -32,7 +32,7 @@ export interface ReferenceMatch {
   matchedSourceId?: string;
 }
 
-export interface ProjectCitationGraph {
+export interface WorkspaceCitationGraph {
   referencesBySource: Record<string, ReferenceMatch[]>;
   citedBySource: Record<string, CitedByEntry[]>;
 }
@@ -96,7 +96,7 @@ export function resolveCalloutTarget<T extends { id?: string | null }>(
 export function buildCitationGraph(
   sources: SourceItem[],
   indicesBySourceId: Record<string, SemanticPdfIndex>,
-): ProjectCitationGraph {
+): WorkspaceCitationGraph {
   const sourceIndex = indexCitationSources(sources);
   const references = new Map<string, ReferenceMatch[]>();
   const citedBy = new Map<string, CitedByEntry[]>();

@@ -8,17 +8,17 @@ import type {
 } from '@ziegel/sync-core';
 import type {
   BlobDownloadPolicy,
-  ProjectRole,
+  WorkspaceRole,
 } from '@ziegel-app/sync-protocol';
 import { decodeImportBlobMeta } from 'loro-crdt';
-import { fileInfo, projectPath, sibling } from '../project-files';
+import { fileInfo, sibling, workspacePath } from '../workspace-files';
 
 const directory = '.ziegel/sync';
 
 export interface DiskSyncConfig {
-  remoteProjectId: string;
+  remoteWorkspaceId: string;
   endpointUrl: string;
-  role: ProjectRole;
+  role: WorkspaceRole;
   blobPolicy: BlobDownloadPolicy;
   paused?: boolean;
   updateRequired?: boolean;
@@ -32,7 +32,7 @@ type Frontiers = ReturnType<
 
 export interface ProjectedFile {
   sha256: string;
-  kind: 'text' | 'source' | 'project' | 'references' | 'blob';
+  kind: 'text' | 'source' | 'workspace' | 'references' | 'blob';
   docId?: string;
   frontiers?: Frontiers;
 }
@@ -146,7 +146,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   constructor(readonly root: string) {}
 
   private path(path: string) {
-    return projectPath(this.root, `${directory}/${path}`);
+    return workspacePath(this.root, `${directory}/${path}`);
   }
 
   private async existing() {
@@ -157,7 +157,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
       if (await fileInfo(absolute))
         throw recovery(new Error('Sync data exists without a database'));
     }
-    const syncDir = await projectPath(this.root, directory, undefined, {
+    const syncDir = await workspacePath(this.root, directory, undefined, {
       directory: true,
     });
     const dirInfo = await fileInfo(syncDir);
@@ -216,8 +216,8 @@ export class DiskSyncStorage implements SyncStorageAdapter {
               CREATE INDEX IF NOT EXISTS projection_dirty ON projection_state(dirty) WHERE dirty = 1 AND waiting_blob IS NULL;
               CREATE INDEX IF NOT EXISTS projection_waiting_blob ON projection_state(waiting_blob) WHERE waiting_blob IS NOT NULL;
               CREATE TABLE IF NOT EXISTS uploaded_blobs (
-                remote_project TEXT NOT NULL, history_generation TEXT NOT NULL,
-                sha256 TEXT NOT NULL, PRIMARY KEY(remote_project, history_generation, sha256)
+                remote_workspace TEXT NOT NULL, history_generation TEXT NOT NULL,
+                sha256 TEXT NOT NULL, PRIMARY KEY(remote_workspace, history_generation, sha256)
               ) STRICT;
               CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;
               PRAGMA user_version = 1;
@@ -257,7 +257,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   async unlink() {
-    const path = await projectPath(this.root, directory, undefined, {
+    const path = await workspacePath(this.root, directory, undefined, {
       directory: true,
     });
     if (!(await fileInfo(path))) return;
@@ -290,7 +290,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     });
   }
 
-  loadDocument(_projectId: string, docId: string) {
+  loadDocument(_workspaceId: string, docId: string) {
     return this.use((db): DurableDocument | undefined => {
       const row = db
         .prepare('SELECT * FROM documents WHERE doc_id = ?')
@@ -308,7 +308,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     });
   }
 
-  saveDocument(_projectId: string, docId: string, record: DurableDocument) {
+  saveDocument(_workspaceId: string, docId: string, record: DurableDocument) {
     return this.use((db) => writeDocument(db, docId, record));
   }
 
@@ -397,15 +397,15 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     );
   }
 
-  appendOutbox(projectId: string, entry: OutboxEntry) {
-    return this.appendOutboxBatch(projectId, [entry]);
+  appendOutbox(workspaceId: string, entry: OutboxEntry) {
+    return this.appendOutboxBatch(workspaceId, [entry]);
   }
 
-  appendOutboxBatch(_projectId: string, entries: readonly OutboxEntry[]) {
+  appendOutboxBatch(_workspaceId: string, entries: readonly OutboxEntry[]) {
     return this.commit(new Map(), entries, []);
   }
 
-  listOutbox(_projectId: string, verifyPayload = false) {
+  listOutbox(_workspaceId: string, verifyPayload = false) {
     return this.use((db) => {
       const rows = db
         .prepare('SELECT * FROM outbox ORDER BY seq_id')
@@ -441,7 +441,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     });
   }
 
-  removeOutbox(_projectId: string, clientOpId: string) {
+  removeOutbox(_workspaceId: string, clientOpId: string) {
     return this.use((db) => {
       db.prepare('DELETE FROM outbox WHERE op_id = ?').run(clientOpId);
     });
@@ -608,7 +608,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
       (db) =>
         !!db
           .prepare(
-            'SELECT 1 FROM uploaded_blobs WHERE remote_project = ? AND history_generation = ? AND sha256 = ?',
+            'SELECT 1 FROM uploaded_blobs WHERE remote_workspace = ? AND history_generation = ? AND sha256 = ?',
           )
           .get(remote, generation, hash),
     );

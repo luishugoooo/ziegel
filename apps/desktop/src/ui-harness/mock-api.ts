@@ -6,8 +6,8 @@ import type {
 import type {
   ImportProgressEvent,
   NoscoInstallProgressEvent,
-  ProjectSnapshot,
   TypstPreviewStatusEvent,
+  WorkspaceSnapshot,
   ZiegelApi,
 } from '../shared/ipc';
 import * as IPC from '../shared/ipc';
@@ -71,7 +71,7 @@ export interface ZiegelHarnessController {
       message?: string,
     ): void;
     showDocument(path: string, line: number, column?: number): void;
-    projectUpdated(snapshot?: ProjectSnapshot | null): void;
+    workspaceUpdated(snapshot?: WorkspaceSnapshot | null): void;
     noteUpdated(path: string, content: string | null): Promise<void>;
     noscoInstallProgress(event: NoscoInstallProgressEvent): void;
     pdfIndexUpdated(sourceId: string, index: SemanticPdfIndex | null): void;
@@ -87,8 +87,8 @@ export interface ZiegelHarnessController {
   getState(): {
     scenario: HarnessScenarioName;
     latencyMs: number;
-    activeProjectId: string | null;
-    snapshot: ProjectSnapshot | null;
+    activeWorkspaceId: string | null;
+    snapshot: WorkspaceSnapshot | null;
     notes: Record<string, string>;
     typst: Record<string, string>;
     failures: Record<string, FailureRule>;
@@ -102,13 +102,13 @@ declare global {
 }
 
 function seedLayoutStorage(
-  projectId: string | null,
+  workspaceId: string | null,
   layout: ScenarioLayoutSeed | undefined,
   force: boolean,
 ): void {
-  if (!projectId || !layout) return;
+  if (!workspaceId || !layout) return;
   try {
-    const key = `ziegel:workspace:v2:${projectId}`;
+    const key = `ziegel:workspace:v2:${workspaceId}`;
     if (!force && localStorage.getItem(key)) return;
     localStorage.setItem(key, JSON.stringify(layout));
   } catch {
@@ -204,7 +204,7 @@ export async function createZiegelHarness(
   let state = session.state;
   let latencyMs = options.latencyMs ?? 20;
   let transition: Promise<unknown> = Promise.resolve();
-  let activeProjectId = state.activeProjectId;
+  let activeWorkspaceId = state.activeWorkspaceId;
   const failures = new Map<string, FailureRule>();
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const savedLog: SavedLogEntry[] = [];
@@ -214,18 +214,18 @@ export async function createZiegelHarness(
 
   function updateState(next: ScenarioState, forceLayout?: boolean) {
     state = next;
-    activeProjectId = next.activeProjectId;
+    activeWorkspaceId = next.activeWorkspaceId;
     if (forceLayout !== undefined)
-      seedLayoutStorage(activeProjectId, state.initialLayout, forceLayout);
+      seedLayoutStorage(activeWorkspaceId, state.initialLayout, forceLayout);
   }
   updateState(state, options.forceLayout ?? false);
 
   function publish(channel: string, payload: unknown) {
-    if (channel === IPC.PROJECT_UPDATED) {
-      const projectEvent = payload as
-        | IPC.ProjectChangeEvent
-        | IPC.ProjectUpdatedEvent;
-      activeProjectId = projectEvent.activeProjectId;
+    if (channel === IPC.WORKSPACE_UPDATED) {
+      const workspaceEvent = payload as
+        | IPC.WorkspaceChangeEvent
+        | IPC.WorkspaceUpdatedEvent;
+      activeWorkspaceId = workspaceEvent.activeWorkspaceId;
     }
     for (const listener of listeners.get(channel) ?? []) listener(payload);
   }
@@ -251,7 +251,7 @@ export async function createZiegelHarness(
       void post<ScenarioState>(route('state'))
         .then((current) => {
           updateState(current);
-          emitProject();
+          emitWorkspace();
         })
         .catch(console.warn);
     },
@@ -351,17 +351,17 @@ export async function createZiegelHarness(
     events: bindEvents(subscribe),
   };
 
-  function emitProject(snapshot = state.snapshot) {
-    const projectId = snapshot?.project.meta.id ?? null;
-    publish(IPC.PROJECT_UPDATED, {
-      projectId,
-      activeProjectId: projectId,
+  function emitWorkspace(snapshot = state.snapshot) {
+    const workspaceId = snapshot?.workspace.meta.id ?? null;
+    publish(IPC.WORKSPACE_UPDATED, {
+      workspaceId,
+      activeWorkspaceId: workspaceId,
       snapshot,
     });
   }
   function emitActive(channel: string, payload: object) {
-    if (activeProjectId)
-      publish(channel, { projectId: activeProjectId, ...payload });
+    if (activeWorkspaceId)
+      publish(channel, { workspaceId: activeWorkspaceId, ...payload });
   }
 
   return {
@@ -376,7 +376,7 @@ export async function createZiegelHarness(
             await post<ScenarioState>(route('scenario'), { scenario }),
             true,
           );
-          emitProject();
+          emitWorkspace();
         });
         transition = loading.catch(console.warn);
         return loading;
@@ -402,9 +402,9 @@ export async function createZiegelHarness(
           emitActive(IPC.TYPST_PREVIEW_STATUS, { path, status, message }),
         showDocument: (path, line, column = 1) =>
           emitActive(IPC.TYPST_SHOW_DOCUMENT, { path, line, column }),
-        projectUpdated: emitProject,
+        workspaceUpdated: emitWorkspace,
         async noteUpdated(path, content) {
-          if (!activeProjectId) return;
+          if (!activeWorkspaceId) return;
           if (content === null) {
             emitActive(IPC.NOTE_UPDATED, { path, content });
             return;
@@ -443,7 +443,7 @@ export async function createZiegelHarness(
           scenario,
           notes,
           typst,
-          activeProjectId,
+          activeWorkspaceId,
           latencyMs,
           failures: Object.fromEntries(failures),
         });

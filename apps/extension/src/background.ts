@@ -55,7 +55,7 @@ async function getStatus(): Promise<StatusResponse> {
     const status = (await response.json()) as ConnectorStatusResponse;
     return status?.ok === true &&
       status.app === 'ziegel' &&
-      Array.isArray(status.projects)
+      Array.isArray(status.workspaces)
       ? status
       : offline;
   } catch {

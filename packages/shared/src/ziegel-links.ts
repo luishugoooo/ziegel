@@ -9,8 +9,8 @@ export function buildSourceLink(
   options?: Omit<SourceLink, 'sourceId'>,
 ): string {
   const params: string[] = [];
-  if (options?.projectId) {
-    params.push(`project=${encodeLinkPart(options.projectId)}`);
+  if (options?.workspaceId) {
+    params.push(`workspace=${encodeLinkPart(options.workspaceId)}`);
   }
   if (
     options?.page !== undefined &&
@@ -30,7 +30,7 @@ export function buildSourceLink(
 
 export interface SourceLink {
   sourceId: string;
-  projectId?: string;
+  workspaceId?: string;
   page?: number;
   highlightId?: string;
   attachmentSha256?: string;
@@ -113,13 +113,13 @@ export function parseZiegelUrl(raw: string): SourceLink | null {
   const sourceId = pathSegments[0];
   if (!isValidIdentifier(sourceId)) return null;
 
-  let projectId: string | undefined;
-  if (query.has('project')) {
-    const rawProject = query.get('project')?.trim() ?? '';
-    if (!isValidIdentifier(rawProject) || /[/\\]/.test(rawProject)) {
+  let workspaceId: string | undefined;
+  if (query.has('workspace')) {
+    const rawWorkspace = query.get('workspace')?.trim() ?? '';
+    if (!isValidIdentifier(rawWorkspace) || /[/\\]/.test(rawWorkspace)) {
       return null;
     }
-    projectId = rawProject;
+    workspaceId = rawWorkspace;
   }
 
   let page: number | undefined;
@@ -147,7 +147,7 @@ export function parseZiegelUrl(raw: string): SourceLink | null {
 
   return {
     sourceId,
-    ...(projectId ? { projectId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
     ...(page !== undefined ? { page } : {}),
     ...(highlightId ? { highlightId } : {}),
     ...(attachmentSha256 ? { attachmentSha256 } : {}),

@@ -12,37 +12,41 @@ import {
   isBookCompatibleIsbnMatch,
   isValidCitekey,
   normalizeTitle,
-  type ProjectData,
   type SourceHighlight,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
   sourceIdentifiers,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import type { BulkImportDuplicatePolicy } from '../../shared/ipc';
-import type { ProjectMutationPayload } from '../project-events';
-import { canonicalJson, type FileChange, projectPath } from '../project-files';
+import type { WorkspaceMutationPayload } from '../workspace-events';
+import {
+  canonicalJson,
+  type FileChange,
+  workspacePath,
+} from '../workspace-files';
 import {
   AttachmentImportStage,
   type StagedAttachment,
 } from './attachment-store';
 import { listFiles } from './note-service';
 import {
-  availableCaseInsensitiveCopyPath,
-  now,
-  type OpenProject,
-  ProjectDraft,
-  readIfPresent,
-  safeFilenameStem,
-  slugifyProjectName,
-  sortedUniqueIds,
-} from './project-store';
-import {
   mergeMissingMetadata,
   sourceFields,
   validateHighlight,
   validateSource,
 } from './source-service';
+import {
+  availableCaseInsensitiveCopyPath,
+  now,
+  type OpenWorkspace,
+  readIfPresent,
+  safeFilenameStem,
+  slugifyWorkspaceName,
+  sortedUniqueIds,
+  WorkspaceDraft,
+} from './workspace-store';
 
 function hasConflictingIdentifiers(
   left: Partial<SourceItem>,
@@ -358,9 +362,9 @@ export interface BulkImportBatchInput {
 }
 
 export interface BulkImportResult {
-  projectId: string;
-  projectName: string;
-  projectPath: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
   collectionsCreated: number;
   importedSources: number;
   mergedSources: number;
@@ -428,7 +432,7 @@ function formatFallbackQuotesMarkdown(
 }
 
 export type BulkImportOptions = {
-  /** When true, requires `projectId` to remain the active project through commit and enforces Sync writability. */
+  /** When true, requires `workspaceId` to remain the active workspace through commit and enforces Sync writability. */
   requireActive?: boolean;
   signal?: AbortSignal;
   onProgress?: (event: {
@@ -440,27 +444,27 @@ export type BulkImportOptions = {
 
 interface ImportContext {
   run<T>(work: () => Promise<T>): Promise<T>;
-  resolveTarget(id: string, requireActive: boolean): Promise<OpenProject>;
-  assertWritable(project: OpenProject): void;
-  isActive(project: OpenProject): boolean;
+  resolveTarget(id: string, requireActive: boolean): Promise<OpenWorkspace>;
+  assertWritable(workspace: OpenWorkspace): void;
+  isActive(workspace: OpenWorkspace): boolean;
   commit(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     files: FileChange[],
-    mutations: ProjectMutationPayload[],
+    mutations: WorkspaceMutationPayload[],
   ): Promise<void>;
-  notifyNote(project: OpenProject, path: string, content: string): void;
-  notifyPdf(projectId: string, sourceId: string): void;
-  publishStagedProject(
+  notifyNote(workspace: OpenWorkspace, path: string, content: string): void;
+  notifyPdf(workspaceId: string, sourceId: string): void;
+  publishStagedWorkspace(
     id: string,
-    project: OpenProject,
-    data: ProjectData,
+    workspace: OpenWorkspace,
+    data: WorkspaceData,
   ): Promise<string>;
 }
 
-export async function bulkImportIntoProject(
+export async function bulkImportIntoWorkspace(
   context: ImportContext,
-  projectId: string,
+  workspaceId: string,
   batch: BulkImportBatchInput,
   options?: BulkImportOptions,
 ): Promise<BulkImportResult> {
@@ -474,7 +478,7 @@ export async function bulkImportIntoProject(
   // Capture the destination before any filesystem staging.
   const initial = await context.run(async () => {
     checkCancelled();
-    const target = await context.resolveTarget(projectId, requireActive);
+    const target = await context.resolveTarget(workspaceId, requireActive);
     context.assertWritable(target);
 
     const validColIds = new Set(target.data.collections.map((c) => c.id));
@@ -597,13 +601,13 @@ export async function bulkImportIntoProject(
     // Phase C (brief queue hold): revalidate target, apply dedup/merge, allocate case-insensitive paths, commit atomically.
     return await context.run(async () => {
       checkCancelled();
-      const target = await context.resolveTarget(projectId, requireActive);
+      const target = await context.resolveTarget(workspaceId, requireActive);
       if (target.path !== initial)
-        throw new Error('The import project moved during staging.');
+        throw new Error('The import workspace moved during staging.');
       context.assertWritable(target);
       const isActiveTarget = context.isActive(target);
 
-      const draft = new ProjectDraft(target);
+      const draft = new WorkspaceDraft(target);
       const { data } = draft;
       const files: FileChange[] = [];
       const usedPathsLower = new Set<string>();
@@ -918,7 +922,7 @@ export async function bulkImportIntoProject(
       ) {
         for (const notePath of await listFiles(target.path)) {
           const text = await readIfPresent(
-            await projectPath(target.path, notePath, 'notes'),
+            await workspacePath(target.path, notePath, 'notes'),
           ).catch(() => undefined);
           if (!text) continue;
           for (const match of text.matchAll(
@@ -953,7 +957,7 @@ export async function bulkImportIntoProject(
           ? `${body}\n${marker ? `\n${marker}` : ''}`
           : `# ${cleanTitle}\n\n${marker}${body}\n`;
         const slug = safeFilenameStem(
-          slugifyProjectName(cleanTitle),
+          slugifyWorkspaceName(cleanTitle),
           randomUUID().slice(0, 8),
         );
         const noteDest = await availableCaseInsensitiveCopyPath(
@@ -978,7 +982,7 @@ export async function bulkImportIntoProject(
         writtenNotes.length > 0
       ) {
         await context.commit(target, draft, files, [
-          { type: 'project:bulkImported', notes: writtenNotes },
+          { type: 'workspace:bulkImported', notes: writtenNotes },
         ]);
         if (isActiveTarget) {
           for (const note of writtenNotes) {
@@ -990,15 +994,15 @@ export async function bulkImportIntoProject(
         }
       }
 
-      const publishedPath = await context.publishStagedProject(
-        projectId,
+      const publishedPath = await context.publishStagedWorkspace(
+        workspaceId,
         target,
         data,
       );
       return {
-        projectId: data.meta.id,
-        projectName: data.meta.name,
-        projectPath: publishedPath,
+        workspaceId: data.meta.id,
+        workspaceName: data.meta.name,
+        workspacePath: publishedPath,
         collectionsCreated: createdCollections.length,
         importedSources,
         mergedSources,

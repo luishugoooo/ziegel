@@ -53,20 +53,20 @@ describe('parseZiegelDeepLink', () => {
       sourceId: 'src-1',
     });
     expect(
-      parseZiegelDeepLink('ziegel://source/src-1/?project=proj-9'),
+      parseZiegelDeepLink('ziegel://source/src-1/?workspace=proj-9'),
     ).toEqual({
       kind: 'source',
       sourceId: 'src-1',
-      projectId: 'proj-9',
+      workspaceId: 'proj-9',
     });
     expect(
       parseZiegelDeepLink(
-        'ziegel://source/Source%20%2F%20%CE%B1?project=proj-1&page=12&hl=mark%20%281%29',
+        'ziegel://source/Source%20%2F%20%CE%B1?workspace=proj-1&page=12&hl=mark%20%281%29',
       ),
     ).toEqual({
       kind: 'source',
       sourceId: 'Source / α',
-      projectId: 'proj-1',
+      workspaceId: 'proj-1',
       page: 12,
       highlightId: 'mark (1)',
     });
@@ -90,11 +90,11 @@ describe('parseZiegelDeepLink', () => {
       'ziegel://source/%2e%2e',
       'ziegel://source/%2e',
       'ziegel://source/%E0%A4%A',
-      'ziegel://source/src-1?project=',
-      'ziegel://source/src-1?project=..',
-      'ziegel://source/src-1?project=a/b',
-      'ziegel://source/src-1?project=%C0%AF',
-      'ziegel://source/src-1?project=p1&project=p2',
+      'ziegel://source/src-1?workspace=',
+      'ziegel://source/src-1?workspace=..',
+      'ziegel://source/src-1?workspace=a/b',
+      'ziegel://source/src-1?workspace=%C0%AF',
+      'ziegel://source/src-1?workspace=p1&workspace=p2',
       'ziegel://source/src-1?page=0',
       'ziegel://source/src-1?page=-2',
       'ziegel://source/src-1?page=2.5',
@@ -123,12 +123,12 @@ describe('parseZiegelDeepLink', () => {
     expect(
       findDeepLinkInArgv([
         '/usr/bin/ziegel',
-        'ziegel://source/src-7?project=proj-3&page=2',
+        'ziegel://source/src-7?workspace=proj-3&page=2',
       ]),
     ).toEqual({
       kind: 'source',
       sourceId: 'src-7',
-      projectId: 'proj-3',
+      workspaceId: 'proj-3',
       page: 2,
     });
   });
@@ -148,7 +148,7 @@ describe('DeepLinkController lifecycle', () => {
       },
     });
 
-    expect(controller.handleUrl('ziegel://source/src-1?project=proj-1')).toBe(
+    expect(controller.handleUrl('ziegel://source/src-1?workspace=proj-1')).toBe(
       true,
     );
     expect(controller.handleUrl('ziegel://join/token_1234567890')).toBe(true);
@@ -160,7 +160,7 @@ describe('DeepLinkController lifecycle', () => {
 
     const drained = controller.consumePendingEvents();
     expect(drained).toEqual([
-      { kind: 'source', sourceId: 'src-1', projectId: 'proj-1' },
+      { kind: 'source', sourceId: 'src-1', workspaceId: 'proj-1' },
       { kind: 'join', token: 'token_1234567890' },
     ]);
 

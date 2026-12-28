@@ -18,7 +18,7 @@ The desktop app is free forever and works completely offline, with no account re
 
 Overleaf Cloud compiles LaTeX online, with a shorter compile timeout on the free plan. Ziegel runs Typst natively on your computer, so the PDF preview updates as you type, completely offline.
 
-You also get a full reference manager, linked notes, [Zotero import](/docs/zotero) and Git-ready project folders out of the box, for free. On Overleaf Cloud, [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) sync require a paid plan, and you’re still managing your PDFs and notes somewhere else.
+You also get a full reference manager, linked notes, [Zotero import](/docs/zotero) and Git-ready workspace folders out of the box, for free. On Overleaf Cloud, [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) sync require a paid plan, and you’re still managing your PDFs and notes somewhere else.
 
 Ziegel currently exports PDFs from Typst. If a journal requires LaTeX source files, we aren’t there yet (though we’re working on LaTeX support!).
 
@@ -38,4 +38,4 @@ In Ziegel, highlights stay live everywhere you use them. Embed a passage from a 
 
 VS Code is a great code editor, not a research workspace. Writing papers there still means using an external reference manager, maintaining `.bib` files and switching apps whenever you want to read or annotate a PDF.
 
-Ziegel gives you the same fast Typst experience and clean `.typ` files, connected directly to your library and notes. Follow a lead in the [citation graph](/docs/citation-graph), add the paper to your project and cite it in your next sentence, while Ziegel keeps your bibliography up to date.
+Ziegel gives you the same fast Typst experience and clean `.typ` files, connected directly to your library and notes. Follow a lead in the [citation graph](/docs/citation-graph), add the paper to your workspace and cite it in your next sentence, while Ziegel keeps your bibliography up to date.

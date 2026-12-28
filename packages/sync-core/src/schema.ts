@@ -1,10 +1,10 @@
 import type {
   Collection,
-  ProjectData,
-  ProjectMeta,
   SourceAttachment,
   SourceHighlight,
   SourceItem,
+  WorkspaceData,
+  WorkspaceMeta,
 } from '@ziegel/shared';
 import { stripUndefined } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
@@ -150,7 +150,7 @@ export class MetaCrdtDoc extends SyncDocument {
     return this.meta.get('appSchemaVersion');
   }
 
-  setProjectMeta(fields: Partial<ProjectMeta>): void {
+  setWorkspaceMeta(fields: Partial<WorkspaceMeta>): void {
     setFields(this.meta, fields);
   }
 
@@ -494,17 +494,17 @@ export class MetaCrdtDoc extends SyncDocument {
   }
 
   static bootstrap(
-    project: ProjectData,
+    workspace: WorkspaceData,
     files: readonly BootstrapEntry[],
   ): MetaCrdtDoc {
     const doc = new MetaCrdtDoc();
-    doc.setProjectMeta(project.meta);
-    for (const entry of project.smartCollections ?? [])
+    doc.setWorkspaceMeta(workspace.meta);
+    for (const entry of workspace.smartCollections ?? [])
       doc.smartCollections.set(entry.id, stripUndefined(entry));
     doc.meta.set('appSchemaVersion', APP_SCHEMA_VERSION);
     for (const tree of ['collections', 'noteCollections'] as const) {
       const pending = new Map(
-        project[tree].map((collection) => [collection.id, collection]),
+        workspace[tree].map((collection) => [collection.id, collection]),
       );
       const created = new Map<string, TreeID>();
       while (pending.size) {
@@ -562,7 +562,7 @@ export class MetaCrdtDoc extends SyncDocument {
       const id = doc.createManifestEntry({ ...file, name }, parent?.id);
       nodes.set(path, { id, docId: file.docId, kind: file.kind });
       if (file.kind === 'text' && path.startsWith('notes/')) {
-        for (const collectionId of project.noteCollectionIds[path] ?? [])
+        for (const collectionId of workspace.noteCollectionIds[path] ?? [])
           doc.setNoteMembership(id, collectionId, true);
       }
     }
@@ -571,7 +571,7 @@ export class MetaCrdtDoc extends SyncDocument {
       collectionIds,
       readBy,
       ...source
-    } of project.sources) {
+    } of workspace.sources) {
       const primary = source.attachments[0]
         ? nodes.get(source.attachments[0].path)
         : undefined;

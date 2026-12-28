@@ -4,14 +4,14 @@
   import CitationWorker from '../../lib/csl/worker?worker';
   import type { BibliographyFormat } from '../../../../shared/ipc';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import Dialog from '../ui/Dialog.svelte';
   import Select from '../ui/Select.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   let { request }: { request: { selection: string[]; filtered?: string[] } } = $props();
-  const projectId = untrack(() => workbench.project.snapshot?.project.meta.id ?? '');
-  const key = projectViewKey(projectId, 'bibliography');
+  const workspaceId = untrack(() => workbench.workspace.snapshot?.workspace.meta.id ?? '');
+  const key = workspaceViewKey(workspaceId, 'bibliography');
   const saved = readViewState(key);
   const styleOptions = [
     { value: 'apa', label: 'APA 7' },
@@ -35,11 +35,11 @@
     ...(request.filtered
       ? [{ value: 'filtered', label: 'Filtered results (' + request.filtered.length + ')' }]
       : []),
-    { value: 'all', label: 'Entire library (' + workbench.project.sources.length + ')' },
+    { value: 'all', label: 'Entire library (' + workbench.workspace.sources.length + ')' },
   ]);
   let ids = $derived(
     scope === 'all'
-      ? workbench.project.sources.map((s) => s.id)
+      ? workbench.workspace.sources.map((s) => s.id)
       : scope === 'selection'
         ? request.selection
         : (request.filtered ?? []),
@@ -51,13 +51,13 @@
   async function submit(kind: 'citation' | 'bibliography' | 'file') {
     busy = true;
     saveViewState(key, { style, format, plain });
-    await workbench.project.run(async () => {
+    await workbench.workspace.run(async () => {
       if (kind === 'file') {
-        if (!(await window.ziegel.sources.exportBibliography(projectId, ids, format as BibliographyFormat)))
+        if (!(await window.ziegel.sources.exportBibliography(workspaceId, ids, format as BibliographyFormat)))
           return;
       } else {
         const items = ids.map((id) => {
-          const source = workbench.project.sourcesById.get(id);
+          const source = workbench.workspace.sourcesById.get(id);
           if (!source) throw new Error('A selected source no longer exists.');
           return toCslItem(source);
         });
@@ -82,7 +82,7 @@
         }
       }
       close();
-      workbench.project.notify(
+      workbench.workspace.notify(
         kind === 'file'
           ? 'Bibliography exported'
           : kind === 'citation'

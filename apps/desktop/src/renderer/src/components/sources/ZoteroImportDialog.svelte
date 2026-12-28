@@ -52,7 +52,7 @@
 
   let mode = $state<ZoteroImportMode>('per-library');
   let collectionGranularity = $state<ZoteroCollectionGranularity>('top-level');
-  let monoprojectName = $state('Zotero Library');
+  let monoworkspaceName = $state('Zotero Library');
   let duplicatePolicy = $state<BulkImportDuplicatePolicy>('skip');
 
   let treeExpanded = $state(false);
@@ -69,7 +69,7 @@
   let includeAutomaticTags = $state(false);
   let includeStandaloneAttachments = $state(true);
   let useBetterBibtexCitekeys = $state(true);
-  let openResultProject = $state(true);
+  let openResultWorkspace = $state(true);
 
   let importing = $state(false);
   let cancelling = $state(false);
@@ -78,12 +78,12 @@
   let summary = $state.raw<ZoteroImportSummary | null>(null);
   let stopProgress: (() => void) | undefined;
 
-  const hasActiveProject = $derived(Boolean(workbench.project.snapshot));
+  const hasActiveWorkspace = $derived(Boolean(workbench.workspace.snapshot));
   const availableModes = $derived<Array<{ value: ZoteroImportMode; label: string }>>([
     { value: 'per-library', label: 'Per library' },
     { value: 'per-collection', label: 'Per collection' },
-    { value: 'monoproject', label: 'Monoproject' },
-    ...(hasActiveProject ? [{ value: 'current-project' as const, label: 'Current project' }] : []),
+    { value: 'monoworkspace', label: 'Monoworkspace' },
+    ...(hasActiveWorkspace ? [{ value: 'current-workspace' as const, label: 'Current workspace' }] : []),
   ]);
   const profileOptions = $derived(
     installations.map((inst) => ({
@@ -100,7 +100,7 @@
   );
 
   $effect(() => {
-    if (!hasActiveProject && mode === 'current-project') mode = 'per-library';
+    if (!hasActiveWorkspace && mode === 'current-workspace') mode = 'per-library';
   });
 
   function clearProgress() {
@@ -184,14 +184,14 @@
       importing = cancelling = optionsExpanded = false;
       activeJobId = null;
       collectionGranularity = 'top-level';
-      monoprojectName = 'Zotero Library';
+      monoworkspaceName = 'Zotero Library';
       duplicatePolicy = 'skip';
       includeUnfiled = includeAttachments = includeHighlights = includeNotes = true;
-      includeStandaloneAttachments = useBetterBibtexCitekeys = openResultProject = true;
+      includeStandaloneAttachments = useBetterBibtexCitekeys = openResultWorkspace = true;
       includeAutomaticTags = false;
       const initial = untrack(() => defaultMode);
-      const hasProj = untrack(() => Boolean(workbench.project.snapshot));
-      mode = initial && (initial !== 'current-project' || hasProj) ? initial : 'per-library';
+      const hasProj = untrack(() => Boolean(workbench.workspace.snapshot));
+      mode = initial && (initial !== 'current-workspace' || hasProj) ? initial : 'per-library';
       void runInspect(async () => {
         const res = await window.ziegel.import.detectZotero();
         return {
@@ -349,7 +349,7 @@
         !detecting &&
         !importing &&
         effectiveSelection.activeLibraryIds.length > 0 &&
-        (mode !== 'current-project' || hasActiveProject),
+        (mode !== 'current-workspace' || hasActiveWorkspace),
     ),
   );
 
@@ -377,15 +377,15 @@
 
     if (mode === 'per-library') {
       if (activeLibs.length === 0) {
-        return 'Creates a separate Ziegel project for each selected Zotero library, keeping its collection tree inside.';
+        return 'Creates a separate Ziegel workspace for each selected Zotero library, keeping its collection tree inside.';
       }
       if (activeLibs.length === 1) {
         const lib = activeLibs[0];
         return selectedColCount(lib.libraryId) > 0
-          ? `Creates a new “${lib.name}” project with its selected collections inside.`
-          : `Creates a new “${lib.name}” project for all selected items.`;
+          ? `Creates a new “${lib.name}” workspace with its selected collections inside.`
+          : `Creates a new “${lib.name}” workspace for all selected items.`;
       }
-      return `Creates ${plural(activeLibs.length, 'new project')} — one for each selected Zotero library, with its collections inside.`;
+      return `Creates ${plural(activeLibs.length, 'new workspace')} — one for each selected Zotero library, with its collections inside.`;
     }
 
     if (mode === 'per-collection') {
@@ -408,36 +408,36 @@
           rootCount += roots.size;
         }
         if (rootCount > 0) {
-          return `Creates a project for ${rootCount === 1 ? 'the selected top-level collection' : `each of ${plural(rootCount, 'top-level collection')}`} with subcollections nested inside${unfiledSuffix}.`;
+          return `Creates a workspace for ${rootCount === 1 ? 'the selected top-level collection' : `each of ${plural(rootCount, 'top-level collection')}`} with subcollections nested inside${unfiledSuffix}.`;
         }
         if (unfiledBatches > 0) {
-          return `Creates ${plural(unfiledBatches, 'project')} for your unfiled items since no collections are selected.`;
+          return `Creates ${plural(unfiledBatches, 'workspace')} for your unfiled items since no collections are selected.`;
         }
-        return 'Creates a separate project for each top-level collection, with subcollections nested inside.';
+        return 'Creates a separate workspace for each top-level collection, with subcollections nested inside.';
       }
       const colCount = activeLibs.reduce((sum, lib) => sum + selectedColCount(lib.libraryId), 0);
       if (colCount > 0) {
-        return `Creates a flat project for ${colCount === 1 ? 'the selected collection' : `each of ${plural(colCount, 'selected collection')}`}${unfiledSuffix}.`;
+        return `Creates a flat workspace for ${colCount === 1 ? 'the selected collection' : `each of ${plural(colCount, 'selected collection')}`}${unfiledSuffix}.`;
       }
       if (unfiledBatches > 0) {
-        return `Creates ${plural(unfiledBatches, 'project')} for your unfiled items since no collections are selected.`;
+        return `Creates ${plural(unfiledBatches, 'workspace')} for your unfiled items since no collections are selected.`;
       }
-      return 'Creates a separate flat project for every selected collection and subcollection.';
+      return 'Creates a separate flat workspace for every selected collection and subcollection.';
     }
 
-    if (mode === 'monoproject') {
-      const name = monoprojectName.trim() || 'Zotero Library';
+    if (mode === 'monoworkspace') {
+      const name = monoworkspaceName.trim() || 'Zotero Library';
       if (activeLibs.length > 1) {
-        return `Combines all ${activeLibs.length} selected libraries into one “${name}” project, grouped under top-level collections.`;
+        return `Combines all ${activeLibs.length} selected libraries into one “${name}” workspace, grouped under top-level collections.`;
       }
       const hasCols = activeLibs.some((lib) => selectedColCount(lib.libraryId) > 0);
       return hasCols
-        ? `Imports everything selected into a single “${name}” project, keeping its collection hierarchy.`
-        : `Imports everything selected into a single “${name}” project.`;
+        ? `Imports everything selected into a single “${name}” workspace, keeping its collection hierarchy.`
+        : `Imports everything selected into a single “${name}” workspace.`;
     }
 
-    const activeName = workbench.project.snapshot?.project.meta.name;
-    const target = activeName ? `“${activeName}”` : 'the open project';
+    const activeName = workbench.workspace.snapshot?.workspace.meta.name;
+    const target = activeName ? `“${activeName}”` : 'the open workspace';
     const dupClause =
       duplicatePolicy === 'skip'
         ? 'skipping existing duplicates'
@@ -451,8 +451,8 @@
     if (!inspection || !canImport) return;
     const current = session;
     const jobId = crypto.randomUUID?.() ?? `zotero-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const targetProjectId = mode === 'current-project' ? workbench.project.snapshot?.project.meta.id : undefined;
-    const shouldAutoOpen = mode !== 'current-project' && openResultProject;
+    const targetWorkspaceId = mode === 'current-workspace' ? workbench.workspace.snapshot?.workspace.meta.id : undefined;
+    const shouldAutoOpen = mode !== 'current-workspace' && openResultWorkspace;
 
     importing = true;
     cancelling = false;
@@ -471,10 +471,10 @@
       sessionId: inspection.sessionId,
       dataDir: inspection.installation.dataDir,
       mode,
-      ...(targetProjectId ? { targetProjectId } : {}),
+      ...(targetWorkspaceId ? { targetWorkspaceId } : {}),
       ...(mode === 'per-collection' ? { collectionGranularity } : {}),
-      ...(mode === 'monoproject' ? { monoprojectName: monoprojectName.trim() || 'Zotero Library' } : {}),
-      ...(mode === 'current-project' ? { duplicatePolicy } : {}),
+      ...(mode === 'monoworkspace' ? { monoworkspaceName: monoworkspaceName.trim() || 'Zotero Library' } : {}),
+      ...(mode === 'current-workspace' ? { duplicatePolicy } : {}),
       libraryIds: effectiveSelection.activeLibraryIds,
       allCollections: effectiveSelection.allSelected,
       ...(effectiveSelection.allSelected
@@ -491,10 +491,10 @@
 
     try {
       const result = await window.ziegel.import.runZotero(request);
-      if (result.totals.projectsCreated > 0) await workbench.project.refreshRecents();
+      if (result.totals.workspacesCreated > 0) await workbench.workspace.refreshRecents();
       if (current !== session || !open) return;
-      if (shouldAutoOpen && !cancelling && result.projects[0]) {
-        await workbench.project.changeProject(() => window.ziegel.projects.openRecent(result.projects[0].id));
+      if (shouldAutoOpen && !cancelling && result.workspaces[0]) {
+        await workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(result.workspaces[0].id));
       }
       if (current === session && open) summary = result;
     } catch (failure) {
@@ -502,7 +502,7 @@
         applyInspection(null);
         error = errorMessage(failure);
       }
-      void workbench.project.refreshRecents();
+      void workbench.workspace.refreshRecents();
     } finally {
       clearProgress();
       if (current === session) {
@@ -522,8 +522,8 @@
     }
   }
 
-  async function openImportedProject(projectId: string) {
-    if (await workbench.project.changeProject(() => window.ziegel.projects.openRecent(projectId))) open = false;
+  async function openImportedWorkspace(workspaceId: string) {
+    if (await workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(workspaceId))) open = false;
   }
 </script>
 
@@ -537,7 +537,7 @@
       <div class="grid gap-1 text-xs text-muted-foreground tabular-nums">
         <p>
           {[
-            summary.totals.projectsCreated > 0 ? plural(summary.totals.projectsCreated, 'project') : '',
+            summary.totals.workspacesCreated > 0 ? plural(summary.totals.workspacesCreated, 'workspace') : '',
             `${plural(summary.totals.importedSources, 'source')} imported`,
             summary.totals.mergedSources > 0 ? `${summary.totals.mergedSources} merged` : '',
             summary.totals.skippedDuplicates > 0 ? `${summary.totals.skippedDuplicates} skipped` : '',
@@ -555,15 +555,15 @@
           <p class="text-ziegel-warning">{plural(summary.totals.failedAttachments, 'attachment')} could not be copied.</p>
         {/if}
       </div>
-      {#if summary.projects.length > 0 && summary.mode !== 'current-project'}
-        <ul aria-label="Imported projects" class="max-h-40 overflow-auto rounded-md border">
-          {#each summary.projects as proj (proj.id)}
+      {#if summary.workspaces.length > 0 && summary.mode !== 'current-workspace'}
+        <ul aria-label="Imported workspaces" class="max-h-40 overflow-auto rounded-md border">
+          {#each summary.workspaces as proj (proj.id)}
             <li class="flex h-7 items-center gap-2 border-b px-2 text-sm last:border-b-0">
               <Library size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
               <span class="min-w-0 flex-1 truncate">{proj.name}</span>
               <span class="shrink-0 text-2xs text-muted-foreground tabular-nums">{proj.importedSources}</span>
-              {#if proj.id !== workbench.project.snapshot?.project.meta.id}
-                <Button size="sm" onclick={() => void openImportedProject(proj.id)}>Open</Button>
+              {#if proj.id !== workbench.workspace.snapshot?.workspace.meta.id}
+                <Button size="sm" onclick={() => void openImportedWorkspace(proj.id)}>Open</Button>
               {/if}
             </li>
           {/each}
@@ -581,10 +581,10 @@
           <span class="truncate">
             {#if cancelling}
               Cancelling import…
-            {:else if progress?.projectName}
-              {progress.projectName}
-              {#if progress.projectCount && progress.projectCount > 1 && progress.projectIndex}
-                <span class="tabular-nums">({progress.projectIndex}/{progress.projectCount})</span>
+            {:else if progress?.workspaceName}
+              {progress.workspaceName}
+              {#if progress.workspaceCount && progress.workspaceCount > 1 && progress.workspaceIndex}
+                <span class="tabular-nums">({progress.workspaceIndex}/{progress.workspaceCount})</span>
               {/if}
             {:else}
               {progress?.message ?? 'Importing from Zotero…'}
@@ -658,15 +658,15 @@
         <p class="text-xs text-muted-foreground">{modeDescription}</p>
         {#if mode === 'per-collection'}
           <div class="flex items-center gap-2 text-xs">
-            <span class="text-muted-foreground">Projects for</span>
-            <SegmentedControl label="Collection project scope" size="xs" bind:value={collectionGranularity} options={granularityOptions} />
+            <span class="text-muted-foreground">Workspaces for</span>
+            <SegmentedControl label="Collection workspace scope" size="xs" bind:value={collectionGranularity} options={granularityOptions} />
           </div>
-        {:else if mode === 'monoproject'}
+        {:else if mode === 'monoworkspace'}
           <div class="grid gap-1">
-            <label for="zotero-monoproject-name" class="text-xs text-muted-foreground">Project name</label>
-            <Input id="zotero-monoproject-name" bind:value={monoprojectName} placeholder="Zotero Library" />
+            <label for="zotero-monoworkspace-name" class="text-xs text-muted-foreground">Workspace name</label>
+            <Input id="zotero-monoworkspace-name" bind:value={monoworkspaceName} placeholder="Zotero Library" />
           </div>
-        {:else if mode === 'current-project'}
+        {:else if mode === 'current-workspace'}
           <div class="flex items-center gap-2 text-xs">
             <span class="text-muted-foreground">Duplicates</span>
             <SegmentedControl label="Duplicate handling" size="xs" bind:value={duplicatePolicy} options={duplicateOptions} />
@@ -756,7 +756,7 @@
               <Checkbox label="Standalone attachments" bind:checked={includeStandaloneAttachments} />
               {#if inspection.hasBetterBibtex}<Checkbox label="Better BibTeX citekeys" bind:checked={useBetterBibtexCitekeys} />{/if}
               <Checkbox label="Automatic tags" bind:checked={includeAutomaticTags} />
-              {#if mode !== 'current-project'}<Checkbox label="Open imported project" bind:checked={openResultProject} />{/if}
+              {#if mode !== 'current-workspace'}<Checkbox label="Open imported workspace" bind:checked={openResultWorkspace} />{/if}
             </div>
             <div class="flex flex-wrap items-center gap-2 pt-1">
               <Button size="sm" variant="outline" onclick={pickFolder}>Change Zotero folder…</Button>

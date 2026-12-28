@@ -1,9 +1,9 @@
 import type { NoscoSection, SemanticPdfIndex } from '@ziegel/shared';
 import {
-  type ProjectViewKey,
-  projectViewKey,
   readViewState,
   saveViewState,
+  type WorkspaceViewKey,
+  workspaceViewKey,
 } from './view-state';
 
 export type AutoReadKind = 'pdf' | 'snapshot' | 'epub';
@@ -170,13 +170,13 @@ export function evaluateAutoRead(
 }
 
 export function readProgressKey(
-  projectId: string,
+  workspaceId: string,
   readerKey: string,
   sourceId: string,
   attachmentSha256 = '',
-): ProjectViewKey {
-  return projectViewKey(
-    projectId,
+): WorkspaceViewKey {
+  return workspaceViewKey(
+    workspaceId,
     'read-progress',
     readerKey,
     sourceId,
@@ -185,13 +185,13 @@ export function readProgressKey(
 }
 
 export function readSuppressedKey(
-  projectId: string,
+  workspaceId: string,
   readerKey: string,
   sourceId: string,
   attachmentSha256 = '',
-): ProjectViewKey {
-  return projectViewKey(
-    projectId,
+): WorkspaceViewKey {
+  return workspaceViewKey(
+    workspaceId,
     'read-suppressed',
     readerKey,
     sourceId,
@@ -199,7 +199,7 @@ export function readSuppressedKey(
   );
 }
 
-export function loadReadProgress(key: ProjectViewKey): ReadProgressState {
+export function loadReadProgress(key: WorkspaceViewKey): ReadProgressState {
   const raw = readViewState(key);
   const activeMs =
     typeof raw.activeMs === 'number' &&
@@ -229,7 +229,7 @@ export function loadReadProgress(key: ProjectViewKey): ReadProgressState {
 }
 
 export function saveReadProgress(
-  key: ProjectViewKey,
+  key: WorkspaceViewKey,
   state: ReadProgressState,
 ): void {
   saveViewState(key, {
@@ -240,31 +240,31 @@ export function saveReadProgress(
 }
 
 export function isAutoReadSuppressed(
-  projectId: string,
+  workspaceId: string,
   readerKey: string,
   sourceId: string,
   attachmentSha256 = '',
 ): boolean {
   return (
     readViewState(
-      readSuppressedKey(projectId, readerKey, sourceId, attachmentSha256),
+      readSuppressedKey(workspaceId, readerKey, sourceId, attachmentSha256),
     ).suppressed === true
   );
 }
 
 const suppressionListeners = new Set<
-  (key: ProjectViewKey, suppressed: boolean) => void
+  (key: WorkspaceViewKey, suppressed: boolean) => void
 >();
 
 export function setAutoReadSuppressed(
-  projectId: string,
+  workspaceId: string,
   readerKey: string,
   sourceId: string,
   attachmentSha256: string | undefined,
   suppressed: boolean,
 ): void {
   const key = readSuppressedKey(
-    projectId,
+    workspaceId,
     readerKey,
     sourceId,
     attachmentSha256,
@@ -365,7 +365,7 @@ export interface AutoReadSample {
 
 export interface AutoReadTrackingOptions {
   kind: AutoReadKind;
-  projectId: string;
+  workspaceId: string;
   readerKey: string;
   sourceId: string;
   sha?: string;
@@ -386,13 +386,13 @@ export function startAutoReadTracking(
   options: AutoReadTrackingOptions,
 ): () => void {
   const sha = options.sha ?? '';
-  const { projectId, readerKey, sourceId } = options;
+  const { workspaceId, readerKey, sourceId } = options;
   const readSuppression = () =>
-    isAutoReadSuppressed(projectId, readerKey, sourceId, sha);
+    isAutoReadSuppressed(workspaceId, readerKey, sourceId, sha);
   let suppressed = readSuppression();
-  const onSuppression = (key: ProjectViewKey, value: boolean) => {
+  const onSuppression = (key: WorkspaceViewKey, value: boolean) => {
     if (
-      key.projectId === projectId &&
+      key.workspaceId === workspaceId &&
       key.parts[0] === readerKey &&
       key.parts[1] === sourceId &&
       key.parts[2] === sha
@@ -407,7 +407,7 @@ export function startAutoReadTracking(
     window.addEventListener('storage', onStorage);
 
   const progressKey = readProgressKey(
-    options.projectId,
+    options.workspaceId,
     options.readerKey,
     options.sourceId,
     sha,

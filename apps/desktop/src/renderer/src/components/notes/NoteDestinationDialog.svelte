@@ -14,9 +14,9 @@
   import Input from '../ui/Input.svelte';
 
   let { request }: { request: NoteDestination } = $props();
-  const project = workbench.project;
-  const key = untrack(() => project.projectKey);
-  const source = $derived(project.sourcesById.get(request.sourceId));
+  const workspace = workbench.workspace;
+  const key = untrack(() => workspace.workspaceKey);
+  const source = $derived(workspace.sourcesById.get(request.sourceId));
   const count = $derived(source?.highlights.filter(canEmbedHighlight).length ?? 0);
   let creating = $state(untrack(() => request.kind === 'source'));
   let name = $state(untrack(() => creating ? suggestedName(source?.title ?? '') : ''));
@@ -30,7 +30,7 @@
   let input = $state<HTMLInputElement | null>(null);
   const matches = $derived.by(() => {
     const term = query.trim().toLowerCase();
-    const options = project.noteLinkOptions;
+    const options = workspace.noteLinkOptions;
     return term ? options.filter(({ note, detail }) =>
       `${note.title} ${detail} ${note.path}`.toLowerCase().includes(term)) : options;
   });
@@ -44,7 +44,7 @@
       ? Array.from(clean).slice(0, 60).join('').trimEnd()
       : clean || 'Untitled';
     let next = base;
-    for (let i = 2; project.notesByPath.has(`notes/${next}.md`); i++) next = `${base} ${i}`;
+    for (let i = 2; workspace.notesByPath.has(`notes/${next}.md`); i++) next = `${base} ${i}`;
     return next;
   }
 
@@ -53,11 +53,11 @@
   }
 
   $effect(() => {
-    if (project.projectKey !== key || !source) close();
+    if (workspace.workspaceKey !== key || !source) close();
   });
 
   async function choose(path?: string) {
-    if (!source || busy || project.loading || project.projectKey !== key) return;
+    if (!source || busy || workspace.loading || workspace.workspaceKey !== key) return;
     if (!path && !creating) {
       creating = true;
       name = query.trim();
@@ -67,7 +67,7 @@
       return;
     }
     if (isReadOnly(workbench.syncStatus)) {
-      error = 'This project is read-only.';
+      error = 'This workspace is read-only.';
       return;
     }
     busy = true;
@@ -85,14 +85,14 @@
           ? noteFromSourceMarkdown(source, { title: heading, citation, highlights })
           : `# ${escapeMarkdownInline(heading)}\n\n${block ? block + '\n\n' : ''}`;
         const note = await window.ziegel.notes.create(`notes/${heading}.md`, contents);
-        if (project.projectKey !== key) return;
+        if (workspace.workspaceKey !== key) return;
         path = note.path;
         block = '';
       }
       if (request.kind === 'figure') {
         const { label, caption, page, png } = request;
         const asset = await window.ziegel.notes.importImage(path, label + '.png', png);
-        if (project.projectKey !== key) return;
+        if (workspace.workspaceKey !== key) return;
         const text = escapeMarkdownInline(label);
         const description = caption ? text + ': ' + escapeMarkdownInline(caption.replace(/\s+/g, ' ')) : text;
         block = `![${text}](${relativeDocumentPath(path, asset)})\n*${description}* ([p. ${page}](${buildSourceLink(source.id, { page, attachmentSha256: request.attachmentSha256 })}))`;

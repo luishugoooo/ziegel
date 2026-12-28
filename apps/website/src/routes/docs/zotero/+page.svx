@@ -10,7 +10,7 @@ If Ziegel can’t find your library automatically, click *Choose Zotero folder�
 
 ## Keep your annotations
 
-Leave *Attachments* and *Highlights & ink* checked, and check *Notes* if you want your written notes in the project too.
+Leave *Attachments* and *Highlights & ink* checked, and check *Notes* if you want your written notes in the workspace too.
 
 If you store linked files outside Zotero, use *Set linked files folder…* so Ziegel knows where to find them, and check the import summary afterward for any files that couldn’t be copied.
 

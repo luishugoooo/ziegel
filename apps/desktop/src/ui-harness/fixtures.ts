@@ -1,12 +1,12 @@
 import {
   type Collection,
   noteFromSourceMarkdown,
-  PROJECT_FORMAT_VERSION,
-  type ProjectData,
-  type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceHighlight,
   type SourceItem,
+  WORKSPACE_FORMAT_VERSION,
+  type WorkspaceData,
+  type WorkspaceRegistryEntry,
 } from '@ziegel/shared';
 import type { SetupState } from '../shared/ipc';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
@@ -35,10 +35,10 @@ export interface ScenarioLayoutSeed {
   focusedPaneId: string;
 }
 
-export interface ScenarioProjectState {
+export interface ScenarioWorkspaceState {
   id: string;
   path: string;
-  project: ProjectData;
+  workspace: WorkspaceData;
   noteContents: Record<string, string>;
   typstContents: Record<string, string>;
   typstAssets: Record<string, Uint8Array>;
@@ -51,9 +51,9 @@ export interface ScenarioProjectState {
 
 export interface ScenarioSeed {
   name: HarnessScenarioName;
-  activeProjectId: string | null;
-  projects: Record<string, ScenarioProjectState>;
-  recentProjects: ProjectRegistryEntry[];
+  activeWorkspaceId: string | null;
+  workspaces: Record<string, ScenarioWorkspaceState>;
+  recentWorkspaces: WorkspaceRegistryEntry[];
   setupState: SetupState;
   initialLayout?: ScenarioLayoutSeed;
 }
@@ -65,7 +65,7 @@ const NOW = '2026-11-22T18:30:00.000Z';
 const EARLIER = '2026-11-20T14:10:00.000Z';
 const OLDER = '2026-11-15T09:45:00.000Z';
 
-function buildRichProject(): ScenarioProjectState {
+function buildRichWorkspace(): ScenarioWorkspaceState {
   const collections: Collection[] = [
     {
       id: 'col-methods',
@@ -310,7 +310,7 @@ function buildRichProject(): ScenarioProjectState {
     highlights: true,
   });
   vanceNote +=
-    '\n## Synthesis\n\nKey takeaway: keeping citations, notes, and Typst source under one local project folder avoids synchronization friction. Cross-check with @knuth1984 and @hauge2024.\n';
+    '\n## Synthesis\n\nKey takeaway: keeping citations, notes, and Typst source under one local workspace folder avoids synchronization friction. Cross-check with @knuth1984 and @hauge2024.\n';
 
   const knuthNote = noteFromSourceMarkdown(sources[1], {
     citation: true,
@@ -734,14 +734,14 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
 
   return {
     id: 'proj-ziegel-study',
-    path: '/harness/projects/ziegel-field-study',
-    project: {
+    path: '/harness/workspaces/ziegel-field-study',
+    workspace: {
       meta: {
         id: 'proj-ziegel-study',
         name: 'Ziegel Field Study',
         createdAt: OLDER,
         updatedAt: NOW,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections,
       noteCollections,
@@ -798,17 +798,17 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
   };
 }
 
-function buildEmptyProject(): ScenarioProjectState {
+function buildEmptyWorkspace(): ScenarioWorkspaceState {
   return {
     id: 'proj-empty-workspace',
-    path: '/harness/projects/empty-workspace',
-    project: {
+    path: '/harness/workspaces/empty-workspace',
+    workspace: {
       meta: {
         id: 'proj-empty-workspace',
         name: 'Empty Workspace',
         createdAt: NOW,
         updatedAt: NOW,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],
@@ -829,23 +829,23 @@ function buildEmptyProject(): ScenarioProjectState {
 export function createScenarioSeed(
   name: HarnessScenarioName = 'default',
 ): ScenarioSeed {
-  const rich = buildRichProject();
-  const empty = buildEmptyProject();
-  const projects: Record<string, ScenarioProjectState> = {
+  const rich = buildRichWorkspace();
+  const empty = buildEmptyWorkspace();
+  const workspaces: Record<string, ScenarioWorkspaceState> = {
     [rich.id]: rich,
     [empty.id]: empty,
   };
-  const recentProjects: ProjectRegistryEntry[] = [
+  const recentWorkspaces: WorkspaceRegistryEntry[] = [
     {
       id: rich.id,
-      name: rich.project.meta.name,
+      name: rich.workspace.meta.name,
       path: rich.path,
       lastOpenedAt: NOW,
       managed: true,
     },
     {
       id: empty.id,
-      name: empty.project.meta.name,
+      name: empty.workspace.meta.name,
       path: empty.path,
       lastOpenedAt: EARLIER,
       managed: true,
@@ -871,9 +871,9 @@ export function createScenarioSeed(
     case 'empty':
       return {
         name,
-        activeProjectId: empty.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: empty.id,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
         initialLayout: {
           panes: [
@@ -891,9 +891,9 @@ export function createScenarioSeed(
     case 'typst':
       return {
         name,
-        activeProjectId: rich.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: rich.id,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
         initialLayout: {
           panes: [
@@ -921,9 +921,9 @@ export function createScenarioSeed(
     case 'notes':
       return {
         name,
-        activeProjectId: rich.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: rich.id,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
         initialLayout: {
           panes: [
@@ -944,9 +944,9 @@ export function createScenarioSeed(
     case 'pdf':
       return {
         name,
-        activeProjectId: rich.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: rich.id,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
         initialLayout: {
           panes: [
@@ -970,18 +970,18 @@ export function createScenarioSeed(
     case 'welcome':
       return {
         name,
-        activeProjectId: null,
-        projects,
-        recentProjects,
+        activeWorkspaceId: null,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
       };
 
     case 'setup':
       return {
         name,
-        activeProjectId: rich.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: rich.id,
+        workspaces,
+        recentWorkspaces,
         setupState: {
           completed: false,
           nosco: {
@@ -997,9 +997,9 @@ export function createScenarioSeed(
     default:
       return {
         name: 'default',
-        activeProjectId: rich.id,
-        projects,
-        recentProjects,
+        activeWorkspaceId: rich.id,
+        workspaces,
+        recentWorkspaces,
         setupState: completedSetup,
         initialLayout: {
           panes: [

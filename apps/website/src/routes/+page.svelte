@@ -71,7 +71,7 @@
   <ul class="mt-5 space-y-3.5 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
     <li>
       <span class="font-sans text-sm font-medium text-foreground">Local-first and Git-friendly.</span>
-      Projects are self-contained folders of plain-text files — fast on your machine and ready to push anywhere.
+      Workspaces are self-contained folders of plain-text files — fast on your machine and ready to push anywhere.
     </li>
     <li>
       <span class="font-sans text-sm font-medium text-foreground">No external setup.</span>
@@ -79,7 +79,7 @@
     </li>
     <li>
       <span class="font-sans text-sm font-medium text-foreground">No built-in AI, agent-ready.</span>
-      Ziegel will never include integrated generative AI. Plain project directories let any external agent work directly with your files.
+      Ziegel will never include integrated generative AI. Plain workspace directories let any external agent work directly with your files.
     </li>
     <li>
       <span class="font-sans text-sm font-medium text-foreground">Free forever, with optional sync.</span>

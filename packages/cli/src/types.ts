@@ -2,10 +2,10 @@ import type {
   HighlightColor,
   HighlightRect,
   NoteSummary,
-  ProjectData,
   SmartCollection,
   SourceHighlight,
   SourceItem,
+  WorkspaceData,
 } from '@ziegel/shared/cli';
 
 export type ExecutionMode = 'bridge' | 'standalone';
@@ -25,9 +25,9 @@ export interface BridgeRuntimeDescriptor {
   startedAt?: string;
 }
 
-export interface BridgeProjectSnapshot {
+export interface BridgeWorkspaceSnapshot {
   revision?: number;
-  project: ProjectData;
+  workspace: WorkspaceData;
   path: string;
   notes: NoteSummary[];
   readActor?: string | null;
@@ -77,7 +77,7 @@ export interface CliIo {
 }
 
 export interface GlobalOptions {
-  project?: string;
+  workspace?: string;
   json: boolean;
   standalone: boolean;
   force: boolean;

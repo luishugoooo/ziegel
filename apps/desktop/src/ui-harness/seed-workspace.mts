@@ -4,10 +4,10 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateRawSync } from 'node:zlib';
 import {
-  projectFile,
-  projectFileData,
   sourceDataPath,
-} from '../main/project/project-store';
+  workspaceFile,
+  workspaceFileData,
+} from '../main/workspace/workspace-store';
 import type { ScenarioSeed } from './fixtures';
 import { SAMPLE_PDF_PRIMARY } from './sample-pdf';
 
@@ -141,7 +141,7 @@ async function write(path: string, value: string | Uint8Array, date?: string) {
 }
 
 async function seedZotero(dataDir: string) {
-  // Keep the PDF valid and give it a distinct hash from the project fixture.
+  // Keep the PDF valid and give it a distinct hash from the workspace fixture.
   await write(
     join(dataDir, 'storage/LAYOUT01/reader.pdf'),
     Buffer.concat([SAMPLE_PDF_PRIMARY, Buffer.from('\n')]),
@@ -229,13 +229,13 @@ async function seedZotero(dataDir: string) {
 }
 
 export async function seedWorkspace(root: string, seed: ScenarioSeed) {
-  const projectsDir = join(root, 'projects');
+  const workspacesDir = join(root, 'workspaces');
   const registryDir = join(root, 'settings');
   const samples = join(root, 'samples');
   const zoteroDir = join(root, 'Zotero');
   await Promise.all(
-    Object.values(seed.projects).map(async (fixture) => {
-      fixture.path = join(projectsDir, basename(fixture.path));
+    Object.values(seed.workspaces).map(async (fixture) => {
+      fixture.path = join(workspacesDir, basename(fixture.path));
       for (const dir of [
         'notes',
         'sources',
@@ -246,11 +246,11 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
         await mkdir(join(fixture.path, dir), { recursive: true });
       }
       await write(
-        join(fixture.path, projectFile),
-        JSON.stringify(projectFileData(fixture.project)),
+        join(fixture.path, workspaceFile),
+        JSON.stringify(workspaceFileData(fixture.workspace)),
       );
       await Promise.all(
-        fixture.project.sources.map(async (source) => {
+        fixture.workspace.sources.map(async (source) => {
           const primary = source.attachments[0];
           if (primary) {
             const { kind, path } = primary;
@@ -300,11 +300,11 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
     }),
   );
   await write(
-    join(registryDir, 'recent-projects.json'),
+    join(registryDir, 'recent-workspaces.json'),
     JSON.stringify(
-      seed.recentProjects.map((entry) => ({
+      seed.recentWorkspaces.map((entry) => ({
         ...entry,
-        path: seed.projects[entry.id].path,
+        path: seed.workspaces[entry.id].path,
       })),
     ),
   );
@@ -316,8 +316,8 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
       join(samples, 'paper.bib'),
       '@article{fixture, title={A Seeded Reference}, author={Rivera, Alex}, year={2026}}',
     ),
-    mkdir(join(root, 'custom-project'), { recursive: true }),
-    mkdir(join(root, 'managed-projects'), { recursive: true }),
+    mkdir(join(root, 'custom-workspace'), { recursive: true }),
+    mkdir(join(root, 'managed-workspaces'), { recursive: true }),
   ]);
-  return { projectsDir, registryDir, samples, zoteroDir };
+  return { workspacesDir, registryDir, samples, zoteroDir };
 }

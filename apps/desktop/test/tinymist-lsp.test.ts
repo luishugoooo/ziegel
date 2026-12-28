@@ -10,9 +10,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ProjectManager } from '../src/main/project-manager';
 import { LspFramer, TinymistLspService } from '../src/main/tinymist-lsp';
 import { TinymistPreviewProxy } from '../src/main/tinymist-preview-proxy';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 import {
   createDefaultTemplateOptions,
   generateTypstTemplateFiles,
@@ -181,16 +181,16 @@ process.stdin.on('data', chunk => {
 }
 
 test.skipIf(process.platform === 'win32')(
-  'maps LSP queries, diagnostics and server requests, and clears state on project switch',
+  'maps LSP queries, diagnostics and server requests, and clears state on workspace switch',
   async () => {
     const messages = await fakeLsp();
-    await lsp.ensureProject('one', root);
+    await lsp.ensureWorkspace('one', root);
     await lsp.openDocument(main, 'draft', 1);
     await lsp.saveDocument(main);
     await waitForCount(() => diagnostics.length, 2);
     expect(diagnostics).toEqual([
       {
-        projectId: 'one',
+        workspaceId: 'one',
         path: main,
         diagnostics: [
           {
@@ -204,10 +204,10 @@ test.skipIf(process.platform === 'win32')(
           },
         ],
       },
-      { projectId: 'one', path: main, diagnostics: [] },
+      { workspaceId: 'one', path: main, diagnostics: [] },
     ]);
     expect(jumps).toEqual([
-      { projectId: 'one', path: main, line: 2, column: 3 },
+      { workspaceId: 'one', path: main, line: 2, column: 3 },
     ]);
     expect(await messages()).toEqual(
       expect.arrayContaining([
@@ -243,14 +243,14 @@ test.skipIf(process.platform === 'win32')(
     const preview = await lsp.startPreview(main);
     const other = join(root, 'other');
     await mkdir(join(other, 'typst'), { recursive: true });
-    await lsp.ensureProject('two', other);
+    await lsp.ensureWorkspace('two', other);
     expect((await fetch(preview.url)).status).toBe(404);
     expect(statuses.at(-1)).toMatchObject({
-      projectId: 'one',
+      workspaceId: 'one',
       status: 'disposed',
     });
     await expect(lsp.openDocument('../escape.typ', '', 1)).rejects.toThrow(
-      'Invalid project path',
+      'Invalid workspace path',
     );
     expect(
       (await messages())
@@ -264,7 +264,7 @@ test.skipIf(process.platform === 'win32')(
   'recovers the dirty buffer and preview at the same URL after the LSP crashes',
   async () => {
     const messages = await fakeLsp();
-    await lsp.ensureProject('one', root);
+    await lsp.ensureWorkspace('one', root);
     await Promise.all([
       lsp.openDocument(main, 'draft', 1),
       lsp.changeDocument(main, 'dirty 🍁', 2),
@@ -335,7 +335,7 @@ test.skipIf(process.platform === 'win32')(
   'restarts an unresponsive live preview and replays edits made during the stall',
   async () => {
     const messages = await fakeLsp();
-    await lsp.ensureProject('one', root);
+    await lsp.ensureWorkspace('one', root);
     await lsp.openDocument(main, 'initial', 1);
     const preview = await lsp.startPreview(main);
     await lsp.changeDocument(main, 'stall preview', 2);
@@ -370,7 +370,7 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(!existsSync(bundled))(
   'formats and opens an HTTP and WebSocket preview with bundled Tinymist',
   async () => {
-    await lsp.ensureProject('real', root);
+    await lsp.ensureWorkspace('real', root);
     await lsp.openDocument(main, '= A paper\n#let answer=42\n#answer\n', 1);
     expect(await lsp.format(main)).not.toHaveLength(0);
     const preview = await lsp.startPreview(main);
@@ -414,17 +414,17 @@ test.skipIf(!existsSync(bundled))(
 test.skipIf(!existsSync(bundled))(
   'previews a template after deleting and recreating its component folder',
   async () => {
-    const projects = new ProjectManager({
+    const workspaces = new WorkspaceManager({
       registryDir: join(root, 'registry'),
-      onTypstFilesCreated: (projectId, path, paths) => {
-        void lsp.invalidateFiles(projectId, path, paths).catch(console.warn);
+      onTypstFilesCreated: (workspaceId, path, paths) => {
+        void lsp.invalidateFiles(workspaceId, path, paths).catch(console.warn);
       },
     });
-    const { path, project } = await projects.createProject(
+    const { path, workspace } = await workspaces.createWorkspace(
       join(root, 'paper'),
       'Paper',
     );
-    await lsp.ensureProject(project.meta.id, path);
+    await lsp.ensureWorkspace(workspace.meta.id, path);
     const { content, components } = generateTypstTemplateFiles(
       main,
       createDefaultTemplateOptions({ title: 'Paper', bibliography: false }),
@@ -449,11 +449,11 @@ test.skipIf(!existsSync(bundled))(
     };
 
     try {
-      await projects.createTypstFile(main, content, components);
+      await workspaces.createTypstFile(main, content, components);
       await lsp.openDocument(main, content, 1);
       await expectPreviewDocument();
 
-      await projects.deleteTypstFile('typst/components');
+      await workspaces.deleteTypstFile('typst/components');
       await waitForCount(
         () =>
           Number(
@@ -467,15 +467,15 @@ test.skipIf(!existsSync(bundled))(
           ),
         1,
       );
-      await projects.deleteTypstFile(main);
+      await workspaces.deleteTypstFile(main);
       await lsp.killPreview(main);
       await lsp.closeDocument(main);
 
-      await projects.createTypstFile(main, content, components);
+      await workspaces.createTypstFile(main, content, components);
       await lsp.openDocument(main, content, 1);
       await expectPreviewDocument();
     } finally {
-      await projects.closeProject();
+      await workspaces.closeWorkspace();
     }
   },
   15_000,
@@ -490,7 +490,7 @@ test.skipIf(!existsSync(bundled))(
     await writeFile(join(root, main), source);
     await writeFile(join(root, chapter), '#undefined_variable');
     await writeFile(join(root, unrelated), '= Independent');
-    await lsp.ensureProject('real', root);
+    await lsp.ensureWorkspace('real', root);
     await lsp.openDocument(main, source, 1);
     await lsp.startPreview(main);
     await lsp.startPreview(unrelated);
@@ -518,7 +518,7 @@ test.skipIf(process.platform === 'win32')(
     const messages = await fakeLsp();
     const second = 'typst/second.typ';
     await writeFile(join(root, second), '= Second\n');
-    await lsp.ensureProject('one', root);
+    await lsp.ensureWorkspace('one', root);
     await lsp.openDocument(main, '= Main\n', 1);
     await lsp.openDocument(second, '= Second\n', 2);
     await lsp.focusDocument(second);
@@ -567,7 +567,7 @@ test.skipIf(!existsSync(bundled))(
       '= Second Document\n#pagebreak()\n= Page Two\n#pagebreak()\n= Page Three\n';
     await writeFile(join(root, first), firstText);
     await writeFile(join(root, second), secondText);
-    await lsp.ensureProject('real', root);
+    await lsp.ensureWorkspace('real', root);
     await lsp.openDocument(first, firstText, 1);
     await lsp.focusDocument(first);
     const firstPreview = await lsp.startPreview(first);

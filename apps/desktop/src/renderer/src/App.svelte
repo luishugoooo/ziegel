@@ -15,7 +15,7 @@
   import SetupScreen from './components/layout/SetupScreen.svelte';
   import Sidebar from './components/layout/Sidebar.svelte';
   import SplitWorkbench from './components/layout/SplitWorkbench.svelte';
-  import SyncProjectDialog from './components/layout/SyncProjectDialog.svelte';
+  import SyncWorkspaceDialog from './components/layout/SyncWorkspaceDialog.svelte';
   import Titlebar from './components/layout/Titlebar.svelte';
   import ToastStack from './components/layout/ToastStack.svelte';
   import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
@@ -74,7 +74,7 @@
     setupRequest += 1;
     setupPhase = 'done';
     if (noscoInstalled) {
-      workbench.project.notify('PDF engine installed', 'success');
+      workbench.workspace.notify('PDF engine installed', 'success');
     }
     void workbench.semantic.refreshNoscoAvailability();
   }
@@ -113,8 +113,8 @@
     const stopTheme = theme.connect();
     if (!window.ziegel) {
       setupPhase = 'done';
-      workbench.project.loading = false;
-      workbench.project.error = 'The desktop project service is unavailable.';
+      workbench.workspace.loading = false;
+      workbench.workspace.error = 'The desktop workspace service is unavailable.';
       return stopTheme;
     }
     const offWindowSave = installWindowSave(window.ziegel.events.onWindowSaveRequest, async () => {
@@ -133,19 +133,19 @@
           applyUiDeepLink(event);
         }
       } else if (event.kind === 'auth-completed') {
-        workbench.project.notify('Signed in to Ziegel Sync', 'success');
+        workbench.workspace.notify('Signed in to Ziegel Sync', 'success');
       } else if (event.kind === 'auth-error' || event.kind === 'billing-error') {
-        workbench.project.notify(event.message, 'error');
+        workbench.workspace.notify(event.message, 'error');
       } else if (event.kind === 'billing-return') {
-        void workbench.refreshRemoteProjects(true);
+        void workbench.refreshRemoteWorkspaces(true);
         if (event.status === 'success' && event.account.billing?.entitled) {
-          workbench.project.notify('Ziegel Sync plan active', 'success');
+          workbench.workspace.notify('Ziegel Sync plan active', 'success');
         }
       }
     };
     const offDeepLink = window.ziegel.events.onSyncDeepLink?.(handleDeepLink);
     const offSyncNotification = window.ziegel.events.onSyncNotification?.(
-      (event) => workbench.project.notify(event.message, event.kind),
+      (event) => workbench.workspace.notify(event.message, event.kind),
     );
     void window.ziegel.sync
       ?.consumePendingDeepLinks?.()
@@ -184,7 +184,7 @@
   }
 
   async function openFileHistory(path: string) {
-    if (!workbench.syncStatus.remoteProjectId) return;
+    if (!workbench.syncStatus.remoteWorkspaceId) return;
     await workbench.layout.flushEditor(path);
     historyFilePath = path;
     modals.show('history');
@@ -195,21 +195,21 @@
     modals.show('palette');
   }
 
-  function openProject() {
-    void workbench.project.changeProject(() => window.ziegel.projects.open());
+  function openWorkspace() {
+    void workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.open());
   }
 
-  function newProject() {
+  function newWorkspace() {
     const canSync = Boolean(workbench.syncAccount?.user);
     modals.prompt({
-      title: 'New project',
-      label: 'Project name',
+      title: 'New workspace',
+      label: 'Workspace name',
       actionLabel: 'Create',
       sync: canSync,
-      action: (name, sync) => workbench.project.changeProject(() =>
-        window.ziegel.projects.create(name, canSync ? { sync } : undefined)),
-      custom: (name, sync) => workbench.project.changeProject(() =>
-        window.ziegel.projects.create(name, { customFolder: true, ...(canSync ? { sync } : {}) })),
+      action: (name, sync) => workbench.workspace.changeWorkspace(() =>
+        window.ziegel.workspaces.create(name, canSync ? { sync } : undefined)),
+      custom: (name, sync) => workbench.workspace.changeWorkspace(() =>
+        window.ziegel.workspaces.create(name, { customFolder: true, ...(canSync ? { sync } : {}) })),
     });
   }
 
@@ -258,12 +258,12 @@
   function dropFiles(event: DragEvent) {
     if (!hasAttachmentFiles(event.dataTransfer)) return;
     event.preventDefault();
-    if (setupPhase === 'done' && workbench.project.snapshot && !workbench.project.loading)
+    if (setupPhase === 'done' && workbench.workspace.snapshot && !workbench.workspace.loading)
       void workbench.sources.importFilePaths(extractAttachmentPaths(event.dataTransfer));
   }
 
   $effect(() => {
-    const sourcesById = workbench.project.sourcesById;
+    const sourcesById = workbench.workspace.sourcesById;
     if (sourcesById.size === 0) return;
     for (const pane of workbench.layout.panes) {
       const tab = pane.tabs.find(({ id }) => id === pane.activeId);
@@ -280,7 +280,7 @@
 
   function exportTypst(filePath?: string) {
     const active = workbench.layout.activeTab;
-    const files = workbench.project.snapshot?.typstFiles ?? [];
+    const files = workbench.workspace.snapshot?.typstFiles ?? [];
     const activeTypstPath =
       active?.kind === 'typst'
         ? workbench.typst.documentRootFor(active.filePath)
@@ -295,7 +295,7 @@
         files.find((file) => roots.has(file.path))?.path ??
         files[0]?.path);
     if (!path) {
-      workbench.project.notify('Create a Typst file before exporting.', 'error');
+      workbench.workspace.notify('Create a Typst file before exporting.', 'error');
       return;
     }
     void workbench.typst.exportTypst(path);
@@ -316,17 +316,17 @@
   let lastFocusedTypstPath: string | null = null;
   let lastSyncedPreviewKey = '';
   $effect(() => {
-    const projectKey = workbench.project.projectKey;
-    const generation = workbench.project.generation;
-    const session = projectKey ? `${projectKey}\0${generation}` : '';
+    const workspaceKey = workbench.workspace.workspaceKey;
+    const generation = workbench.workspace.generation;
+    const session = workspaceKey ? `${workspaceKey}\0${generation}` : '';
     if (session !== lastFocusSession) {
       lastFocusSession = session;
       lastFocusedTypst = '';
       lastFocusedTypstPath = null;
       lastSyncedPreviewKey = '';
     }
-    if (!session || !workbench.project.snapshot) return;
-    const typstFiles = workbench.project.typstFiles;
+    if (!session || !workbench.workspace.snapshot) return;
+    const typstFiles = workbench.workspace.typstFiles;
     const exists = (path: string) => typstFiles.some((file) => file.path === path);
     if (activeTab?.kind === 'typst') {
       const targetRoot = workbench.typst.documentRootFor(activeTab.filePath);
@@ -378,16 +378,16 @@
   });
   let activeSource = $derived(
     activeTab && 'sourceId' in activeTab
-      ? workbench.project.sourcesById.get(activeTab.sourceId)
+      ? workbench.workspace.sourcesById.get(activeTab.sourceId)
       : undefined,
   );
   let commands = $derived<PaletteCommand[]>([
-    ...(workbench.project.snapshot ? [
+    ...(workbench.workspace.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
       { label: 'New blank Typst file', icon: FileCode2, action: () => newDocument('typst') },
       { label: 'New Typst file from template', icon: FileCode2, action: () => openTypstTemplate('') },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
-      { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
+      { label: 'Copy from another workspace…', icon: Copy, action: () => openAddSource('workspace') },
       ...(activeSource && workbench.sources.canMarkSourceRead ? [{
         label: workbench.sources.isSourceRead(activeSource) ? 'Mark source as unread' : 'Mark source as read',
         icon: CircleCheck,
@@ -413,7 +413,7 @@
         label: 'Format Typst document', icon: FileCode2,
         action: () => { if (activeTab?.kind === 'typst') workbench.typst.requestTypstFormat(activeTab.filePath); },
       }] : []),
-      ...(workbench.syncStatus.remoteProjectId && (activeTab?.kind === 'note' || activeTab?.kind === 'typst') ? [{
+      ...(workbench.syncStatus.remoteWorkspaceId && (activeTab?.kind === 'note' || activeTab?.kind === 'typst') ? [{
         label: 'File history…', icon: History,
         action: () => {
           if (activeTab?.kind === 'note') void openFileHistory(activeTab.notePath);
@@ -421,14 +421,14 @@
         },
       }] : []),
       { label: 'Export Typst PDF', icon: Download, action: exportTypst },
-      { label: 'Share / Sync project…', icon: Users, action: openSyncShare },
+      { label: 'Share / Sync workspace…', icon: Users, action: openSyncShare },
       ...(workbench.syncStatus.state === 'paused'
-        ? [{ label: 'Resume sync', icon: RefreshCw, action: () => void workbench.project.run(() => window.ziegel.sync.resumePaused()) }]
+        ? [{ label: 'Resume sync', icon: RefreshCw, action: () => void workbench.workspace.run(() => window.ziegel.sync.resumePaused()) }]
         : []),
-      { label: 'Close project', icon: LogOut, action: () => void workbench.project.closeProject() },
+      { label: 'Close workspace', icon: LogOut, action: () => void workbench.workspace.closeWorkspace() },
     ] : []),
     { label: 'Import from Zotero…', icon: BookDown, action: () => openZoteroImport() },
-    { label: 'Join synced project…', icon: Cloud, action: openSyncJoin },
+    { label: 'Join synced workspace…', icon: Cloud, action: openSyncJoin },
     { label: spellcheck.enabled ? 'Disable proofreading' : 'Enable proofreading', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { modals.show('settings'); } },
@@ -449,8 +449,8 @@
     if (input.ctrlKey && !input.metaKey && !input.altKey && key === 'tab') {
       if (
         setupPhase === 'done' &&
-        workbench.project.snapshot &&
-        !workbench.project.loading &&
+        workbench.workspace.snapshot &&
+        !workbench.workspace.loading &&
         !modals.isOpen()
       ) {
         return () => workbench.layout.cycleTab(input.shiftKey ? -1 : 1);
@@ -463,8 +463,8 @@
         !input.shiftKey &&
         (key === 'arrowleft' || key === 'arrowright') &&
         setupPhase === 'done' &&
-        workbench.project.snapshot &&
-        !workbench.project.loading &&
+        workbench.workspace.snapshot &&
+        !workbench.workspace.loading &&
         !modals.isOpen()
       ) {
         return () => workbench.layout.focusAdjacentPane(key === 'arrowleft' ? -1 : 1);
@@ -477,7 +477,7 @@
     if (!input.shiftKey && key === ',') return () => { modals.show('settings'); };
     if (setupPhase !== 'done') return;
     if (key === 'p') return () => openPalette(!input.shiftKey);
-    if (!workbench.project.snapshot || workbench.project.loading) return;
+    if (!workbench.workspace.snapshot || workbench.workspace.loading) return;
     const active = workbench.layout.activeTab;
     if (input.shiftKey && key === 'b') return toggleSidebar;
     if (input.shiftKey && key === 'v') {
@@ -558,8 +558,8 @@
 <Tooltip.Provider delayDuration={500}>
   <div class="flex h-full min-h-0 flex-col">
     <Titlebar
-      {newProject}
-      {openProject}
+      {newWorkspace}
+      {openWorkspace}
       importFromZotero={() => openZoteroImport()}
       openSettings={() => { modals.show('settings'); }}
       openPalette={() => openPalette()}
@@ -576,28 +576,28 @@
         openSettings={() => { modals.show('settings'); }}
         onComplete={completeSetup}
       />
-    {:else if workbench.project.snapshot}
-      {#key workbench.project.projectKey}
+    {:else if workbench.workspace.snapshot}
+      {#key workbench.workspace.workspaceKey}
         <main class="flex min-h-0 flex-1">
           {#if workbench.layout.sidebarOpen}
             <Sidebar />
           {/if}
           <SplitWorkbench>
             {#snippet renderReader(sourceId, instanceId, hash)}
-              {const source = $derived(workbench.project.sourcesById.get(sourceId))}
+              {const source = $derived(workbench.workspace.sourcesById.get(sourceId))}
               {#if source}
                 {const attachment = $derived(sourceAttachment(source, hash))}
                 <SourceReader
                   {instanceId}
                   {source}
                   attachmentSha256={hash}
-                  sources={workbench.project.citationSources}
+                  sources={workbench.workspace.citationSources}
                   semanticIndex={workbench.semantic.semanticIndices[attachment?.sha256 ?? ""]}
                   citationGraph={workbench.semantic.citationGraph}
                   onOpenSourceInspector={(id) => workbench.layout.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourceReader={(id) => workbench.layout.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.sources.addReferenceSource(bib)}
-                  onNotify={(message, kind) => workbench.project.notify(message, kind)}
+                  onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
                   onShortcut={(event) => handleReaderShortcut(attachmentTabId(sourceId,hash), event)}
                 />
               {/if}
@@ -606,28 +606,28 @@
               <NoteEditor
                 {instanceId}
                 {notePath}
-                sources={workbench.project.sources}
-                citationSources={workbench.project.citationSources}
+                sources={workbench.workspace.sources}
+                citationSources={workbench.workspace.citationSources}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane, attachmentSha256) => workbench.jumpToLocation(sourceId, { page, highlightId, attachmentSha256 }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}
                 onOpenHistory={(path) => void openFileHistory(path)}
-                onNotify={(message, kind) => workbench.project.notify(message, kind)}
+                onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
               />
             {/snippet}
             {#snippet renderTypst(filePath, instanceId)}
               <TypstEditor
                 {instanceId}
                 {filePath}
-                sources={workbench.project.citationSources}
-                notes={workbench.project.notes}
+                sources={workbench.workspace.citationSources}
+                notes={workbench.workspace.notes}
                 diagnostics={workbench.typst.diagnostics[filePath]}
                 onOpenPreview={(path) => workbench.typst.openTypstPreview(path)}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`typst:${filePath}`, dirty)}
                 onOpenHistory={(path) => void openFileHistory(path)}
-                onNotify={(message, kind) => workbench.project.notify(message, kind)}
+                onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
               />
             {/snippet}
             {#snippet renderTypstPreview(filePath)}
@@ -641,7 +641,7 @@
               <TypstAssetPreview {filePath} />
             {/snippet}
             {#snippet renderSource(sourceId)}
-              {const source = $derived(workbench.project.sourcesById.get(sourceId))}
+              {const source = $derived(workbench.workspace.sourcesById.get(sourceId))}
               {#if source}<SourceInspector {source} {deleteSource} />{/if}
             {/snippet}
             {#snippet renderLibrary()}<LibraryTable />{/snippet}
@@ -650,7 +650,7 @@
         </main>
       {/key}
     {:else}
-      <WelcomeScreen {openProject} importFromZotero={() => openZoteroImport()} />
+      <WelcomeScreen {openWorkspace} importFromZotero={() => openZoteroImport()} />
     {/if}
   </div>
 
@@ -664,7 +664,7 @@
     initialCollection={modals.sourceCollection}
     openZoteroImport={() => {
       modals.setOpen('source', false);
-      openZoteroImport('current-project');
+      openZoteroImport('current-workspace');
     }}
   />
   <ZoteroImportDialog bind:open={() => modals.surface === 'zotero', (open) => modals.setOpen('zotero', open)} defaultMode={modals.zoteroDefaultMode} />
@@ -675,7 +675,7 @@
     onResolve={(action) => void workbench.sources.resolveConflict(action)}
   />
   <SettingsDialog bind:open={() => modals.surface === 'settings', (open) => modals.setOpen('settings', open)} />
-  <SyncProjectDialog
+  <SyncWorkspaceDialog
     bind:open={() => modals.surface === 'sync', (open) => modals.setOpen('sync', open)}
     bind:mode={syncDialogMode}
     initialToken={syncJoinToken}

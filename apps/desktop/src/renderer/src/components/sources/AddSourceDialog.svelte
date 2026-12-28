@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type AddMode = 'identifier' | 'bibtex' | 'manual' | 'project';
+  export type AddMode = 'identifier' | 'bibtex' | 'manual' | 'workspace';
 </script>
 
 <script lang="ts">
@@ -53,12 +53,12 @@
   let busy = $state(false);
   let error = $state('');
   let session = 0;
-  let options = $derived(collectionOptions(workbench.project.snapshot?.project.collections ?? [], 'Unfiled'));
+  let options = $derived(collectionOptions(workbench.workspace.snapshot?.workspace.collections ?? [], 'Unfiled'));
   const modes = [
     { value: 'identifier', label: 'Look up' },
     { value: 'bibtex', label: 'BibTeX / RIS' },
     { value: 'manual', label: 'Manual' },
-    { value: 'project', label: 'From project' },
+    { value: 'workspace', label: 'From workspace' },
   ];
   const referenceFormats: Array<{ value: ReferenceFileFormat; label: string }> = [
     { value: 'bibtex', label: 'BibTeX' },
@@ -108,12 +108,12 @@
     referenceFiles = referenceFiles.filter((p) => p !== targetPath);
   }
 
-  let destinationId = $derived(workbench.project.snapshot?.project.meta.id);
-  let destinationSources = $derived(workbench.project.snapshot?.project.sources ?? []);
-  let otherProjects = $derived(workbench.project.recentProjects.filter(({ id }) => id !== destinationId));
-  let preferredProjectId = $state('');
-  let selectedProjectId = $derived(otherProjects.find(({ id }) => id === preferredProjectId)?.id ?? otherProjects[0]?.id ?? '');
-  let loadedProject = $state.raw<{ id: string; sources: SourceItem[] } | null>(null);
+  let destinationId = $derived(workbench.workspace.snapshot?.workspace.meta.id);
+  let destinationSources = $derived(workbench.workspace.snapshot?.workspace.sources ?? []);
+  let otherWorkspaces = $derived(workbench.workspace.recentWorkspaces.filter(({ id }) => id !== destinationId));
+  let preferredWorkspaceId = $state('');
+  let selectedWorkspaceId = $derived(otherWorkspaces.find(({ id }) => id === preferredWorkspaceId)?.id ?? otherWorkspaces[0]?.id ?? '');
+  let loadedWorkspace = $state.raw<{ id: string; sources: SourceItem[] } | null>(null);
   let loadingSources = $state(false);
   let sourceLoadError = $state('');
   let sourceQuery = $state('');
@@ -123,14 +123,14 @@
   let destinationHashes = $derived(new Set(destinationSources.flatMap(sourceAttachments).map(file => file.sha256)));
   let duplicates = $derived(new DuplicateMatcher(destinationSources));
   let sourceRows = $derived(
-    (loadedProject && loadedProject.id === selectedProjectId ? loadedProject.sources : []).map((source) => ({
+    (loadedWorkspace && loadedWorkspace.id === selectedWorkspaceId ? loadedWorkspace.sources : []).map((source) => ({
       source,
       duplicate: (sourceAttachments(source).some(file => destinationHashes.has(file.sha256))) ||
         duplicates.hasMatch(source),
     })),
   );
   let filteredSources = $derived(sourceRows.filter(({ source }) => matchesSource(source, sourceQuery)));
-  let canCopy = $derived(!!destinationId && !!loadedProject && loadedProject.id === selectedProjectId && selectedIds.size > 0 && !loadingSources && !busy);
+  let canCopy = $derived(!!destinationId && !!loadedWorkspace && loadedWorkspace.id === selectedWorkspaceId && selectedIds.size > 0 && !loadingSources && !busy);
 
   $effect(() => {
     if (open) {
@@ -147,24 +147,24 @@
       draft = sourceDraft();
       busy = false;
       attach = true;
-      preferredProjectId = sourceQuery = '';
+      preferredWorkspaceId = sourceQuery = '';
       includeHighlights = true;
       includeDuplicates = false;
     }
   });
 
   $effect(() => {
-    const id = selectedProjectId;
-    loadedProject = null;
+    const id = selectedWorkspaceId;
+    loadedWorkspace = null;
     selectedIds = new Set();
     loadingSources = false;
     sourceLoadError = '';
-    if (!open || mode !== 'project' || !id || !destinationId) return;
+    if (!open || mode !== 'workspace' || !id || !destinationId) return;
 
     let live = true;
     loadingSources = true;
-    void window.ziegel.projects.listSources(id).then((sources) => {
-      if (live) loadedProject = { id, sources };
+    void window.ziegel.workspaces.listSources(id).then((sources) => {
+      if (live) loadedWorkspace = { id, sources };
     }).catch((failure) => {
       if (live) sourceLoadError = errorMessage(failure);
     }).finally(() => {
@@ -205,8 +205,8 @@
 
   async function copySources() {
     const current = session;
-    const { copied, skipped } = await window.ziegel.sources.copyFromProject({
-      fromProjectId: selectedProjectId,
+    const { copied, skipped } = await window.ziegel.sources.copyFromWorkspace({
+      fromWorkspaceId: selectedWorkspaceId,
       sourceIds: [...selectedIds],
       includeHighlights,
       targetCollectionId: collection || undefined,
@@ -217,14 +217,14 @@
     const summary = skipped.length
       ? copied.length ? `${copiedLabel}, skipped ${skippedLabel}` : `Skipped ${skippedLabel}`
       : copiedLabel;
-    workbench.project.notify(summary, copied.length ? 'success' : 'info');
+    workbench.workspace.notify(summary, copied.length ? 'success' : 'info');
     if (current === session) open = false;
   }
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
-    if (mode === 'project') {
+    if (mode === 'workspace') {
       if (canCopy) void perform(copySources);
     } else {
       void perform(mode === 'identifier' && !metadata ? lookup : add);
@@ -259,7 +259,7 @@
   }
 
   async function add() {
-    const projectId = workbench.project.snapshot?.project.meta.id;
+    const workspaceId = workbench.workspace.snapshot?.workspace.meta.id;
     const collectionIds = collection ? [collection] : [];
     const current = session;
     if (mode === 'bibtex') {
@@ -268,7 +268,7 @@
         throw new Error('Choose a reference file or paste BibTeX, RIS, or CSL-JSON entries.');
       }
       const result = await window.ziegel.import.importReferenceFiles({
-        targetProjectId: projectId,
+        targetWorkspaceId: workspaceId,
         ...(referenceFiles.length ? { filePaths: referenceFiles } : {}),
         ...(hasInline
           ? { inline: { format: referenceFormat, content: referenceText } }
@@ -296,7 +296,7 @@
         );
       }
       const message = parts.length ? parts.join(', ') : 'No new sources imported';
-      workbench.project.notify(
+      workbench.workspace.notify(
         message,
         result.failedAttachments > 0
           ? 'info'
@@ -311,7 +311,7 @@
         collectionIds,
         pdfUrl: mode === 'identifier' && attach ? pdfUrl : undefined,
       });
-      if (workbench.project.snapshot?.project.meta.id === projectId && current === session && open)
+      if (workbench.workspace.snapshot?.workspace.meta.id === workspaceId && current === session && open)
         workbench.sources.openSource(source);
     }
     if (current === session) open = false;
@@ -456,21 +456,21 @@
       <Tabs.Content value="manual" class="outline-none">
         {#if mode === 'manual'}<SourceFields tags={workbench.sources.tags} bind:draft details />{/if}
       </Tabs.Content>
-      <Tabs.Content value="project" class="grid gap-2 outline-none">
-        {#if mode === 'project'}
-          {#if !otherProjects.length}
-            <p class="text-xs text-muted-foreground">No other projects available to copy from.</p>
+      <Tabs.Content value="workspace" class="grid gap-2 outline-none">
+        {#if mode === 'workspace'}
+          {#if !otherWorkspaces.length}
+            <p class="text-xs text-muted-foreground">No other workspaces available to copy from.</p>
           {:else}
             <fieldset class="grid min-w-0 gap-1" disabled={busy}>
-              <span class="text-xs text-muted-foreground">Source project</span>
-              <Select label="Source project" bind:value={() => selectedProjectId, (value) => { preferredProjectId = value; error = ''; }}
-                options={otherProjects.map(({ id, name }) => ({ value: id, label: name }))} />
+              <span class="text-xs text-muted-foreground">Source workspace</span>
+              <Select label="Source workspace" bind:value={() => selectedWorkspaceId, (value) => { preferredWorkspaceId = value; error = ''; }}
+                options={otherWorkspaces.map(({ id, name }) => ({ value: id, label: name }))} />
             </fieldset>
             {#if loadingSources}
               <p role="status" class="text-xs text-muted-foreground">Loading sources…</p>
             {:else if sourceLoadError}
               <p role="alert" class="text-xs text-destructive">{sourceLoadError}</p>
-            {:else if loadedProject?.id === selectedProjectId}
+            {:else if loadedWorkspace?.id === selectedWorkspaceId}
               <div class="flex items-center gap-2">
                 <Input aria-label="Filter sources" placeholder="Filter sources…" bind:value={sourceQuery} disabled={busy} class="min-w-0 flex-1" />
                 <Button size="sm" disabled={busy || !filteredSources.length} onclick={selectAllSources}>Select all</Button>
@@ -489,7 +489,7 @@
                             <span>{authorYear(source)}</span>
                             {#if source.attachments[0]}<span>{attachmentLabel(source.attachments[0].kind)}</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
-                            {#if duplicate}<span class="text-ziegel-warning">Already in project</span>{/if}
+                            {#if duplicate}<span class="text-ziegel-warning">Already in workspace</span>{/if}
                           </span>
                         </span>
                       </label>
@@ -497,7 +497,7 @@
                   {/each}
                 </ul>
               {:else}
-                <p class="text-xs text-muted-foreground">{sourceQuery.trim() ? 'No matching sources.' : 'This project has no sources.'}</p>
+                <p class="text-xs text-muted-foreground">{sourceQuery.trim() ? 'No matching sources.' : 'This workspace has no sources.'}</p>
               {/if}
               <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs">
                 <Checkbox label="Include highlights" bind:checked={includeHighlights} disabled={busy} />
@@ -516,7 +516,7 @@
         <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => importFiles()}>
           <FileUp size={14} strokeWidth={1.75} /> Import files…
         </Button>
-        {#if mode === 'project'}
+        {#if mode === 'workspace'}
           <Button type="submit" variant="default" disabled={!canCopy}>
             {busy ? 'Copying…' : `Copy ${selectedIds.size} ${selectedIds.size === 1 ? 'source' : 'sources'}`}
           </Button>

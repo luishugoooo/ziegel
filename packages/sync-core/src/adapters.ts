@@ -20,39 +20,39 @@ export interface OutboxEntry {
 /** Writes resolve only after durability. Document bytes and cursor are one atomic record. */
 export interface SyncStorageAdapter {
   loadDocument(
-    projectId: string,
+    workspaceId: string,
     docId: string,
   ): Promise<DurableDocument | undefined>;
   saveDocument(
-    projectId: string,
+    workspaceId: string,
     docId: string,
     document: DurableDocument,
   ): Promise<void>;
   /** Appends an immutable operation. Reads return operations in enqueue order. */
-  appendOutbox(projectId: string, entry: OutboxEntry): Promise<void>;
+  appendOutbox(workspaceId: string, entry: OutboxEntry): Promise<void>;
   /** Optional atomic batch append for multi-document local commits. */
   appendOutboxBatch?(
-    projectId: string,
+    workspaceId: string,
     entries: readonly OutboxEntry[],
   ): Promise<void>;
-  listOutbox(projectId: string): Promise<OutboxEntry[]>;
-  removeOutbox(projectId: string, clientOpId: string): Promise<void>;
+  listOutbox(workspaceId: string): Promise<OutboxEntry[]>;
+  removeOutbox(workspaceId: string, clientOpId: string): Promise<void>;
 }
 
 export interface BlobTransferAdapter {
   head(
-    projectId: string,
+    workspaceId: string,
     blobId: string,
     signal?: AbortSignal,
   ): Promise<BlobMeta | undefined>;
   upload(
-    projectId: string,
+    workspaceId: string,
     blob: BlobMeta,
     body: ReadableStream<Uint8Array>,
     signal?: AbortSignal,
   ): Promise<BlobMeta>;
   download(
-    projectId: string,
+    workspaceId: string,
     blobId: string,
     signal?: AbortSignal,
   ): Promise<ReadableStream<Uint8Array>>;
@@ -63,6 +63,6 @@ export type SyncSocket = Pick<
   'send' | 'close' | 'binaryType' | 'readyState' | 'addEventListener'
 >;
 export type WebSocketFactory = (
-  projectId: string,
+  workspaceId: string,
   signal: AbortSignal,
 ) => SyncSocket | Promise<SyncSocket>;

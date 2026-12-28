@@ -63,7 +63,7 @@
   );
   let isCurrentSelected = $derived(selectedIndex === 0);
   let isReadOnly = $derived(
-    readOnly || !syncStore.status.remoteProjectId || isSyncReadOnly(syncStore.status),
+    readOnly || !syncStore.status.remoteWorkspaceId || isSyncReadOnly(syncStore.status),
   );
 
   let diffLines = $derived.by<DiffLine[]>(() => {
@@ -180,7 +180,7 @@
         filePath,
         cloneFrontiers(selectedRevision.frontiers),
       );
-      workbench.project.notify(
+      workbench.workspace.notify(
         result.restored ? 'Revision restored' : 'File already matches this revision',
         result.restored ? 'success' : 'info',
       );

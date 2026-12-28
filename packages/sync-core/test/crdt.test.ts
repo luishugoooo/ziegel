@@ -10,10 +10,10 @@ import {
   resolveCitekeyCollisions,
   TextCrdtDoc,
 } from '../src/index.js';
-import { highlight, project, source, time } from './data.js';
+import { highlight, source, time, workspace } from './data.js';
 
 test('two replicas converge on trees, memberships, highlights, names and deleted subtrees', () => {
-  const left = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
+  const left = MetaCrdtDoc.bootstrap({ ...workspace, sources: [source('a')] }, [
     { path: 'notes', docId: 'notes', kind: 'folder' },
     { path: 'notes/Ideas.md', docId: 'ideasNote', kind: 'text' },
     { path: 'notes/Draft.md', docId: 'draft', kind: 'text' },
@@ -96,29 +96,30 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     'notes/same~b-file.md',
     'notes/same~b-file~2.md',
   ]);
-  expect(result.project.noteCollectionIds).toEqual({
+  expect(result.workspace.noteCollectionIds).toEqual({
     'notes/Renamed.md': ['ideas'],
     'notes/DraftRenamed.md': ['ideas'],
   });
-  expect(result.project.collections.map((item) => item.id)).toEqual(['papers']);
-  expect(result.project.noteCollections.map((item) => item.parentId)).toEqual([
-    null,
-    'ideas',
+  expect(result.workspace.collections.map((item) => item.id)).toEqual([
+    'papers',
   ]);
-  expect(result.project.sources[0]).toMatchObject({
+  expect(result.workspace.noteCollections.map((item) => item.parentId)).toEqual(
+    [null, 'ideas'],
+  );
+  expect(result.workspace.sources[0]).toMatchObject({
     collectionIds: ['papers'],
     highlights: [highlight],
   });
   left.setSourceMembership('a', 'papers', false);
   left.setNoteMembership(draft, 'ideas', false);
-  expect(projectMetadata(left).project.noteCollectionIds).toEqual({
+  expect(projectMetadata(left).workspace.noteCollectionIds).toEqual({
     'notes/Renamed.md': ['ideas'],
   });
-  expect(projectMetadata(left).project.sources[0].collectionIds).toEqual([]);
+  expect(projectMetadata(left).workspace.sources[0].collectionIds).toEqual([]);
 });
 
 test('remote paths and collisions are quarantined without blocking valid projection', () => {
-  const doc = MetaCrdtDoc.bootstrap(project, [
+  const doc = MetaCrdtDoc.bootstrap(workspace, [
     { path: 'notes/good.md', docId: 'good', kind: 'text' },
   ]);
   const notes = doc.manifest.roots()[0];
@@ -269,7 +270,10 @@ test('schema v2 projects attachment blobs and validates each kind of highlight a
       ],
     }),
   );
-  const doc = MetaCrdtDoc.bootstrap({ ...project, sources }, [root, ...files]);
+  const doc = MetaCrdtDoc.bootstrap({ ...workspace, sources }, [
+    root,
+    ...files,
+  ]);
   for (const [i, source] of sources.entries()) {
     const { anchor } = source.highlights[0];
     const invalidAnchor =
@@ -291,7 +295,7 @@ test('schema v2 projects attachment blobs and validates each kind of highlight a
   const replica = new MetaCrdtDoc();
   replica.import(doc.exportSnapshot());
   const projected = projectMetadata(replica);
-  expect(projected.project.sources).toEqual(
+  expect(projected.workspace.sources).toEqual(
     sources.map((source, i) => ({
       ...source,
       attachments: [{ ...source.attachments[0], sha256: files[i].blobId }],
@@ -307,7 +311,7 @@ test('schema v2 projects attachment blobs and validates each kind of highlight a
 test('highlight and author writes recursively strip undefined optional fields', () => {
   const doc = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [
         source('a', {
           authors: [{ kind: 'person', last: 'Simpson', first: undefined }],
@@ -342,13 +346,13 @@ test('highlight and author writes recursively strip undefined optional fields', 
   expect(replica.highlights.get(highlight.id)).toEqual(withoutOptionalFields);
   const projected = projectMetadata(replica);
   expect(projected.warnings).toEqual([]);
-  expect(projected.project.sources[0].highlights).toEqual([
+  expect(projected.workspace.sources[0].highlights).toEqual([
     withoutOptionalFields,
   ]);
-  expect(projected.project.sources[0].authors).toEqual([
+  expect(projected.workspace.sources[0].authors).toEqual([
     { kind: 'person', last: 'Simpson' },
   ]);
-  expect(projected.project.sources[0].editors).toEqual([
+  expect(projected.workspace.sources[0].editors).toEqual([
     { kind: 'person', last: 'Ada' },
   ]);
   doc.free();
@@ -356,7 +360,10 @@ test('highlight and author writes recursively strip undefined optional fields', 
 });
 
 test('rejects highlights with null optional fields in schema v2', () => {
-  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, []);
+  const doc = MetaCrdtDoc.bootstrap(
+    { ...workspace, sources: [source('a')] },
+    [],
+  );
   const { author: _author, ...withoutAuthor } = highlight;
   doc.highlights.set(highlight.id, {
     ...withoutAuthor,
@@ -385,7 +392,7 @@ test('rejects highlights with null optional fields in schema v2', () => {
 
 test('source attachment references follow conflict suffixes and reject malformed targets', () => {
   const hash = 'a'.repeat(64);
-  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const doc = MetaCrdtDoc.bootstrap(workspace, []);
   const root = doc.createManifestEntry({
     docId: 'sources',
     kind: 'folder',
@@ -422,7 +429,7 @@ test('source attachment references follow conflict suffixes and reject malformed
     );
   }
   const projected = projectMetadata(doc);
-  for (const source of projected.project.sources) {
+  for (const source of projected.workspace.sources) {
     expect(source.attachments).toEqual(
       source.id === 'second'
         ? [{ kind: 'epub', path: 'sources/book~second.epub', sha256: hash }]
@@ -447,7 +454,7 @@ test('source attachment references follow conflict suffixes and reject malformed
 test('projects and merges per-user source readBy state across replicas', () => {
   const left = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [source('a', { readBy: ['alice'] }), source('b')],
     },
     [],
@@ -455,7 +462,7 @@ test('projects and merges per-user source readBy state across replicas', () => {
   const right = new MetaCrdtDoc();
   right.import(left.exportSnapshot());
 
-  const projected = projectMetadata(right).project.sources;
+  const projected = projectMetadata(right).workspace.sources;
   expect(projected.find((s) => s.id === 'a')?.readBy).toEqual(['alice']);
   expect(projected.find((s) => s.id === 'b')?.readBy).toBeUndefined();
   // Stored in top-level sourceReadBy so older v2 source projectors never see or clobber it.
@@ -469,10 +476,10 @@ test('projects and merges per-user source readBy state across replicas', () => {
   left.import(right.exportUpdates(common));
   right.import(leftUpdate);
   expect(
-    projectMetadata(left).project.sources.find((s) => s.id === 'a')?.readBy,
+    projectMetadata(left).workspace.sources.find((s) => s.id === 'a')?.readBy,
   ).toEqual(['bob']);
   expect(
-    projectMetadata(right).project.sources.find((s) => s.id === 'a')?.readBy,
+    projectMetadata(right).workspace.sources.find((s) => s.id === 'a')?.readBy,
   ).toEqual(['bob']);
 
   // Deleting a source cleans up its sourceReadBy entry.
@@ -483,12 +490,12 @@ test('projects and merges per-user source readBy state across replicas', () => {
   right.setSourceReadBy('b', 'bob', true);
   right.setSourceReadBy('b', 'bob', false);
   expect(
-    projectMetadata(right).project.sources.find((s) => s.id === 'b')?.readBy,
+    projectMetadata(right).workspace.sources.find((s) => s.id === 'b')?.readBy,
   ).toBeUndefined();
 });
 
 test('quarantines non-LoroMap source entries instead of projecting plain values', () => {
-  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const doc = MetaCrdtDoc.bootstrap(workspace, []);
   doc.sources.set('plain-source', {
     title: 'Plain JSON value',
     citekey: 'plain2026',
@@ -497,7 +504,7 @@ test('quarantines non-LoroMap source entries instead of projecting plain values'
     tags: [],
   });
   const projected = projectMetadata(doc);
-  expect(projected.project.sources).toEqual([]);
+  expect(projected.workspace.sources).toEqual([]);
   expect(projected.warnings).toContainEqual({
     kind: 'source',
     id: 'plain-source',
@@ -516,7 +523,7 @@ test('attachmentDocs is authoritative and ignores stray primary pointers', () =>
     path: 'sources/extra.pdf',
     sha256: 'b'.repeat(64),
   };
-  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
+  const doc = MetaCrdtDoc.bootstrap({ ...workspace, sources: [source('a')] }, [
     { path: 'sources', kind: 'folder', docId: 'root' },
     { path: primary.path, kind: 'blob', docId: 'main', blobId: primary.sha256 },
     { path: extra.path, kind: 'blob', docId: 'extra', blobId: extra.sha256 },
@@ -527,7 +534,7 @@ test('attachmentDocs is authoritative and ignores stray primary pointers', () =>
     replica.import(doc.exportSnapshot());
     const result = projectMetadata(replica);
     expect(result.warnings).toEqual([]);
-    return result.project.sources[0];
+    return result.workspace.sources[0];
   };
   // Without an entry in attachmentDocs, primaryAttachmentDocId alone projects nothing.
   expect(snapshot().attachments).toEqual([]);
@@ -559,16 +566,19 @@ for (const deleteBlob of [false, true]) {
       path: 'sources/extra.pdf',
       sha256: 'b'.repeat(64),
     };
-    const left = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
-      { path: 'sources', kind: 'folder', docId: 'root' },
-      { path: main.path, kind: 'blob', docId: 'main', blobId: main.sha256 },
-      {
-        path: extra.path,
-        kind: 'blob',
-        docId: 'extra',
-        blobId: extra.sha256,
-      },
-    ]);
+    const left = MetaCrdtDoc.bootstrap(
+      { ...workspace, sources: [source('a')] },
+      [
+        { path: 'sources', kind: 'folder', docId: 'root' },
+        { path: main.path, kind: 'blob', docId: 'main', blobId: main.sha256 },
+        {
+          path: extra.path,
+          kind: 'blob',
+          docId: 'extra',
+          blobId: extra.sha256,
+        },
+      ],
+    );
     left.setAttachment('a', 'extra', {});
     left.setAttachment('a', 'main', {});
     left.setPrimaryAttachment('a', 'extra');
@@ -598,7 +608,7 @@ for (const deleteBlob of [false, true]) {
     const projectedRight = projectMetadata(right);
     expect(projectedRight).toEqual(projectedLeft);
     expect(projectedLeft.warnings).toEqual([]);
-    expect(projectedLeft.project.sources[0].attachments).toEqual([extra]);
+    expect(projectedLeft.workspace.sources[0].attachments).toEqual([extra]);
     left.free();
     right.free();
   });
@@ -609,7 +619,7 @@ test('concurrent additions to one source converge without replacing its primary'
   const sha256 = 'a'.repeat(64);
   const left = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [source('a', { attachments: [{ path, kind: 'pdf', sha256 }] })],
     },
     [
@@ -639,7 +649,7 @@ test('concurrent additions to one source converge without replacing its primary'
   right.import(update);
   const projected = projectMetadata(left);
   expect(projectMetadata(right)).toEqual(projected);
-  const paper = projected.project.sources[0];
+  const paper = projected.workspace.sources[0];
   expect(paper.attachments[0]?.sha256).toBe(sha256);
   expect(paper.attachments.slice(1).map((file) => file.name)).toEqual([
     'b',
@@ -660,17 +670,17 @@ test('smart collections survive sync and concurrent changes to separate filters'
     rules: [{ field: 'tag' as const, operator: 'is' as const, value: 'test' }],
   };
   const left = MetaCrdtDoc.bootstrap(
-    { ...project, smartCollections: [entry] },
+    { ...workspace, smartCollections: [entry] },
     [],
   );
   const right = new MetaCrdtDoc();
   right.import(left.exportSnapshot());
-  expect(projectMetadata(right).project.smartCollections).toEqual([entry]);
+  expect(projectMetadata(right).workspace.smartCollections).toEqual([entry]);
   left.smartCollections.set('a', { ...entry, name: 'Renamed' });
   right.smartCollections.set('b', { ...entry, id: 'b' });
   left.import(right.exportSnapshot());
   expect(
-    projectMetadata(left).project.smartCollections?.map((f) => f.name),
+    projectMetadata(left).workspace.smartCollections?.map((f) => f.name),
   ).toEqual(['Renamed', 'Tests']);
   left.free();
   right.free();
@@ -679,7 +689,7 @@ test('smart collections survive sync and concurrent changes to separate filters'
 test('projection strips stray legacy keys from CRDT source maps', () => {
   const doc = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [
         source('a', {
           attachments: [
@@ -703,12 +713,12 @@ test('projection strips stray legacy keys from CRDT source maps', () => {
   map.free();
   const projected = projectMetadata(doc);
   expect(projected.warnings).toEqual([]);
-  expect('attachmentDocId' in projected.project.sources[0]).toBe(false);
+  expect('attachmentDocId' in projected.workspace.sources[0]).toBe(false);
   doc.free();
 });
 
 test('ensureManifestFolder picks the projected winner across duplicate sibling folders', () => {
-  const doc = MetaCrdtDoc.bootstrap(project, [
+  const doc = MetaCrdtDoc.bootstrap(workspace, [
     { path: 'notes', kind: 'folder', docId: 'notes-root' },
   ]);
   const notesRoot = doc.manifest
@@ -741,7 +751,7 @@ test('ensureManifestFolder picks the projected winner across duplicate sibling f
   doc.free();
 
   // Capitalized root 'Notes' must be ignored and mixed-case 'notes/Assets' must not produce broken paths.
-  const mixed = MetaCrdtDoc.bootstrap(project, []);
+  const mixed = MetaCrdtDoc.bootstrap(workspace, []);
   mixed.createManifestEntry({ docId: '0-bad', kind: 'folder', name: 'Notes' });
   const realNotes = mixed.createManifestEntry({
     docId: 'z-notes',
@@ -768,7 +778,7 @@ test('concurrent rename and page label extraction merge per attachment field', (
     pageLabels: ['1'],
   };
   const left = MetaCrdtDoc.bootstrap(
-    { ...project, sources: [{ ...source('a'), attachments: [pdf] }] },
+    { ...workspace, sources: [{ ...source('a'), attachments: [pdf] }] },
     [{ ...pdf, kind: 'blob', docId: 'paper', blobId: pdf.sha256 }],
   );
   const right = new MetaCrdtDoc();
@@ -778,14 +788,14 @@ test('concurrent rename and page label extraction merge per attachment field', (
     right.setAttachment('a', 'paper', { ...pdf, pageLabels: ['i'] });
     left.import(right.exportUpdates());
     right.import(left.exportUpdates());
-    expect(projectMetadata(left).project.sources[0].attachments).toEqual([
+    expect(projectMetadata(left).workspace.sources[0].attachments).toEqual([
       { ...pdf, name: 'New', pageLabels: ['i'] },
     ]);
     expect(projectMetadata(right)).toEqual(projectMetadata(left));
     left.setAttachment('a', 'paper');
     left.setAttachment('a', 'paper', {});
     expect(
-      projectMetadata(left).project.sources[0].attachments[0].name,
+      projectMetadata(left).workspace.sources[0].attachments[0].name,
     ).toBeUndefined();
   } finally {
     left.free();
@@ -796,7 +806,7 @@ test('concurrent rename and page label extraction merge per attachment field', (
 test('projection distinguishes membership maps from JSON lookalikes and ignores deleted entries', () => {
   const doc = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       collections: ['real', 'fake'].map((id) => ({
         id,
         name: id,
@@ -835,7 +845,7 @@ test('projection distinguishes membership maps from JSON lookalikes and ignores 
       invalid.set(key, value);
     invalid.free();
     const result = projectMetadata(doc);
-    expect(result.project.sources).toEqual([
+    expect(result.workspace.sources).toEqual([
       source('a', { collectionIds: ['real'], readBy: ['b', 'z'] }),
       source('b'),
     ]);
@@ -855,7 +865,7 @@ test('same-name roots of another type do not hide metadata maps after sync', () 
   for (const root of ['sources', 'sourceReadBy', 'highlights']) {
     const doc = MetaCrdtDoc.bootstrap(
       {
-        ...project,
+        ...workspace,
         sources: [source('a', { readBy: ['ada'], highlights: [highlight] })],
       },
       [],

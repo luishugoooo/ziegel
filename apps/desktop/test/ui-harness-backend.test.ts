@@ -3,8 +3,11 @@ import { access, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
-import type { ProjectChangeEvent, ProjectSnapshot } from '../src/shared/ipc';
-import { PROJECT_UPDATED } from '../src/shared/ipc';
+import type {
+  WorkspaceChangeEvent,
+  WorkspaceSnapshot,
+} from '../src/shared/ipc';
+import { WORKSPACE_UPDATED } from '../src/shared/ipc';
 import {
   bindRequests,
   type RequestChannel,
@@ -18,7 +21,7 @@ import {
   type ScenarioState,
 } from '../src/ui-harness/transport';
 
-test('runs real project commands across HTTP and delivers revisioned events over SSE', async () => {
+test('runs real workspace commands across HTTP and delivers revisioned events over SSE', async () => {
   const harness = createHarnessMiddleware();
   const server = createServer(harness.middleware);
   const abort = new AbortController();
@@ -68,13 +71,14 @@ test('runs real project commands across HTTP and delivers revisioned events over
       return frame;
     }
     expect(await nextFrame()).toBe('event: ready\ndata: {}');
-    async function nextProjectEvent(): Promise<ProjectChangeEvent> {
+    async function nextWorkspaceEvent(): Promise<WorkspaceChangeEvent> {
       for (;;) {
         const frame = await nextFrame();
         const { channel, payload } = decodeMessage<HarnessPush>(
           frame.slice('data: '.length),
         );
-        if (channel === PROJECT_UPDATED) return payload as ProjectChangeEvent;
+        if (channel === WORKSPACE_UPDATED)
+          return payload as WorkspaceChangeEvent;
       }
     }
 
@@ -86,9 +90,9 @@ test('runs real project commands across HTTP and delivers revisioned events over
         })
       ).result;
     const api = bindRequests(command);
-    const opened = (await api.projects.open()) as ProjectSnapshot;
+    const opened = (await api.workspaces.open()) as WorkspaceSnapshot;
     const root = dirname(dirname(opened.path));
-    expect((await nextProjectEvent()).kind).toBe('activated');
+    expect((await nextWorkspaceEvent()).kind).toBe('activated');
 
     const title = 'Harness handler integration';
     const target = await api.sources.add({
@@ -107,7 +111,7 @@ test('runs real project commands across HTTP and delivers revisioned events over
     const merged = await api.sources.merge(target.id, duplicate.id);
     expect(merged.id).toBe(target.id);
     expect(
-      (await api.projects.getActive())?.project.sources.some(
+      (await api.workspaces.getActive())?.workspace.sources.some(
         ({ id }) => id === duplicate.id,
       ),
     ).toBe(false);
@@ -124,7 +128,7 @@ test('runs real project commands across HTTP and delivers revisioned events over
     for (const format of ['bib', 'ris', 'json'] as const) {
       expect(
         await api.sources.exportBibliography(
-          opened.project.meta.id,
+          opened.workspace.meta.id,
           [target.id],
           format,
         ),
@@ -169,10 +173,10 @@ test('runs real project commands across HTTP and delivers revisioned events over
       (await api.typst.list()).some(({ path }) => path === movedTypst.path),
     ).toBe(false);
 
-    const events: ProjectChangeEvent[] = [];
+    const events: WorkspaceChangeEvent[] = [];
     let sawFolder = false;
     for (let index = 0; index < 24; index++) {
-      const event = await nextProjectEvent();
+      const event = await nextWorkspaceEvent();
       events.push(event);
       if (!event.typstEntries) continue;
       const folderExists = event.typstEntries.typstFolders.some(
@@ -211,7 +215,7 @@ test('runs real project commands across HTTP and delivers revisioned events over
     expect(await api.sources.readPdf('src-vance-2025')).toBeInstanceOf(
       Uint8Array,
     );
-    const vance = opened.project.sources.find(
+    const vance = opened.workspace.sources.find(
       ({ id }) => id === 'src-vance-2025',
     );
     expect(vance?.attachments[0]?.sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -221,7 +225,7 @@ test('runs real project commands across HTTP and delivers revisioned events over
     const doc = `# Findings\n\n![[hl:${passage.id}]]\n\n![[hl:missing]]\n`;
     await api.notes.write(movedNote.path, doc);
     expect(
-      await api.notes.exportMarkdown(opened.project.meta.id, movedNote.path),
+      await api.notes.exportMarkdown(opened.workspace.meta.id, movedNote.path),
     ).toBe(true);
     const exportedNote = await readFile(
       join(root, 'samples', 'moved.md'),
@@ -278,8 +282,8 @@ test('runs real project commands across HTTP and delivers revisioned events over
     const imported = await api.import.runZotero({
       dataDir: zotero.installation.dataDir,
       sessionId: zotero.sessionId,
-      mode: 'current-project',
-      targetProjectId: opened.project.meta.id,
+      mode: 'current-workspace',
+      targetWorkspaceId: opened.workspace.meta.id,
       libraryIds: [1],
       allCollections: true,
       includeAttachments: true,
@@ -293,8 +297,9 @@ test('runs real project commands across HTTP and delivers revisioned events over
       scenario: 'empty',
     });
     await expect(access(root)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(reset.snapshot?.project.sources).toEqual([]);
-    if (!reset.snapshot) throw new Error('Empty fixture project did not open.');
+    expect(reset.snapshot?.workspace.sources).toEqual([]);
+    if (!reset.snapshot)
+      throw new Error('Empty fixture workspace did not open.');
     const resetRoot = dirname(dirname(reset.snapshot.path));
     await send(session('session'), 'DELETE');
     await expect(access(resetRoot)).rejects.toMatchObject({ code: 'ENOENT' });

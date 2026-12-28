@@ -41,7 +41,7 @@ test('finds compact matches later in prose and skips widely scattered letters', 
   expect(rankFuzzy(rows, 'sctn', (row) => [row], 10)).toEqual([rows[0]]);
 });
 
-test('an empty query preserves order without scanning the entire project', () => {
+test('an empty query preserves order without scanning the entire workspace', () => {
   function* rows() {
     yield 'beta';
     yield 'alpha';

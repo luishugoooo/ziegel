@@ -95,7 +95,7 @@ export function attachmentLabel(kind: AttachmentKind): string {
 }
 
 /**
- * Returns the attachment kind for a stored project-relative path `sources/<file>`.
+ * Returns the attachment kind for a stored workspace-relative path `sources/<file>`.
  * Enforces exactly one legal filename under `sources/` with `.pdf`, `.epub`, or `.html`.
  */
 export function storedAttachmentKindForPath(

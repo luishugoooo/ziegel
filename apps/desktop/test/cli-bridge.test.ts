@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import type { SemanticPdfIndex } from '@ziegel/shared';
 import { runCli } from '../../../packages/cli/src/index';
 import { ConnectorServer } from '../src/main/connector-server';
-import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
-import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
+import { WorkspaceManager } from '../src/main/workspace-manager';
+import type { NoteUpdatedEvent, WorkspaceChangeEvent } from '../src/shared/ipc';
 
 function blankLetterPdf(): Uint8Array {
   const header = Buffer.from('%PDF-1.7\n%âãÏÓ\n', 'latin1');
@@ -32,11 +32,11 @@ function blankLetterPdf(): Uint8Array {
 
 let scratch: string;
 let userDataDir: string;
-let openProjectDir: string;
-let closedProjectDir: string;
-let manager: ProjectManager;
+let openWorkspaceDir: string;
+let closedWorkspaceDir: string;
+let manager: WorkspaceManager;
 let connector: ConnectorServer;
-let projectEvents: ProjectChangeEvent[];
+let workspaceEvents: WorkspaceChangeEvent[];
 let noteEvents: NoteUpdatedEvent[];
 
 async function execCli(
@@ -52,7 +52,7 @@ async function execCli(
     stderr: (text) => {
       stderr += text;
     },
-    cwd: options.cwd ?? openProjectDir,
+    cwd: options.cwd ?? openWorkspaceDir,
     env: options.env ?? {
       ZIEGEL_USER_DATA: userDataDir,
       HOME: scratch,
@@ -65,24 +65,24 @@ async function execCli(
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-cli-bridge-test-'));
   userDataDir = join(scratch, 'userData');
-  openProjectDir = join(scratch, 'open-project');
-  closedProjectDir = join(scratch, 'closed-project');
+  openWorkspaceDir = join(scratch, 'open-workspace');
+  closedWorkspaceDir = join(scratch, 'closed-workspace');
   await mkdir(userDataDir, { recursive: true });
 
   const settings = new SettingsStore(userDataDir);
   const authToken = await settings.ensureConnectorToken();
 
-  projectEvents = [];
+  workspaceEvents = [];
   noteEvents = [];
-  manager = new ProjectManager({
+  manager = new WorkspaceManager({
     registryDir: userDataDir,
-    onProjectChange: (event) => projectEvents.push(event),
+    onWorkspaceChange: (event) => workspaceEvents.push(event),
     onNoteUpdated: (event) => noteEvents.push(event),
   });
 
-  // Create a closed project first, then create/activate the open project.
-  await manager.createProject(closedProjectDir, 'Closed Project');
-  await manager.createProject(openProjectDir, 'Live Desktop Project');
+  // Create a closed workspace first, then create/activate the open workspace.
+  await manager.createWorkspace(closedWorkspaceDir, 'Closed Workspace');
+  await manager.createWorkspace(openWorkspaceDir, 'Live Desktop Workspace');
 
   // Seed two sources (one with a PDF attachment + cached Nosco index)
   const pdfPath = join(scratch, 'seed.pdf');
@@ -145,9 +145,9 @@ beforeEach(async () => {
       ],
     },
   };
-  await mkdir(join(openProjectDir, '.ziegel', 'cache'), { recursive: true });
+  await mkdir(join(openWorkspaceDir, '.ziegel', 'cache'), { recursive: true });
   await writeFile(
-    join(openProjectDir, '.ziegel', 'cache', `${pdfSha}.json`),
+    join(openWorkspaceDir, '.ziegel', 'cache', `${pdfSha}.json`),
     JSON.stringify(semanticIndex, null, 2),
   );
 
@@ -191,11 +191,11 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(JSON.parse(afterStop.stdout).mode).toBe('standalone');
   });
 
-  test('routes highlights, tagging, smart collections, notes, and bib through live ProjectManager', async () => {
-    projectEvents.length = 0;
+  test('routes highlights, tagging, smart collections, notes, and bib through live WorkspaceManager', async () => {
+    workspaceEvents.length = 0;
     noteEvents.length = 0;
 
-    // 1. Add highlight via bridge and verify live ProjectManager state + event
+    // 1. Add highlight via bridge and verify live WorkspaceManager state + event
     const hlRes = await execCli([
       'highlights',
       'add',
@@ -215,14 +215,14 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(hlPayload.highlight.color).toBe('slate');
     expect(hlPayload.highlight.section).toBe('Findings');
 
-    const activeAfterHl = await manager.getActiveProject();
-    const rossi = activeAfterHl?.project.sources.find(
+    const activeAfterHl = await manager.getActiveWorkspace();
+    const rossi = activeAfterHl?.workspace.sources.find(
       (s) => s.id === hlPayload.sourceId,
     );
     expect(rossi?.highlights).toHaveLength(1);
     expect(rossi?.highlights[0].id).toBe(hlPayload.highlight.id);
     expect(
-      projectEvents.some((ev) => ev.upsertedSources?.[0]?.id === rossi?.id),
+      workspaceEvents.some((ev) => ev.upsertedSources?.[0]?.id === rossi?.id),
     ).toBe(true);
 
     // 2. Batch tag qualitative paper + create smart collection via bridge
@@ -256,9 +256,9 @@ describe('ConnectorServer CLI bridge integration', () => {
       matchCount: 1,
     });
 
-    const activeAfterSc = await manager.getActiveProject();
-    expect(activeAfterSc?.project.smartCollections).toHaveLength(1);
-    expect(activeAfterSc?.project.smartCollections?.[0].name).toBe(
+    const activeAfterSc = await manager.getActiveWorkspace();
+    expect(activeAfterSc?.workspace.smartCollections).toHaveLength(1);
+    expect(activeAfterSc?.workspace.smartCollections?.[0].name).toBe(
       'Qualitative Papers',
     );
 
@@ -295,15 +295,15 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(bibRes.exitCode).toBe(0);
     expect(JSON.parse(bibRes.stdout).mode).toBe('bridge');
     expect(
-      await readFile(join(openProjectDir, 'references.bib'), 'utf8'),
+      await readFile(join(openWorkspaceDir, 'references.bib'), 'utf8'),
     ).toContain('rossi2025');
   });
 
-  test('enforces conflict safety: blocks --standalone on open project unless --force, allows standalone on unopened project', async () => {
-    // Explicit --standalone on currently open project MUST fail without --force
+  test('enforces conflict safety: blocks --standalone on open workspace unless --force, allows standalone on unopened workspace', async () => {
+    // Explicit --standalone on currently open workspace MUST fail without --force
     const blocked = await execCli(['status', '--standalone', '--json']);
     expect(blocked.exitCode).toBe(1);
-    expect(JSON.parse(blocked.stderr).code).toBe('OPEN_PROJECT_CONFLICT');
+    expect(JSON.parse(blocked.stderr).code).toBe('OPEN_WORKSPACE_CONFLICT');
 
     // With --force it is explicitly permitted
     const forced = await execCli([
@@ -318,20 +318,20 @@ describe('ConnectorServer CLI bridge integration', () => {
       forcedStandalone: true,
     });
 
-    // Different unopened project runs safely in standalone mode even while Desktop is open on openProjectDir
+    // Different unopened workspace runs safely in standalone mode even while Desktop is open on openWorkspaceDir
     const other = await execCli(['status', '--json'], {
-      cwd: closedProjectDir,
+      cwd: closedWorkspaceDir,
     });
     expect(other.exitCode).toBe(0);
     expect(JSON.parse(other.stdout)).toMatchObject({
       mode: 'standalone',
-      project: { name: 'Closed Project' },
+      workspace: { name: 'Closed Workspace' },
     });
   });
 
-  test('rejects unauthorized, extension-token, and mismatched projectId requests on /api/cli/*', async () => {
+  test('rejects unauthorized, extension-token, and mismatched workspaceId requests on /api/cli/*', async () => {
     const base = `http://127.0.0.1:${connector.port}`;
-    const unauth = await fetch(`${base}/api/cli/project`);
+    const unauth = await fetch(`${base}/api/cli/workspace`);
     expect(unauth.status).toBe(401);
 
     const extToken = (await new SettingsStore(userDataDir).get())
@@ -346,7 +346,7 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(runtime.token).toBe(connector.cliAuthToken);
 
     // Extension token must be rejected on /api/cli/*
-    const extOnCli = await fetch(`${base}/api/cli/project`, {
+    const extOnCli = await fetch(`${base}/api/cli/workspace`, {
       headers: { Authorization: `Bearer ${extToken}` },
     });
     expect(extOnCli.status).toBe(401);
@@ -368,12 +368,12 @@ describe('ConnectorServer CLI bridge integration', () => {
         Authorization: `Bearer ${connector.cliAuthToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ projectId: 'wrong-project-id', name: 'Nope' }),
+      body: JSON.stringify({ workspaceId: 'wrong-workspace-id', name: 'Nope' }),
     });
     expect(mismatch.status).toBe(409);
 
     // Browser origins must be rejected on /api/cli/* even with a valid CLI token.
-    const browserGet = await fetch(`${base}/api/cli/project`, {
+    const browserGet = await fetch(`${base}/api/cli/workspace`, {
       headers: {
         Authorization: `Bearer ${connector.cliAuthToken}`,
         Origin: 'http://localhost:3000',
@@ -382,7 +382,7 @@ describe('ConnectorServer CLI bridge integration', () => {
     expect(browserGet.status).toBe(403);
     expect(browserGet.headers.get('access-control-allow-origin')).toBeNull();
 
-    const browserPreflight = await fetch(`${base}/api/cli/project`, {
+    const browserPreflight = await fetch(`${base}/api/cli/workspace`, {
       method: 'OPTIONS',
       headers: {
         Origin: 'http://localhost:3000',
@@ -442,10 +442,10 @@ describe('ConnectorServer CLI bridge integration', () => {
     await connector.stop();
     expect(await syncedConnector.start()).toBe(true);
     try {
-      const active = await manager.getActiveProject();
-      if (!active) throw new Error('Expected active project');
-      const projectId = active.project.meta.id;
-      const rossi = active.project.sources.find((s) =>
+      const active = await manager.getActiveWorkspace();
+      if (!active) throw new Error('Expected active workspace');
+      const workspaceId = active.workspace.meta.id;
+      const rossi = active.workspace.sources.find((s) =>
         s.citekey.startsWith('rossi2025'),
       );
       if (!rossi) throw new Error('Expected rossi2025 source');
@@ -459,7 +459,7 @@ describe('ConnectorServer CLI bridge integration', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          projectId,
+          workspaceId,
           sourceId: rossi.id,
           read: true,
           readerKey: 'spoofed-actor',
@@ -469,7 +469,7 @@ describe('ConnectorServer CLI bridge integration', () => {
       const updJson = await updResp.json();
       expect(updJson.source.readBy).toEqual(['user-sync-42']);
 
-      // CLI reads the active readActor from /api/cli/project and recognizes read state.
+      // CLI reads the active readActor from /api/cli/workspace and recognizes read state.
       const listRead = await execCli(['sources', 'list', '--read', '--json']);
       expect(listRead.exitCode).toBe(0);
       expect(JSON.parse(listRead.stdout).count).toBe(1);
@@ -486,14 +486,14 @@ describe('ConnectorServer CLI bridge integration', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          projectId,
+          workspaceId,
           action: { kind: 'read', ids: [rossi.id], read: false },
           reader: 'spoofed-actor',
         }),
       });
       expect(bulkResp.status).toBe(200);
       expect(
-        (await manager.getActiveProject())?.project.sources.find(
+        (await manager.getActiveWorkspace())?.workspace.sources.find(
           (s) => s.id === rossi.id,
         )?.readBy,
       ).toBeUndefined();
@@ -506,7 +506,7 @@ describe('ConnectorServer CLI bridge integration', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          projectId,
+          workspaceId,
           sourceId: rossi.id,
           input: {
             attachmentSha256: rossi.attachments[0].sha256,
@@ -537,7 +537,7 @@ describe('ConnectorServer CLI bridge integration', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          projectId,
+          workspaceId,
           sourceId: rossi.id,
           read: true,
         }),
@@ -550,9 +550,9 @@ describe('ConnectorServer CLI bridge integration', () => {
   });
 
   test('validates /api/cli/sources/bulk payloads and returns 400 on invalid shapes', async () => {
-    const active = await manager.getActiveProject();
-    if (!active) throw new Error('Expected active project');
-    const projectId = active.project.meta.id;
+    const active = await manager.getActiveWorkspace();
+    if (!active) throw new Error('Expected active workspace');
+    const workspaceId = active.workspace.meta.id;
     const base = `http://127.0.0.1:${connector.port}`;
     const postBulk = (action: unknown) =>
       fetch(`${base}/api/cli/sources/bulk`, {
@@ -561,7 +561,7 @@ describe('ConnectorServer CLI bridge integration', () => {
           Authorization: `Bearer ${connector.cliAuthToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ projectId, action }),
+        body: JSON.stringify({ workspaceId, action }),
       });
 
     for (const invalidAction of [
@@ -588,11 +588,11 @@ describe('ConnectorServer CLI bridge integration', () => {
     }
   });
 
-  test('revalidates projectId inside the write lock for highlights, collections, and notes (TOCTOU)', async () => {
-    const activeA = await manager.getActiveProject();
-    if (!activeA) throw new Error('Expected active project A');
-    const projectAId = activeA.project.meta.id;
-    const rossi = activeA.project.sources.find((s) =>
+  test('revalidates workspaceId inside the write lock for highlights, collections, and notes (TOCTOU)', async () => {
+    const activeA = await manager.getActiveWorkspace();
+    if (!activeA) throw new Error('Expected active workspace A');
+    const workspaceAId = activeA.workspace.meta.id;
+    const rossi = activeA.workspace.sources.find((s) =>
       s.citekey.startsWith('rossi2025'),
     );
     if (!rossi) throw new Error('Expected rossi2025 source');
@@ -609,27 +609,27 @@ describe('ConnectorServer CLI bridge integration', () => {
       },
     });
 
-    // Switch active project to closedProjectDir so projectAId is now stale inside the lock.
-    await manager.openProject(closedProjectDir);
-    const activeB = await manager.getActiveProject();
-    if (!activeB) throw new Error('Expected active project B');
-    const projectBId = activeB.project.meta.id;
-    expect(projectBId).not.toBe(projectAId);
+    // Switch active workspace to closedWorkspaceDir so workspaceAId is now stale inside the lock.
+    await manager.openWorkspace(closedWorkspaceDir);
+    const activeB = await manager.getActiveWorkspace();
+    if (!activeB) throw new Error('Expected active workspace B');
+    const workspaceBId = activeB.workspace.meta.id;
+    expect(workspaceBId).not.toBe(workspaceAId);
 
-    // Direct calls with stale projectAId must be rejected inside ProjectManager's lock
-    // without touching project B.
+    // Direct calls with stale workspaceAId must be rejected inside WorkspaceManager's lock
+    // without touching workspace B.
     await expect(
-      manager.addCollection({ name: 'ShouldFail' }, projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.addCollection({ name: 'ShouldFail' }, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.updateCollection(colA.id, { name: 'Nope' }, projectAId),
-    ).rejects.toThrow('The active project has changed.');
-    await expect(manager.deleteCollection(colA.id, projectAId)).rejects.toThrow(
-      'The active project has changed.',
-    );
+      manager.updateCollection(colA.id, { name: 'Nope' }, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.addNoteCollection({ name: 'ShouldFail' }, projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.deleteCollection(colA.id, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
+    await expect(
+      manager.addNoteCollection({ name: 'ShouldFail' }, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
       manager.addHighlight(
         rossi.id,
@@ -644,43 +644,48 @@ describe('ConnectorServer CLI bridge integration', () => {
           },
         },
         undefined,
-        projectAId,
+        workspaceAId,
       ),
-    ).rejects.toThrow('The active project has changed.');
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.updateHighlight(rossi.id, hlA.id, { color: 'sage' }, projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.updateHighlight(
+        rossi.id,
+        hlA.id,
+        { color: 'sage' },
+        workspaceAId,
+      ),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.deleteHighlight(rossi.id, hlA.id, projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.deleteHighlight(rossi.id, hlA.id, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.createNote('notes/stale.md', 'content', undefined, projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.createNote('notes/stale.md', 'content', undefined, workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.writeNote('notes/shared.md', 'overwrite', projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.writeNote('notes/shared.md', 'overwrite', workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.appendNote('notes/shared.md', 'append', projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.appendNote('notes/shared.md', 'append', workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.updateNoteCollections('notes/shared.md', [], projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.updateNoteCollections('notes/shared.md', [], workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
     await expect(
-      manager.readNote('notes/shared.md', projectAId),
-    ).rejects.toThrow('The active project has changed.');
+      manager.readNote('notes/shared.md', workspaceAId),
+    ).rejects.toThrow('The active workspace has changed.');
 
-    // Verify Project B remained completely untouched.
-    const afterB = await manager.getActiveProject();
-    expect(afterB?.project.collections).toHaveLength(0);
-    expect(afterB?.project.noteCollections).toHaveLength(0);
+    // Verify Workspace B remained completely untouched.
+    const afterB = await manager.getActiveWorkspace();
+    expect(afterB?.workspace.collections).toHaveLength(0);
+    expect(afterB?.workspace.noteCollections).toHaveLength(0);
     expect(afterB?.notes).toHaveLength(0);
   });
 
   test('executes concurrent notes append atomically via single bridge endpoint without lost updates', async () => {
     await manager.createNote('notes/log.md', '# Log\n');
-    const active = await manager.getActiveProject();
-    if (!active) throw new Error('Expected active project');
-    const projectId = active.project.meta.id;
+    const active = await manager.getActiveWorkspace();
+    if (!active) throw new Error('Expected active workspace');
+    const workspaceId = active.workspace.meta.id;
     const base = `http://127.0.0.1:${connector.port}`;
 
     // Empty append payload returns 400.
@@ -690,7 +695,11 @@ describe('ConnectorServer CLI bridge integration', () => {
         Authorization: `Bearer ${connector.cliAuthToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ projectId, path: 'notes/log.md', content: '   ' }),
+      body: JSON.stringify({
+        workspaceId,
+        path: 'notes/log.md',
+        content: '   ',
+      }),
     });
     expect(badAppend.status).toBe(400);
 

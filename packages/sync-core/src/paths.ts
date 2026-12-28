@@ -3,7 +3,7 @@ import {
   storedAttachmentKindForPath,
 } from '@ziegel/shared';
 
-export const PROJECT_FILE_PATH = '.ziegel/project.json';
+export const WORKSPACE_FILE_PATH = '.ziegel/workspace.json';
 export const REFERENCES_FILE_PATH = 'references.bib';
 
 const roots = new Set(['notes', 'sources', 'typst']);

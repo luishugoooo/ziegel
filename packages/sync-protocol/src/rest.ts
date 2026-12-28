@@ -1,4 +1,4 @@
-import type { ProjectRole } from './frames.js';
+import type { WorkspaceRole } from './frames.js';
 
 export const EMAIL_OTP_PATTERN = /^[0-9]{6}(?![\s\S])/;
 export interface OtpRequest {
@@ -88,7 +88,7 @@ export interface PatchMeRequest {
 }
 export type PatchMeResponse = Account;
 export interface WsTicketRequest {
-  projectId: string;
+  workspaceId: string;
 }
 export interface WsTicketResponse {
   ticket: string;
@@ -97,46 +97,46 @@ export interface WsTicketResponse {
 export interface WsTicketClaims {
   userId: string;
   sessionId: string;
-  projectId: string;
+  workspaceId: string;
   exp: number;
 }
 
-export type ProjectSyncAvailability = 'active' | 'billing_paused';
-export interface HostedProject {
+export type WorkspaceSyncAvailability = 'active' | 'billing_paused';
+export interface HostedWorkspace {
   id: string;
   name: string;
-  role: ProjectRole;
+  role: WorkspaceRole;
   createdAt: string;
   updatedAt: string;
   encryption: 'none';
-  syncAvailability: ProjectSyncAvailability;
+  syncAvailability: WorkspaceSyncAvailability;
 }
-export interface CreateProjectRequest {
+export interface CreateWorkspaceRequest {
   name: string;
 }
-export interface PatchProjectRequest {
+export interface PatchWorkspaceRequest {
   name: string;
 }
-export interface ListProjectsResponse {
-  projects: HostedProject[];
+export interface ListWorkspacesResponse {
+  workspaces: HostedWorkspace[];
 }
-export type GetProjectResponse = HostedProject;
-export type CreateProjectResponse = HostedProject;
-export type PatchProjectResponse = HostedProject;
+export type GetWorkspaceResponse = HostedWorkspace;
+export type CreateWorkspaceResponse = HostedWorkspace;
+export type PatchWorkspaceResponse = HostedWorkspace;
 
-export type MemberRole = Exclude<ProjectRole, 'owner'>;
-export interface ProjectMember {
+export type MemberRole = Exclude<WorkspaceRole, 'owner'>;
+export interface WorkspaceMember {
   userId: string;
   name: string;
-  role: ProjectRole;
+  role: WorkspaceRole;
 }
 export interface ListMembersResponse {
-  members: ProjectMember[];
+  members: WorkspaceMember[];
 }
 export interface PatchMemberRequest {
   role: MemberRole;
 }
-export type PatchMemberResponse = ProjectMember;
+export type PatchMemberResponse = WorkspaceMember;
 
 export type InviteKind = 'link' | 'code';
 export const INVITE_LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -167,7 +167,7 @@ export interface CreateInviteRequest {
   maxUses: number;
   kind?: InviteKind;
 }
-export interface ProjectInvite {
+export interface WorkspaceInvite {
   id: string;
   kind: InviteKind;
   role: MemberRole;
@@ -176,19 +176,19 @@ export interface ProjectInvite {
   uses: number;
   revokedAt?: string;
 }
-export interface CreateInviteResponse extends ProjectInvite {
+export interface CreateInviteResponse extends WorkspaceInvite {
   token: string;
 }
 export interface ListInvitesResponse {
-  invites: ProjectInvite[];
+  invites: WorkspaceInvite[];
 }
 export interface InvitePreviewResponse {
-  projectName: string;
+  workspaceName: string;
   role: MemberRole;
   expiresAt: string;
 }
 export interface RedeemInviteResponse {
-  project: HostedProject;
+  workspace: HostedWorkspace;
 }
 
 export type BlobDownloadPolicy = 'lazy' | 'offline-all';
@@ -228,10 +228,10 @@ function segment(value: string): string {
     throw new RangeError('Invalid route segment');
   return encodeURIComponent(value);
 }
-const projectsPath = '/v1/projects';
-const projectPath = `${projectsPath}/:projectId`;
-const membersPath = `${projectPath}/members`;
-const invitesPath = `${projectPath}/invites`;
+const workspacesPath = '/v1/workspaces';
+const workspacePath = `${workspacesPath}/:workspaceId`;
+const membersPath = `${workspacePath}/members`;
+const invitesPath = `${workspacePath}/invites`;
 const authApiPath = '/auth/api';
 const staticRoutes = {
   otpRequest: '/v1/auth/otp/request',
@@ -246,20 +246,20 @@ const staticRoutes = {
   wsTicket: '/v1/auth/ws-ticket',
   logout: '/v1/auth/logout',
   websocket: '/v1/ws',
-  projects: projectsPath,
+  workspaces: workspacesPath,
 } as const;
 
 export const routeTemplates = {
   ...staticRoutes,
-  project: projectPath,
+  workspace: workspacePath,
   members: membersPath,
   member: `${membersPath}/:userId`,
-  leave: `${projectPath}/leave`,
+  leave: `${workspacePath}/leave`,
   invites: invitesPath,
   invite: `${invitesPath}/:inviteId`,
   invitePreview: '/v1/invites/:token/preview',
   inviteRedeem: '/v1/invites/:token/redeem',
-  blob: `${projectPath}/blobs/:blobId`,
+  blob: `${workspacePath}/blobs/:blobId`,
   billingWebhook: '/v1/billing/webhook',
   billingReturn: '/billing/return',
   health: '/healthz',
@@ -286,17 +286,20 @@ function fill(template: string, params: Record<string, string>): string {
 
 export const routes = {
   ...staticRoutes,
-  project: (projectId: string) => fill(routeTemplates.project, { projectId }),
-  members: (projectId: string) => fill(routeTemplates.members, { projectId }),
-  member: (projectId: string, userId: string) =>
-    fill(routeTemplates.member, { projectId, userId }),
-  leave: (projectId: string) => fill(routeTemplates.leave, { projectId }),
-  invites: (projectId: string) => fill(routeTemplates.invites, { projectId }),
-  invite: (projectId: string, inviteId: string) =>
-    fill(routeTemplates.invite, { projectId, inviteId }),
+  workspace: (workspaceId: string) =>
+    fill(routeTemplates.workspace, { workspaceId }),
+  members: (workspaceId: string) =>
+    fill(routeTemplates.members, { workspaceId }),
+  member: (workspaceId: string, userId: string) =>
+    fill(routeTemplates.member, { workspaceId, userId }),
+  leave: (workspaceId: string) => fill(routeTemplates.leave, { workspaceId }),
+  invites: (workspaceId: string) =>
+    fill(routeTemplates.invites, { workspaceId }),
+  invite: (workspaceId: string, inviteId: string) =>
+    fill(routeTemplates.invite, { workspaceId, inviteId }),
   invitePreview: (token: string) =>
     fill(routeTemplates.invitePreview, { token }),
   inviteRedeem: (token: string) => fill(routeTemplates.inviteRedeem, { token }),
-  blob: (projectId: string, blobId: string) =>
-    fill(routeTemplates.blob, { projectId, blobId }),
+  blob: (workspaceId: string, blobId: string) =>
+    fill(routeTemplates.blob, { workspaceId, blobId }),
 } as const;

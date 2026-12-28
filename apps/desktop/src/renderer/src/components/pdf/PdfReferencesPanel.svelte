@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { noscoBibItemToSourceFields, type NoscoBibItem, type ProjectCitationGraph, type SemanticPdfIndex, type SourceItem } from '@ziegel/shared';
+  import { noscoBibItemToSourceFields, type NoscoBibItem, type WorkspaceCitationGraph, type SemanticPdfIndex, type SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, LoaderCircle, Plus } from 'lucide-svelte';
   import { readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
   import { pdfPageLabel } from './pdf-model';
@@ -9,7 +9,7 @@
   let { source, sources, citationGraph, index: activeIndex, references: actions, pageCallouts, openSource, onGoTo, labelForPage }: {
     source: SourceItem;
     sources: SourceItem[];
-    citationGraph?: ProjectCitationGraph | null;
+    citationGraph?: WorkspaceCitationGraph | null;
     index?: SemanticPdfIndex | null;
     references: PdfReferences;
     pageCallouts: Map<number, CalloutTarget[]>;
@@ -125,7 +125,7 @@
           <span class="block truncate text-2xs text-muted-foreground">{details}</span>
         </button>
         {#if matched || actions.canAdd}
-          <button type="button" class="{icon} opacity-0 group-hover:opacity-100 focus-visible:opacity-100" disabled={actions.isAdding(bib)} title={matched ? 'Open source' : 'Add to project'} aria-label={matched ? 'Open source' : 'Add to project'} onclick={() => matched ? openSource(matched) : void actions.add(bib)}>
+          <button type="button" class="{icon} opacity-0 group-hover:opacity-100 focus-visible:opacity-100" disabled={actions.isAdding(bib)} title={matched ? 'Open source' : 'Add to workspace'} aria-label={matched ? 'Open source' : 'Add to workspace'} onclick={() => matched ? openSource(matched) : void actions.add(bib)}>
             {#if matched}<ArrowUpRight size={14} />{:else if actions.isAdding(bib)}<LoaderCircle size={14} class="animate-spin" />{:else}<Plus size={14} />{/if}
           </button>
         {/if}

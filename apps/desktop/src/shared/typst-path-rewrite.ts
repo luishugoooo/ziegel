@@ -61,7 +61,7 @@ function remapMovedPath(
   return null;
 }
 
-function resolveProjectPath(
+function resolveWorkspacePath(
   baseFile: string,
   rawTarget: string,
 ): string | null {
@@ -139,7 +139,7 @@ export function rewriteTypstMovedPaths(
     if (!raw || raw.startsWith('@') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw))
       return;
     if (requireFileLike && !raw.includes('/') && !/\.csl$/i.test(raw)) return;
-    const oldTarget = resolveProjectPath(oldFilePath, raw);
+    const oldTarget = resolveWorkspacePath(oldFilePath, raw);
     if (!oldTarget) return;
     const newTarget = remapMovedPath(oldTarget, fromPath, toPath) ?? oldTarget;
     const targetMoved = newTarget !== oldTarget;

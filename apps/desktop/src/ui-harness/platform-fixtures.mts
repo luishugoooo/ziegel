@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { LOCAL_READ_KEY, type SourceItem } from '@ziegel/shared';
 import type { AppHandlerDependencies } from '../main/ipc-handlers';
 import { NoscoError, NoscoService } from '../main/nosco-service';
-import type { ProjectManager } from '../main/project-manager';
 import type { SettingsStore } from '../main/settings-store';
 import { SpellcheckService } from '../main/spellcheck-service';
+import type { WorkspaceManager } from '../main/workspace-manager';
 import * as IPC from '../shared/ipc';
 import type { ScenarioSeed } from './fixtures';
 import { SAMPLE_PDF_PRIMARY } from './sample-pdf';
@@ -14,8 +14,8 @@ import type { HarnessPush } from './transport';
 type Publish = (channel: HarnessPush['channel'], payload: unknown) => void;
 
 export function createFixtureFetch(seed: ScenarioSeed): typeof fetch {
-  const sources = Object.values(seed.projects).flatMap(
-    ({ project }) => project.sources,
+  const sources = Object.values(seed.workspaces).flatMap(
+    ({ workspace }) => workspace.sources,
   );
   const crossref = (source: SourceItem) => ({
     DOI: source.doi,
@@ -153,12 +153,12 @@ export class FixtureNosco extends NoscoService {
         'binary-missing',
         'Install the PDF engine in Settings.',
       );
-    for (const project of Object.values(this.seed.projects)) {
-      const matched = project.project.sources.find(
+    for (const workspace of Object.values(this.seed.workspaces)) {
+      const matched = workspace.workspace.sources.find(
         ({ attachment }) =>
-          attachment && join(project.path, attachment.path) === pdfPath,
+          attachment && join(workspace.path, attachment.path) === pdfPath,
       );
-      const index = matched && project.semanticIndices[matched.id];
+      const index = matched && workspace.semanticIndices[matched.id];
       if (index) return index.document;
     }
     return {
@@ -212,17 +212,17 @@ export function fixtureNoscoInstaller(
 }
 
 export function fixtureLsp(
-  projects: ProjectManager,
+  workspaces: WorkspaceManager,
   publish: Publish,
 ): AppHandlerDependencies['lsp'] {
   const documents = new Map<string, { text: string; version: number }>();
   const previews = new Map<string, IPC.TypstPreviewStartResult>();
   let nextTask = 0;
   let active: string | null = null;
-  projects.addListener({
-    onProjectChange(event) {
-      if (active === event.activeProjectId) return;
-      active = event.activeProjectId;
+  workspaces.addListener({
+    onWorkspaceChange(event) {
+      if (active === event.activeWorkspaceId) return;
+      active = event.activeWorkspaceId;
       documents.clear();
       previews.clear();
     },
@@ -271,7 +271,7 @@ export function fixtureLsp(
     },
     async definition(path, position) {
       const text =
-        documents.get(path)?.text ?? (await projects.readTypstFile(path));
+        documents.get(path)?.text ?? (await workspaces.readTypstFile(path));
       const line = text.split('\n')[position.line] ?? '';
       const citekey = /@([\w-]+)/.exec(line)?.[1];
       if (citekey) return { kind: 'bib', citekey, line: 1, column: 1 };
@@ -286,14 +286,14 @@ export function fixtureLsp(
     async startPreview(path) {
       const open = previews.get(path);
       if (open) return open;
-      await projects.resolveTypstPath(path);
+      await workspaces.resolveTypstPath(path);
       const taskId = `preview-${++nextTask}`;
       const url = `/__harness/preview.html?${new URLSearchParams({ path, taskId })}`;
       const result = { url, taskId };
       previews.set(path, result);
       if (active)
         publish(IPC.TYPST_PREVIEW_STATUS, {
-          projectId: active,
+          workspaceId: active,
           path,
           status: 'ready',
         });
@@ -302,7 +302,7 @@ export function fixtureLsp(
     async killPreview(path) {
       if (previews.delete(path) && active)
         publish(IPC.TYPST_PREVIEW_STATUS, {
-          projectId: active,
+          workspaceId: active,
           path,
           status: 'disposed',
         });
@@ -388,7 +388,7 @@ export function fixtureSync(publish: Publish): AppHandlerDependencies['sync'] {
     getStatus: () => ({ state: 'unlinked' }),
     getHighlightAuthor: async () => undefined,
     getReadActor: async () => LOCAL_READ_KEY,
-    listRemoteProjects: async () => [],
+    listRemoteWorkspaces: async () => [],
     openMirror: async () => null,
     closeMirror() {},
     sendEphemeral() {},
@@ -406,14 +406,14 @@ export function fixtureSync(publish: Publish): AppHandlerDependencies['sync'] {
     updateNickname: unavailable,
     requestEmailChange: unavailable,
     verifyEmailChange: unavailable,
-    openRemoteProject: unavailable,
-    shareActiveProject: unavailable,
+    openRemoteWorkspace: unavailable,
+    shareActiveWorkspace: unavailable,
     previewInvite: unavailable,
-    joinProject: unavailable,
-    leaveActiveProject: unavailable,
-    unlinkActiveProject: unavailable,
-    deleteActiveProject: unavailable,
-    deleteRemoteProject: unavailable,
+    joinWorkspace: unavailable,
+    leaveActiveWorkspace: unavailable,
+    unlinkActiveWorkspace: unavailable,
+    deleteActiveWorkspace: unavailable,
+    deleteRemoteWorkspace: unavailable,
     listMembers: unavailable,
     updateMemberRole: unavailable,
     removeMember: unavailable,

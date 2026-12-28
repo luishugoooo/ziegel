@@ -2,29 +2,29 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  acquireProjectLock,
-  commitFiles,
-  PROJECT_LOCK_PATH,
-  ProjectLockError,
-} from '../src/main/project-files';
-import { ProjectManager } from '../src/main/project-manager';
 import { scanSyncPaths } from '../src/main/sync/projector';
+import {
+  acquireWorkspaceLock,
+  commitFiles,
+  WORKSPACE_LOCK_PATH,
+  WorkspaceLockError,
+} from '../src/main/workspace-files';
+import { WorkspaceManager } from '../src/main/workspace-manager';
 
 let scratch: string;
 let root: string;
-let manager: ProjectManager;
+let manager: WorkspaceManager;
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-transaction-'));
-  root = join(scratch, 'project');
-  manager = new ProjectManager({ registryDir: join(scratch, 'registry') });
-  await manager.createProject(root, 'Transactions');
-  await manager.closeProject();
+  root = join(scratch, 'workspace');
+  manager = new WorkspaceManager({ registryDir: join(scratch, 'registry') });
+  await manager.createWorkspace(root, 'Transactions');
+  await manager.closeWorkspace();
 });
 
 afterEach(async () => {
-  await manager.closeProject();
+  await manager.closeWorkspace();
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -45,14 +45,17 @@ test('single-file replacement keeps the old file at its path until installation'
 });
 
 for (const synced of [false, true]) {
-  test(`recovers an interrupted batch before ${synced ? 'sync cleanup' : 'unsynced project opening'}`, async () => {
+  test(`recovers an interrupted batch before ${synced ? 'sync cleanup' : 'unsynced workspace opening'}`, async () => {
     const notes = join(root, 'notes');
     const replaced = join(notes, 'replaced.md');
     const deleted = join(notes, 'deleted.md');
     const added = join(notes, 'added.md');
     await writeFile(replaced, 'old draft');
     await writeFile(deleted, 'keep this note');
-    const moduleUrl = new URL('../src/main/project-files.ts', import.meta.url);
+    const moduleUrl = new URL(
+      '../src/main/workspace-files.ts',
+      import.meta.url,
+    );
     const child = Bun.spawn(
       [
         process.execPath,
@@ -94,8 +97,8 @@ for (const synced of [false, true]) {
       expect(paths.get('notes/deleted.md')).toBe('file');
       expect(paths.has('notes/added.md')).toBe(false);
     } else {
-      const project = await manager.openProject(root);
-      expect(project.notes.map(({ path }) => path).sort()).toEqual([
+      const workspace = await manager.openWorkspace(root);
+      expect(workspace.notes.map(({ path }) => path).sort()).toEqual([
         'notes/deleted.md',
         'notes/replaced.md',
       ]);
@@ -117,7 +120,7 @@ test('a failed batch restores changes and leaves the next write usable', async (
         staged: join(root, 'missing.tmp'),
       },
     ]),
-  ).rejects.toThrow('Invalid staged project file');
+  ).rejects.toThrow('Invalid staged workspace file');
   expect(await readFile(existing, 'utf8')).toBe('original');
   await commitFiles(root, [{ path: existing, content: 'retry' }]);
   expect(await readFile(existing, 'utf8')).toBe('retry');
@@ -125,17 +128,17 @@ test('a failed batch restores changes and leaves the next write usable', async (
 
 test('cross-process lock serializes Desktop commitFiles against another process and supports re-entrant commits', async () => {
   const notePath = join(root, 'notes', 'contended.md');
-  const moduleUrl = new URL('../src/main/project-files.ts', import.meta.url);
+  const moduleUrl = new URL('../src/main/workspace-files.ts', import.meta.url);
 
-  // Re-entrant commitFiles while holding acquireProjectLock in the same process does not deadlock.
-  const release = await acquireProjectLock(root);
+  // Re-entrant commitFiles while holding acquireWorkspaceLock in the same process does not deadlock.
+  const release = await acquireWorkspaceLock(root);
   try {
     await commitFiles(root, [{ path: notePath, content: 'inside-lock' }]);
     expect(await readFile(notePath, 'utf8')).toBe('inside-lock');
-    // A second exclusive acquireProjectLock in the same process times out while held.
+    // A second exclusive acquireWorkspaceLock in the same process times out while held.
     await expect(
-      acquireProjectLock(root, { timeoutMs: 60, retryMs: 10 }),
-    ).rejects.toBeInstanceOf(ProjectLockError);
+      acquireWorkspaceLock(root, { timeoutMs: 60, retryMs: 10 }),
+    ).rejects.toBeInstanceOf(WorkspaceLockError);
   } finally {
     await release();
   }
@@ -146,8 +149,8 @@ test('cross-process lock serializes Desktop commitFiles against another process 
       process.execPath,
       '--eval',
       `
-      import { acquireProjectLock, commitFiles } from ${JSON.stringify(moduleUrl.href)};
-      const release = await acquireProjectLock(${JSON.stringify(root)});
+      import { acquireWorkspaceLock, commitFiles } from ${JSON.stringify(moduleUrl.href)};
+      const release = await acquireWorkspaceLock(${JSON.stringify(root)});
       console.log('LOCKED');
       await new Promise((r) => setTimeout(r, 180));
       await commitFiles(${JSON.stringify(root)}, [{ path: ${JSON.stringify(notePath)}, content: 'from-child' }]);
@@ -166,10 +169,10 @@ test('cross-process lock serializes Desktop commitFiles against another process 
   }
   reader.releaseLock();
 
-  // Attempting with a very short timeout fails with ProjectLockError while child holds the lock.
+  // Attempting with a very short timeout fails with WorkspaceLockError while child holds the lock.
   await expect(
-    acquireProjectLock(root, { timeoutMs: 40, retryMs: 10 }),
-  ).rejects.toMatchObject({ code: 'PROJECT_BUSY' });
+    acquireWorkspaceLock(root, { timeoutMs: 40, retryMs: 10 }),
+  ).rejects.toMatchObject({ code: 'WORKSPACE_BUSY' });
 
   // commitFiles waits for child to release, then installs its own change cleanly.
   const started = Date.now();
@@ -192,7 +195,7 @@ test('recovers stale cross-process lock files left by dead PIDs and releases loc
   await deadChild.exited;
   const deadPid = deadChild.pid;
 
-  const lockFile = join(root, PROJECT_LOCK_PATH);
+  const lockFile = join(root, WORKSPACE_LOCK_PATH);
   await writeFile(
     lockFile,
     JSON.stringify({
@@ -212,7 +215,7 @@ test('recovers stale cross-process lock files left by dead PIDs and releases loc
 
   // Verify SIGTERM triggers CLI lock signal cleanup.
   const cliFsUrl = new URL(
-    '../../../packages/cli/src/project-fs.ts',
+    '../../../packages/cli/src/workspace-fs.ts',
     import.meta.url,
   );
   const sigChild = Bun.spawn(
@@ -220,9 +223,9 @@ test('recovers stale cross-process lock files left by dead PIDs and releases loc
       process.execPath,
       '--eval',
       `
-      import { acquireProjectLock, installCliLockSignalHandlers } from ${JSON.stringify(cliFsUrl.href)};
+      import { acquireWorkspaceLock, installCliLockSignalHandlers } from ${JSON.stringify(cliFsUrl.href)};
       installCliLockSignalHandlers();
-      await acquireProjectLock(${JSON.stringify(root)});
+      await acquireWorkspaceLock(${JSON.stringify(root)});
       console.log('HELD');
       await new Promise(() => {});
       `,
@@ -247,7 +250,7 @@ test('recovers stale cross-process lock files left by dead PIDs and releases loc
 });
 
 test('a live recovery guard bounds contention without stealing the lock', async () => {
-  const lock = join(root, PROJECT_LOCK_PATH);
+  const lock = join(root, WORKSPACE_LOCK_PATH);
   const guard = JSON.stringify({
     pid: process.pid,
     hostname: hostname(),
@@ -257,7 +260,11 @@ test('a live recovery guard bounds contention without stealing the lock', async 
   await writeFile(lock, 'invalid');
   await writeFile(`${lock}.recover`, guard);
   await expect(
-    acquireProjectLock(root, { timeoutMs: 35, retryMs: 5, corruptGraceMs: 0 }),
-  ).rejects.toBeInstanceOf(ProjectLockError);
+    acquireWorkspaceLock(root, {
+      timeoutMs: 35,
+      retryMs: 5,
+      corruptGraceMs: 0,
+    }),
+  ).rejects.toBeInstanceOf(WorkspaceLockError);
   expect(await readFile(`${lock}.recover`, 'utf8')).toBe(guard);
 });

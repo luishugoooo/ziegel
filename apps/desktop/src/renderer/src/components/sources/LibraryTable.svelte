@@ -22,7 +22,7 @@
     ChevronDown,
     X,
   } from 'lucide-svelte';
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { attachmentDrop, startSourceDrag } from '../../lib/source-actions';
   import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -56,8 +56,8 @@
   const rowHeight = 26,
     headerHeight = 29,
     overscan = 12;
-  const { project, sources } = workbench;
-  const viewKey = untrack(() => projectViewKey(project.snapshot?.project.meta.id ?? '', 'library-sort'));
+  const { workspace, sources } = workbench;
+  const viewKey = untrack(() => workspaceViewKey(workspace.snapshot?.workspace.meta.id ?? '', 'library-sort'));
   const prefs = readViewState(viewKey);
   const defaults: Key[] = ['title', 'author', 'year'];
   let visible = $state<Key[]>(
@@ -117,7 +117,7 @@
   let smartId = $state('');
   const saved = $derived(sources.smartCollections.find((item) => item.id === smartId));
   const filter = $derived<LibraryFilter>(saved ?? draft);
-  const options = $derived(collectionOptions(project.collections, 'All collections'));
+  const options = $derived(collectionOptions(workspace.collections, 'All collections'));
   const active = $derived(Boolean(smartId || filter.query || filter.collection || filter.rules.length));
   function apply(next: LibraryFilter, id = '') {
     draft = {
@@ -160,7 +160,7 @@
     }
   }
   const rows = $derived(
-    project.sources
+    workspace.sources
       .filter(
         (source) =>
           (!filter.collection || source.collectionIds.includes(filter.collection)) &&
@@ -334,7 +334,7 @@
         size="icon"
         aria-label="Cite or export"
         title="Cite or export"
-        disabled={!project.sources.length}
+        disabled={!workspace.sources.length}
         onclick={cite}
       >
         <Quote size={14} />

@@ -45,7 +45,7 @@ describe('dev throwaway sandbox', () => {
     expect(sandbox.runSetup).toBe(false);
     expect(sandbox.label).toBe('Sandbox');
     expect(existsSync(sandbox.userDataDir)).toBe(true);
-    expect(existsSync(sandbox.projectsDir)).toBe(true);
+    expect(existsSync(sandbox.workspacesDir)).toBe(true);
     expect(sandbox.root.startsWith(baseTmp)).toBe(true);
 
     sandbox.cleanup();
@@ -67,7 +67,7 @@ describe('dev throwaway sandbox', () => {
     expect(sandbox.root).toBe(customRoot);
     expect(sandbox.label).toBe('Sandbox (peer-b)');
     expect(existsSync(sandbox.userDataDir)).toBe(true);
-    expect(existsSync(sandbox.projectsDir)).toBe(true);
+    expect(existsSync(sandbox.workspacesDir)).toBe(true);
 
     sandbox.cleanup();
     expect(existsSync(customRoot)).toBe(true);

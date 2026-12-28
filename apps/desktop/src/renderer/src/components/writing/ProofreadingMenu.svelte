@@ -42,7 +42,7 @@
   function select(value: string) {
     if (value !== 'off' && value !== 'auto' && !isLanguage(value)) return;
     void spellcheck.update({ kind: 'language', document: scope, value })
-      .catch(error => workbench.project.notify(errorMessage(error), 'error'));
+      .catch(error => workbench.workspace.notify(errorMessage(error), 'error'));
   }
 </script>
 
@@ -143,5 +143,5 @@
 {/if}
 
 {#if dictionaryOpen}
-  <DictionaryDialog bind:open={dictionaryOpen} projectId={scope.projectId} path={scope.path} />
+  <DictionaryDialog bind:open={dictionaryOpen} workspaceId={scope.workspaceId} path={scope.path} />
 {/if}

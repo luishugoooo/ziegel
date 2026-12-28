@@ -31,47 +31,48 @@ import {
   normalizeTitle,
   noscoBibItemToSourceFields,
   noscoInspectToSourceFields,
-  type ProjectData,
-  type ProjectRegistryEntry,
   resolveIdentifierOrUrl,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
   sourceIdentifiers,
   sourceOpenUrl,
+  type WorkspaceData,
+  type WorkspaceRegistryEntry,
 } from '@ziegel/shared';
 import { watch } from 'chokidar';
 import type {
   CollectionInput,
-  CopySourcesFromProjectInput,
-  CopySourcesFromProjectResult,
+  CopySourcesFromWorkspaceInput,
+  CopySourcesFromWorkspaceResult,
   ImportAttachmentOptions,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
-  ProjectChangeEvent,
-  ProjectMutationOrigin,
-  ProjectSnapshot,
   PromoteGraphNodeInput,
   PromoteGraphNodeResult,
   SourceFields,
   SourceInput,
   SourceUpgradedEvent,
+  WorkspaceChangeEvent,
+  WorkspaceMutationOrigin,
+  WorkspaceSnapshot,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
 import { type DnsLookup, discoverPdfUrlFromLandingPage } from './pdf-download';
+import { readBoundedSnapshotBytes } from './publications';
 import {
   AttachmentStore,
   type StagedAttachment,
   stageAttachment,
-} from './project/attachment-store';
+} from './workspace/attachment-store';
 import {
   type BulkImportBatchInput,
   type BulkImportOptions,
   type BulkImportResult,
-  bulkImportIntoProject,
-} from './project/import-planner';
-import { NoteService } from './project/note-service';
-import { copySourcesFromProject } from './project/source-copy';
+  bulkImportIntoWorkspace,
+} from './workspace/import-planner';
+import { NoteService } from './workspace/note-service';
+import { copySourcesFromWorkspace } from './workspace/source-copy';
 import {
   applySourceFields,
   availableCitekey,
@@ -81,22 +82,21 @@ import {
   sourceFields,
   sourceIdentityFingerprint,
   validateSource,
-} from './project/source-service';
+} from './workspace/source-service';
 import type {
-  ProjectMutationObserver,
-  ProjectMutationPayload,
   SyncProjectionUpdate,
-} from './project-events';
+  WorkspaceMutationObserver,
+  WorkspaceMutationPayload,
+} from './workspace-events';
 import {
   atomicWrite,
   commitFiles,
   type FileChange,
   fileInfo,
   isMissing,
-  projectPath,
-  recoverProjectFiles,
-} from './project-files';
-import { readBoundedSnapshotBytes } from './publications';
+  recoverWorkspaceFiles,
+  workspacePath,
+} from './workspace-files';
 
 export type {
   BulkImportBatchInput,
@@ -104,49 +104,49 @@ export type {
   BulkImportResult,
   BulkImportSourceInput,
   BulkImportStandaloneNoteInput,
-} from './project/import-planner';
-export { slugifyProjectName } from './project/project-store';
+} from './workspace/import-planner';
+export { slugifyWorkspaceName } from './workspace/workspace-store';
 
+import { type TypstEntries, TypstWorkspace } from './workspace/typst-service';
 import {
   bibFieldsChanged,
-  ensureProjectAgentsMd,
+  ensureWorkspaceAgentsMd,
   findById,
   json,
   mapWithConcurrency,
   now,
-  type OpenProject,
-  type ProjectCommands,
-  type ProjectCommitOptions,
-  ProjectDraft,
-  ProjectStore,
-  projectFileData,
+  type OpenWorkspace,
   requiredName,
   sortedUniqueIds,
-} from './project/project-store';
-import { type TypstEntries, TypstWorkspace } from './project/typst-service';
+  type WorkspaceCommands,
+  type WorkspaceCommitOptions,
+  WorkspaceDraft,
+  WorkspaceStore,
+  workspaceFileData,
+} from './workspace/workspace-store';
 
-interface ProjectManagerOptions {
+interface WorkspaceManagerOptions {
   registryDir: string;
-  getProjectsDir?: () => Promise<string | undefined> | string | undefined;
+  getWorkspacesDir?: () => Promise<string | undefined> | string | undefined;
   nosco?: NoscoService;
   onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
-  onPdfAttached?: (projectId: string, sourceId: string) => void;
+  onPdfAttached?: (workspaceId: string, sourceId: string) => void;
   onPdfFetchStatus?: (event: PdfFetchStatusEvent) => void;
   fetchImpl?: typeof globalThis.fetch;
   allowPrivatePdfHosts?: boolean;
   dnsLookup?: DnsLookup;
-  onProjectChange?: (event: ProjectChangeEvent) => void;
+  onWorkspaceChange?: (event: WorkspaceChangeEvent) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
   onTypstFilesCreated?: (
-    projectId: string,
-    projectPath: string,
+    workspaceId: string,
+    workspacePath: string,
     absolutePaths: string[],
   ) => void;
 }
 
-interface ProjectListener {
-  onProjectChange?: (
-    event: ProjectChangeEvent,
+interface WorkspaceListener {
+  onWorkspaceChange?: (
+    event: WorkspaceChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
@@ -200,8 +200,8 @@ function verifyStagedPdfForSource(
 
 type PendingBrowserJob = {
   jobId: string;
-  projectId: string;
-  projectPath: string;
+  workspaceId: string;
+  workspacePath: string;
   sourceId: string;
   title: string;
   fingerprint: string;
@@ -212,39 +212,39 @@ type PendingBrowserJob = {
   fulfilledSha256?: string;
 };
 
-export class ProjectManager {
-  private active?: OpenProject;
+export class WorkspaceManager {
+  private active?: OpenWorkspace;
   private stopTypstWatcher?: () => void;
   private externalWatcherManaged = false;
   private activating = false;
   private publishedTypstEntries?: TypstEntries;
-  private readonly store = new ProjectStore({
+  private readonly store = new WorkspaceStore({
     registryDir: () => this.options.registryDir,
-    getProjectsDir: () => this.options.getProjectsDir?.(),
+    getWorkspacesDir: () => this.options.getWorkspacesDir?.(),
   });
-  private readonly listeners = new Set<ProjectListener>();
-  private readonly mutationObservers = new Set<ProjectMutationObserver>();
-  private readonly commands: ProjectCommands = {
+  private readonly listeners = new Set<WorkspaceListener>();
+  private readonly mutationObservers = new Set<WorkspaceMutationObserver>();
+  private readonly commands: WorkspaceCommands = {
     run: (work) => this.run(work),
     runRead: (work) => this.store.runRead(work),
-    active: (expectedProjectId) => this.requireActive(expectedProjectId),
+    active: (expectedWorkspaceId) => this.requireActive(expectedWorkspaceId),
     current: () => this.active,
-    assertWritable: (project) => this.assertWritable(project),
-    isWritable: (project) => this.isWritable(project),
-    commit: (project, draft, files, options) =>
-      this.commit(project, draft, files, options),
-    notifyNote: (project, path, content) =>
-      this.notifyNote(project, path, content),
-    typstFilesCreated: (project, paths) =>
+    assertWritable: (workspace) => this.assertWritable(workspace),
+    isWritable: (workspace) => this.isWritable(workspace),
+    commit: (workspace, draft, files, options) =>
+      this.commit(workspace, draft, files, options),
+    notifyNote: (workspace, path, content) =>
+      this.notifyNote(workspace, path, content),
+    typstFilesCreated: (workspace, paths) =>
       this.deliver(() =>
         this.options.onTypstFilesCreated?.(
-          project.data.meta.id,
-          project.path,
+          workspace.data.meta.id,
+          workspace.path,
           paths,
         ),
       ),
-    bumpSourceGeneration: (projectId, sourceId) =>
-      this.bumpSourceGeneration(projectId, sourceId),
+    bumpSourceGeneration: (workspaceId, sourceId) =>
+      this.bumpSourceGeneration(workspaceId, sourceId),
   };
   private readonly typst = new TypstWorkspace(this.commands);
   private readonly notes = new NoteService(this.commands);
@@ -256,9 +256,12 @@ export class ProjectManager {
       allowPrivateHosts: this.options.allowPrivatePdfHosts,
       lookupImpl: this.options.dnsLookup,
     }),
-    ensureAvailable: async (projectPath, attachmentPath) => {
+    ensureAvailable: async (workspacePath, attachmentPath) => {
       for (const observer of this.mutationObservers)
-        await observer.ensureAttachmentAvailable?.(projectPath, attachmentPath);
+        await observer.ensureAttachmentAvailable?.(
+          workspacePath,
+          attachmentPath,
+        );
     },
     pdfAttached: (id, sourceId) =>
       this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
@@ -269,7 +272,7 @@ export class ProjectManager {
     string,
     Promise<PdfFetchStatusEvent>
   >();
-  private readonly stagedImportProjects = new Map<
+  private readonly stagedImportWorkspaces = new Map<
     string,
     { root: string; path: string; name: string }
   >();
@@ -277,19 +280,21 @@ export class ProjectManager {
   private activePdfFetchCount = 0;
   private readonly pdfFetchWaiters: Array<() => void> = [];
 
-  private sourceKey(projectId: string, sourceId: string) {
-    return `${projectId}:${sourceId}`;
+  private sourceKey(workspaceId: string, sourceId: string) {
+    return `${workspaceId}:${sourceId}`;
   }
 
-  private getSourceGeneration(projectId: string, sourceId: string): number {
-    return this.sourceGenerations.get(this.sourceKey(projectId, sourceId)) ?? 0;
+  private getSourceGeneration(workspaceId: string, sourceId: string): number {
+    return (
+      this.sourceGenerations.get(this.sourceKey(workspaceId, sourceId)) ?? 0
+    );
   }
 
-  private bumpSourceGeneration(projectId: string, sourceId: string): void {
-    const key = this.sourceKey(projectId, sourceId);
+  private bumpSourceGeneration(workspaceId: string, sourceId: string): void {
+    const key = this.sourceKey(workspaceId, sourceId);
     this.sourceGenerations.set(key, (this.sourceGenerations.get(key) ?? 0) + 1);
     for (const [jobId, job] of this.pendingBrowserJobs) {
-      if (job.projectId === projectId && job.sourceId === sourceId) {
+      if (job.workspaceId === workspaceId && job.sourceId === sourceId) {
         this.pendingBrowserJobs.delete(jobId);
       }
     }
@@ -318,17 +323,17 @@ export class ProjectManager {
   }
 
   private registerPendingBrowserJob(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     source: SourceItem,
     openUrl?: string,
   ): ConnectorPendingJob {
     this.prunePendingBrowserJobs();
-    const projectId = project.data.meta.id;
+    const workspaceId = workspace.data.meta.id;
     const ttlMs = 15 * 60 * 1000;
     const expiresAt = Date.now() + ttlMs;
     for (const job of this.pendingBrowserJobs.values()) {
       if (
-        job.projectId === projectId &&
+        job.workspaceId === workspaceId &&
         job.sourceId === source.id &&
         !job.fulfilledSha256
       ) {
@@ -343,7 +348,7 @@ export class ProjectManager {
         return {
           jobId: job.jobId,
           sourceId: job.sourceId,
-          projectId: job.projectId,
+          workspaceId: job.workspaceId,
           title: job.title,
           expiresAt: new Date(job.expiresAt).toISOString(),
         };
@@ -352,12 +357,12 @@ export class ProjectManager {
     const jobId = randomUUID();
     this.pendingBrowserJobs.set(jobId, {
       jobId,
-      projectId,
-      projectPath: project.path,
+      workspaceId,
+      workspacePath: workspace.path,
       sourceId: source.id,
       title: source.title,
       fingerprint: sourceIdentityFingerprint(source),
-      generation: this.getSourceGeneration(projectId, source.id),
+      generation: this.getSourceGeneration(workspaceId, source.id),
       source: structuredClone(source),
       openUrl,
       expiresAt,
@@ -365,7 +370,7 @@ export class ProjectManager {
     return {
       jobId,
       sourceId: source.id,
-      projectId,
+      workspaceId,
       title: source.title,
       expiresAt: new Date(expiresAt).toISOString(),
     };
@@ -373,14 +378,14 @@ export class ProjectManager {
 
   private findMatchingPendingJob(
     candidate: Partial<SourceItem> & { title: string },
-    projectId?: string,
+    workspaceId?: string,
     pageUrl?: string,
   ): ConnectorPendingJob | undefined {
     this.prunePendingBrowserJobs();
     let found: ConnectorPendingJob | undefined;
     for (const job of this.pendingBrowserJobs.values()) {
       if (job.fulfilledSha256) continue;
-      if (projectId && job.projectId !== projectId) continue;
+      if (workspaceId && job.workspaceId !== workspaceId) continue;
       const match = detectDuplicateOrPreprint(candidate, [
         job.source as SourceItem,
       ]);
@@ -392,7 +397,7 @@ export class ProjectManager {
         found = {
           jobId: job.jobId,
           sourceId: job.sourceId,
-          projectId: job.projectId,
+          workspaceId: job.workspaceId,
           title: job.title,
           expiresAt: new Date(job.expiresAt).toISOString(),
         };
@@ -401,26 +406,26 @@ export class ProjectManager {
     return found;
   }
 
-  addListener(listener: ProjectListener): () => void {
+  addListener(listener: WorkspaceListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  addMutationObserver(observer: ProjectMutationObserver): () => void {
+  addMutationObserver(observer: WorkspaceMutationObserver): () => void {
     this.mutationObservers.add(observer);
     return () => this.mutationObservers.delete(observer);
   }
 
-  private assertWritable(project: OpenProject): void {
-    const projectId = project.data.meta.id;
+  private assertWritable(workspace: OpenWorkspace): void {
+    const workspaceId = workspace.data.meta.id;
     for (const observer of this.mutationObservers) {
-      observer.assertWritable?.(projectId, project.path);
+      observer.assertWritable?.(workspaceId, workspace.path);
     }
   }
 
-  private isWritable(project: OpenProject): boolean {
+  private isWritable(workspace: OpenWorkspace): boolean {
     try {
-      this.assertWritable(project);
+      this.assertWritable(workspace);
       return true;
     } catch {
       return false;
@@ -428,19 +433,19 @@ export class ProjectManager {
   }
 
   private async emitMutation(
-    project: OpenProject,
-    payload: ProjectMutationPayload,
+    workspace: OpenWorkspace,
+    payload: WorkspaceMutationPayload,
   ): Promise<void> {
     const event = {
-      projectId: project.data.meta.id,
-      projectPath: project.path,
+      workspaceId: workspace.data.meta.id,
+      workspacePath: workspace.path,
       ...payload,
     };
     for (const observer of this.mutationObservers) {
       try {
-        await observer.onProjectMutation?.(event, project.data);
+        await observer.onWorkspaceMutation?.(event, workspace.data);
       } catch (error) {
-        console.warn('Ziegel project mutation observer:', error);
+        console.warn('Ziegel workspace mutation observer:', error);
       }
     }
   }
@@ -456,13 +461,13 @@ export class ProjectManager {
   }
 
   notifyTypstFsChanges(
-    projectId: string,
+    workspaceId: string,
     changes: { paths?: ReadonlySet<string>; fullScan?: boolean },
   ): Promise<void> {
     return this.run(async () => {
-      const project = this.active;
-      if (!project || project.data.meta.id !== projectId) return;
-      if (!this.wantsProjectUpdates) return;
+      const workspace = this.active;
+      if (!workspace || workspace.data.meta.id !== workspaceId) return;
+      if (!this.wantsWorkspaceUpdates) return;
       const previous = this.publishedTypstEntries;
       let fullScan = changes.fullScan === true || !previous;
       const filtered = new Set<string>();
@@ -481,14 +486,14 @@ export class ProjectManager {
       if (!fullScan && !filtered.size) return;
       const entries =
         fullScan || !previous
-          ? await this.typst.entries(project)
-          : await this.typst.refreshFiles(project, previous, filtered);
+          ? await this.typst.entries(workspace)
+          : await this.typst.refreshFiles(workspace, previous, filtered);
       if (previous === entries || isDeepStrictEqual(previous, entries)) return;
       this.publishedTypstEntries = entries;
       this.publish({
-        projectId,
-        activeProjectId: projectId,
-        revision: this.store.nextRevision(projectId),
+        workspaceId,
+        activeWorkspaceId: workspaceId,
+        revision: this.store.nextRevision(workspaceId),
         kind: 'delta',
         typstChanged: true,
         typstEntries: entries,
@@ -497,42 +502,42 @@ export class ProjectManager {
   }
 
   applySyncProjection(
-    projectId: string,
+    workspaceId: string,
     updateOrProjector:
       | SyncProjectionUpdate
       | ((context: {
           path: string;
-          data: ProjectData;
+          data: WorkspaceData;
         }) =>
           | Promise<SyncProjectionUpdate | undefined>
           | SyncProjectionUpdate
           | undefined),
   ): Promise<void> {
     return this.run(async () => {
-      const project = this.active;
-      if (!project || project.data.meta.id !== projectId) return;
-      let clonedData: ProjectData | undefined;
+      const workspace = this.active;
+      if (!workspace || workspace.data.meta.id !== workspaceId) return;
+      let clonedData: WorkspaceData | undefined;
       const update =
         typeof updateOrProjector === 'function'
           ? await updateOrProjector({
-              path: project.path,
+              path: workspace.path,
               get data() {
-                if (!clonedData) clonedData = structuredClone(project.data);
+                if (!clonedData) clonedData = structuredClone(workspace.data);
                 return clonedData;
               },
             })
           : updateOrProjector;
       if (!update) return;
-      const previous = project.data;
+      const previous = workspace.data;
       if (update.reloadFromDisk) {
-        const reloaded = await this.store.load(project.path);
-        if (reloaded.data.meta.id !== projectId) return;
-        project.data = reloaded.data;
-        project.bibVersion++;
+        const reloaded = await this.store.load(workspace.path);
+        if (reloaded.data.meta.id !== workspaceId) return;
+        workspace.data = reloaded.data;
+        workspace.bibVersion++;
         this.notes.reset();
         this.publishSnapshot(
-          project,
-          await this.snapshot(project),
+          workspace,
+          await this.snapshot(workspace),
           'sync',
           update.updatedPdfHashes,
         );
@@ -540,7 +545,10 @@ export class ProjectManager {
         const next = update.data ?? previous;
         const metadataChanged =
           next !== previous &&
-          !isDeepStrictEqual(projectFileData(previous), projectFileData(next));
+          !isDeepStrictEqual(
+            workspaceFileData(previous),
+            workspaceFileData(next),
+          );
         const affected =
           update.changedSourceIds ??
           (next !== previous
@@ -570,7 +578,7 @@ export class ProjectManager {
           }
           deletedSourceIds.push(...before.keys());
         }
-        const mutations: ProjectMutationPayload[] = [];
+        const mutations: WorkspaceMutationPayload[] = [];
         for (const { path, content } of update.updatedNotes ?? []) {
           mutations.push(
             content === null
@@ -607,10 +615,10 @@ export class ProjectManager {
               }
             }
           }
-          project.data = next;
-          if (bibChanged) project.bibVersion++;
+          workspace.data = next;
+          if (bibChanged) workspace.bibVersion++;
           await this.publishCommit(
-            project,
+            workspace,
             mutations,
             { upsertedSources, deletedSourceIds, metadataChanged },
             { origin: 'sync', updatedPdfHashes: update.updatedPdfHashes },
@@ -620,56 +628,56 @@ export class ProjectManager {
       }
       if (update.updatedNotes?.length) {
         for (const note of update.updatedNotes) {
-          this.notifyNote(project, note.path, note.content, 'sync');
+          this.notifyNote(workspace, note.path, note.content, 'sync');
         }
       }
     });
   }
 
-  private get wantsProjectUpdates() {
-    return this.options.onProjectChange || this.listeners.size > 0;
+  private get wantsWorkspaceUpdates() {
+    return this.options.onWorkspaceChange || this.listeners.size > 0;
   }
 
-  constructor(private readonly options: ProjectManagerOptions) {}
+  constructor(private readonly options: WorkspaceManagerOptions) {}
 
   private run<T>(operation: () => Promise<T> | T): Promise<T> {
     return this.store.run(operation);
   }
 
-  private requireActive(expectedProjectId?: string): OpenProject {
-    if (!this.active) throw new Error('Open a project first.');
-    if (expectedProjectId && expectedProjectId !== this.active.data.meta.id)
-      throw new Error('The active project has changed.');
+  private requireActive(expectedWorkspaceId?: string): OpenWorkspace {
+    if (!this.active) throw new Error('Open a workspace first.');
+    if (expectedWorkspaceId && expectedWorkspaceId !== this.active.data.meta.id)
+      throw new Error('The active workspace has changed.');
     return this.active;
   }
 
   private async snapshot(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     entries?: TypstEntries,
-  ): Promise<ProjectSnapshot> {
+  ): Promise<WorkspaceSnapshot> {
     const [notes, typst] = await Promise.all([
-      this.notes.current(project) ??
-        this.notes.list(project, project === this.active),
-      entries ?? this.typst.entries(project),
+      this.notes.current(workspace) ??
+        this.notes.list(workspace, workspace === this.active),
+      entries ?? this.typst.entries(workspace),
     ]);
     return {
-      project: structuredClone(project.data),
-      path: project.path,
-      revision: this.store.revision(project.data.meta.id),
+      workspace: structuredClone(workspace.data),
+      path: workspace.path,
+      revision: this.store.revision(workspace.data.meta.id),
       notes,
       ...typst,
     };
   }
 
-  private watchTypstWorkspace(project: OpenProject) {
+  private watchTypstWorkspace(workspace: OpenWorkspace) {
     this.stopTypstWatcher?.();
     // The parent watch also detects a missing or restored Typst directory.
-    const watcher = watch(project.path, {
+    const watcher = watch(workspace.path, {
       followSymlinks: false,
       ignoreInitial: true,
       persistent: false,
       ignored: (path, stats) => {
-        const child = relative(project.path, path);
+        const child = relative(workspace.path, path);
         if (!child) return false;
         const parts = child.split(sep);
         return (
@@ -711,26 +719,27 @@ export class ProjectManager {
       const fullScan = scanTree;
       scanTree = false;
       const previous = this.publishedTypstEntries;
-      if (!this.wantsProjectUpdates || (!fullScan && !batch.size)) return;
+      if (!this.wantsWorkspaceUpdates || (!fullScan && !batch.size)) return;
       const entries =
         fullScan || !previous
-          ? await this.typst.entries(project)
-          : await this.typst.refreshFiles(project, previous, batch);
+          ? await this.typst.entries(workspace)
+          : await this.typst.refreshFiles(workspace, previous, batch);
       if (previous === entries || isDeepStrictEqual(previous, entries)) return;
       await this.run(async () => {
-        if (this.stopTypstWatcher !== stop || !this.wantsProjectUpdates) return;
+        if (this.stopTypstWatcher !== stop || !this.wantsWorkspaceUpdates)
+          return;
         if (this.publishedTypstEntries !== previous) {
-          // A project command published newer state while the scan was running.
+          // A workspace command published newer state while the scan was running.
           scanTree ||= fullScan;
           for (const path of batch) paths.add(path);
           return;
         }
-        const projectId = project.data.meta.id;
+        const workspaceId = workspace.data.meta.id;
         this.publishedTypstEntries = entries;
         this.publish({
-          projectId,
-          activeProjectId: projectId,
-          revision: this.store.nextRevision(projectId),
+          workspaceId,
+          activeWorkspaceId: workspaceId,
+          revision: this.store.nextRevision(workspaceId),
           kind: 'delta',
           typstChanged: true,
           typstEntries: entries,
@@ -739,7 +748,7 @@ export class ProjectManager {
     };
 
     watcher.on('all', (event, path) => {
-      const child = relative(project.path, path).split(sep).join('/');
+      const child = relative(workspace.path, path).split(sep).join('/');
       if (event === 'addDir' || event === 'unlinkDir' || child === 'typst')
         scanTree = true;
       else paths.add(child);
@@ -753,27 +762,27 @@ export class ProjectManager {
     watcher.on('error', console.warn);
   }
 
-  private publishClosed(previous: OpenProject | undefined) {
+  private publishClosed(previous: OpenWorkspace | undefined) {
     this.publishedTypstEntries = undefined;
     if (!previous) return;
-    const projectId = previous.data.meta.id;
+    const workspaceId = previous.data.meta.id;
     this.publish({
-      projectId,
-      activeProjectId: null,
-      revision: this.store.nextRevision(projectId),
+      workspaceId,
+      activeWorkspaceId: null,
+      revision: this.store.nextRevision(workspaceId),
       kind: 'closed',
       snapshot: null,
     });
   }
 
   private notifyNote(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     content: string | null,
-    origin?: ProjectMutationOrigin,
+    origin?: WorkspaceMutationOrigin,
   ) {
     const event: NoteUpdatedEvent = {
-      projectId: project.data.meta.id,
+      workspaceId: workspace.data.meta.id,
       path,
       content,
       ...(origin === 'sync' ? { origin } : {}),
@@ -786,39 +795,39 @@ export class ProjectManager {
   private deliver(callback: () => void) {
     try {
       void Promise.resolve(callback()).catch((error: unknown) =>
-        console.warn('Ziegel project listener:', error),
+        console.warn('Ziegel workspace listener:', error),
       );
     } catch (error) {
-      console.warn('Ziegel project listener:', error);
+      console.warn('Ziegel workspace listener:', error);
     }
   }
 
   private publish(
-    event: ProjectChangeEvent,
+    event: WorkspaceChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
-    this.deliver(() => this.options.onProjectChange?.(event));
+    this.deliver(() => this.options.onWorkspaceChange?.(event));
     for (const listener of this.listeners)
-      this.deliver(() => listener.onProjectChange?.(event, updatedPdfHashes));
+      this.deliver(() => listener.onWorkspaceChange?.(event, updatedPdfHashes));
   }
 
   private publishSnapshot(
-    project: OpenProject,
-    snapshot: ProjectSnapshot,
-    origin?: ProjectMutationOrigin,
+    workspace: OpenWorkspace,
+    snapshot: WorkspaceSnapshot,
+    origin?: WorkspaceMutationOrigin,
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
-    const projectId = project.data.meta.id;
+    const workspaceId = workspace.data.meta.id;
     this.publishedTypstEntries = {
       typstFiles: snapshot.typstFiles,
       typstAssets: snapshot.typstAssets,
       typstFolders: snapshot.typstFolders,
     };
-    snapshot.revision = this.store.nextRevision(projectId);
+    snapshot.revision = this.store.nextRevision(workspaceId);
     this.publish(
       {
-        projectId,
-        activeProjectId: this.active?.data.meta.id ?? null,
+        workspaceId,
+        activeWorkspaceId: this.active?.data.meta.id ?? null,
         revision: snapshot.revision,
         kind: 'activated',
         snapshot,
@@ -829,32 +838,32 @@ export class ProjectManager {
   }
 
   private async publishCommit(
-    project: OpenProject,
-    mutations: ProjectMutationPayload[],
+    workspace: OpenWorkspace,
+    mutations: WorkspaceMutationPayload[],
     scope: {
       upsertedSources: SourceItem[];
       deletedSourceIds: string[];
       metadataChanged: boolean;
     },
     changes?: {
-      origin?: ProjectMutationOrigin;
+      origin?: WorkspaceMutationOrigin;
       updatedPdfHashes?: ReadonlySet<string>;
     },
-    previous?: ProjectData,
+    previous?: WorkspaceData,
   ) {
-    const projectId = project.data.meta.id;
-    const revision = this.store.nextRevision(projectId);
-    if (project !== this.active) {
+    const workspaceId = workspace.data.meta.id;
+    const revision = this.store.nextRevision(workspaceId);
+    if (workspace !== this.active) {
       this.publish({
-        projectId,
-        activeProjectId: this.active?.data.meta.id ?? null,
+        workspaceId,
+        activeWorkspaceId: this.active?.data.meta.id ?? null,
         kind: 'delta',
         revision,
         upsertedSources: structuredClone(scope.upsertedSources),
         deletedSourceIds: scope.deletedSourceIds,
         collectionsChanged: scope.metadataChanged,
         metadata: scope.metadataChanged
-          ? structuredClone(projectFileData(project.data))
+          ? structuredClone(workspaceFileData(workspace.data))
           : undefined,
       });
 
@@ -862,9 +871,9 @@ export class ProjectManager {
     }
     const noteWrites = new Map<string, string | undefined>();
     const deletedNotePaths = new Set<string>();
-    const renamedPaths: NonNullable<ProjectChangeEvent['renamedPaths']> = [];
+    const renamedPaths: NonNullable<WorkspaceChangeEvent['renamedPaths']> = [];
     const updatedTypstFiles: NonNullable<
-      ProjectChangeEvent['updatedTypstFiles']
+      WorkspaceChangeEvent['updatedTypstFiles']
     > = [];
     let typstChanged = false;
     let typstScan = false;
@@ -912,7 +921,7 @@ export class ProjectManager {
             to: command.newPath,
           });
           break;
-        case 'project:bulkImported':
+        case 'workspace:bulkImported':
           for (const note of command.notes)
             noteWrites.set(note.path, note.content);
           break;
@@ -931,12 +940,12 @@ export class ProjectManager {
     if (scope.metadataChanged && previous) {
       for (const path of new Set([
         ...Object.keys(previous.noteCollectionIds),
-        ...Object.keys(project.data.noteCollectionIds),
+        ...Object.keys(workspace.data.noteCollectionIds),
       ])) {
         if (
           !isDeepStrictEqual(
             previous.noteCollectionIds[path],
-            project.data.noteCollectionIds[path],
+            workspace.data.noteCollectionIds[path],
           ) &&
           !deletedNotePaths.has(path) &&
           !noteWrites.has(path)
@@ -952,7 +961,7 @@ export class ProjectManager {
         32,
         async ([path, content]) => {
           try {
-            return await this.notes.summary(project, path, content);
+            return await this.notes.summary(workspace, path, content);
           } catch (error) {
             console.warn('Ziegel could not refresh note summary:', error);
             return undefined;
@@ -966,8 +975,8 @@ export class ProjectManager {
         const current = this.publishedTypstEntries;
         entries =
           current && !typstScan
-            ? await this.typst.refreshFiles(project, current, typstPaths)
-            : await this.typst.entries(project);
+            ? await this.typst.refreshFiles(workspace, current, typstPaths)
+            : await this.typst.entries(workspace);
         this.publishedTypstEntries = entries;
       } catch (error) {
         console.warn('Ziegel could not refresh Typst summaries:', error);
@@ -977,7 +986,7 @@ export class ProjectManager {
       scope.upsertedSources.map((source) => [source.id, source]),
     );
     if (changes?.updatedPdfHashes?.size) {
-      for (const source of project.data.sources) {
+      for (const source of workspace.data.sources) {
         if (
           sourceAttachments(source).some((file) =>
             changes.updatedPdfHashes?.has(file.sha256),
@@ -989,8 +998,8 @@ export class ProjectManager {
     this.publish(
       {
         kind: 'delta',
-        projectId,
-        activeProjectId: projectId,
+        workspaceId,
+        activeWorkspaceId: workspaceId,
         revision,
         upsertedSources: structuredClone([...upsertedSources.values()]),
         deletedSourceIds: scope.deletedSourceIds,
@@ -998,7 +1007,7 @@ export class ProjectManager {
         deletedNotePaths: [...deletedNotePaths],
         collectionsChanged: scope.metadataChanged,
         metadata: scope.metadataChanged
-          ? structuredClone(projectFileData(project.data))
+          ? structuredClone(workspaceFileData(workspace.data))
           : undefined,
         typstChanged,
         typstEntries: entries,
@@ -1011,12 +1020,12 @@ export class ProjectManager {
   }
 
   private async commit(
-    project: OpenProject,
-    draft: ProjectDraft,
+    workspace: OpenWorkspace,
+    draft: WorkspaceDraft,
     files: FileChange[] = [],
-    changes?: ProjectCommitOptions,
+    changes?: WorkspaceCommitOptions,
   ) {
-    this.assertWritable(project);
+    this.assertWritable(workspace);
     const { data } = draft;
     for (const source of draft.upserts.values())
       source.collectionIds = sortedUniqueIds(source.collectionIds);
@@ -1028,8 +1037,8 @@ export class ProjectManager {
       previousSources: draft.previousSources,
       metadataChanged,
     };
-    const cacheDir = join(project.path, '.ziegel', 'cache') + sep;
-    const projectFiles = pending.filter(
+    const cacheDir = join(workspace.path, '.ziegel', 'cache') + sep;
+    const workspaceFiles = pending.filter(
       ({ path }) => !path.startsWith(cacheDir),
     );
     let synced = false;
@@ -1037,10 +1046,10 @@ export class ProjectManager {
       if (
         await observer.commit?.(
           {
-            projectId: data.meta.id,
-            projectPath: project.path,
+            workspaceId: data.meta.id,
+            workspacePath: workspace.path,
             mutations,
-            files: projectFiles,
+            files: workspaceFiles,
             ...scope,
           },
           data,
@@ -1054,10 +1063,10 @@ export class ProjectManager {
       const auxiliaryFiles = pending.filter(({ path }) =>
         path.startsWith(cacheDir),
       );
-      await commitFiles(project.path, auxiliaryFiles).catch(console.warn);
+      await commitFiles(workspace.path, auxiliaryFiles).catch(console.warn);
     } else if (changes?.writePlain) await changes.writePlain();
-    else await commitFiles(project.path, pending);
-    const previous = project.data;
+    else await commitFiles(workspace.path, pending);
+    const previous = workspace.data;
     let bibChanged = draft.deletions.size > 0;
     if (!bibChanged && draft.upserts.size > 0) {
       for (const [id, source] of draft.upserts) {
@@ -1067,49 +1076,53 @@ export class ProjectManager {
         }
       }
     }
-    project.data = data;
-    if (bibChanged) project.bibVersion++;
+    workspace.data = data;
+    if (bibChanged) workspace.bibVersion++;
     for (const mutation of mutations)
-      await this.emitMutation(project, mutation);
-    await this.publishCommit(project, mutations, scope, changes, previous);
+      await this.emitMutation(workspace, mutation);
+    await this.publishCommit(workspace, mutations, scope, changes, previous);
   }
 
-  createProject(path: string, name: string): Promise<ProjectSnapshot> {
+  createWorkspace(path: string, name: string): Promise<WorkspaceSnapshot> {
     return this.run(() => this.create(path, requiredName(name)));
   }
 
-  createManagedProject(name: string): Promise<ProjectSnapshot> {
+  createManagedWorkspace(name: string): Promise<WorkspaceSnapshot> {
     return this.run(async () => {
-      const projectName = requiredName(name);
+      const workspaceName = requiredName(name);
       const root = await this.store.ensureManagedRoot();
       const path = await this.store.allocateManagedDirectory(
         root,
-        projectName,
+        workspaceName,
         mkdir,
       );
-      return this.create(path, projectName);
+      return this.create(path, workspaceName);
     });
   }
 
-  stageManagedImportProject(
+  stageManagedImportWorkspace(
     name: string,
   ): Promise<{ id: string; path: string }> {
     return this.run(async () => {
-      const projectName = requiredName(name);
+      const workspaceName = requiredName(name);
       const root = await this.store.ensureManagedRoot();
       const stagingRoot = join(root, '.ziegel-imports');
       await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
       if ((await realpath(stagingRoot)) !== stagingRoot)
         throw new Error('Invalid managed import directory.');
-      const path = await mkdtemp(join(stagingRoot, 'project-'));
+      const path = await mkdtemp(join(stagingRoot, 'workspace-'));
       try {
-        const project = await this.store.createUnactivated(
+        const workspace = await this.store.createUnactivated(
           path,
-          projectName,
+          workspaceName,
           false,
         );
-        const id = project.data.meta.id;
-        this.stagedImportProjects.set(id, { root, path, name: projectName });
+        const id = workspace.data.meta.id;
+        this.stagedImportWorkspaces.set(id, {
+          root,
+          path,
+          name: workspaceName,
+        });
         return { id, path };
       } catch (error) {
         try {
@@ -1125,122 +1138,124 @@ export class ProjectManager {
     });
   }
 
-  discardManagedImportProject(projectId: string): Promise<void> {
+  discardManagedImportWorkspace(workspaceId: string): Promise<void> {
     return this.run(async () => {
-      const project = this.stagedImportProjects.get(projectId);
-      if (!project) return;
-      await rm(project.path, { recursive: true, force: true });
-      this.stagedImportProjects.delete(projectId);
+      const workspace = this.stagedImportWorkspaces.get(workspaceId);
+      if (!workspace) return;
+      await rm(workspace.path, { recursive: true, force: true });
+      this.stagedImportWorkspaces.delete(workspaceId);
     });
   }
 
-  private async resolveImportProject(projectId: string): Promise<OpenProject> {
-    const staged = this.stagedImportProjects.get(projectId);
+  private async resolveImportWorkspace(
+    workspaceId: string,
+  ): Promise<OpenWorkspace> {
+    const staged = this.stagedImportWorkspaces.get(workspaceId);
     return staged
       ? this.store.load(staged.path)
-      : this.resolveProject(projectId);
+      : this.resolveWorkspace(workspaceId);
   }
 
-  private async create(path: string, projectName: string) {
-    const project = await this.store.createUnactivated(path, projectName);
-    return this.activate(project, false);
+  private async create(path: string, workspaceName: string) {
+    const workspace = await this.store.createUnactivated(path, workspaceName);
+    return this.activate(workspace, false);
   }
 
-  private async activate(project: OpenProject, remember = true) {
+  private async activate(workspace: OpenWorkspace, remember = true) {
     const previous = this.active;
-    const isSameProject =
+    const isSameWorkspace =
       previous !== undefined &&
-      previous.path === project.path &&
-      previous.data.meta.id === project.data.meta.id;
+      previous.path === workspace.path &&
+      previous.data.meta.id === workspace.data.meta.id;
     this.activating = true;
     try {
-      if (previous && !isSameProject) {
+      if (previous && !isSameWorkspace) {
         this.stopTypstWatcher?.();
         this.active = undefined;
         this.notes.reset();
-        await this.emitMutation(previous, { type: 'project:closed' });
+        await this.emitMutation(previous, { type: 'workspace:closed' });
       }
-      this.active = project;
-      if (project !== previous) this.notes.reset();
-      let snapshot: ProjectSnapshot;
+      this.active = workspace;
+      if (workspace !== previous) this.notes.reset();
+      let snapshot: WorkspaceSnapshot;
       try {
-        snapshot = await this.snapshot(project);
+        snapshot = await this.snapshot(workspace);
         if (remember) {
           await atomicWrite(
             this.store.registryPath,
-            await this.store.registryWithProject(
-              project.path,
-              project.data.meta,
+            await this.store.registryWithWorkspace(
+              workspace.path,
+              workspace.data.meta,
             ),
           );
         }
       } catch (error) {
         this.active = previous;
         this.notes.reset();
-        if (previous && !isSameProject) {
+        if (previous && !isSameWorkspace) {
           if (!this.externalWatcherManaged) this.watchTypstWorkspace(previous);
           await this.emitMutation(previous, {
-            type: 'project:activated',
+            type: 'workspace:activated',
             data: structuredClone(previous.data),
           });
         }
         throw error;
       }
-      if (!isSameProject) {
-        await this.emitMutation(project, {
-          type: 'project:activated',
-          data: snapshot.project,
+      if (!isSameWorkspace) {
+        await this.emitMutation(workspace, {
+          type: 'workspace:activated',
+          data: snapshot.workspace,
         });
-        if (this.isWritable(project)) {
-          await ensureProjectAgentsMd(project.path, {
+        if (this.isWritable(workspace)) {
+          await ensureWorkspaceAgentsMd(workspace.path, {
             createIfMissing: false,
           }).catch((error) =>
-            console.warn('Could not refresh project AGENTS.md:', error),
+            console.warn('Could not refresh workspace AGENTS.md:', error),
           );
         }
       }
       if (
         !this.externalWatcherManaged &&
-        (!isSameProject || !this.stopTypstWatcher)
+        (!isSameWorkspace || !this.stopTypstWatcher)
       ) {
-        this.watchTypstWorkspace(project);
+        this.watchTypstWorkspace(workspace);
       }
-      this.publishSnapshot(project, snapshot);
+      this.publishSnapshot(workspace, snapshot);
       return snapshot;
     } finally {
       this.activating = false;
     }
   }
 
-  openProject(path: string): Promise<ProjectSnapshot> {
+  openWorkspace(path: string): Promise<WorkspaceSnapshot> {
     return this.run(async () => this.activate(await this.loadForOpening(path)));
   }
 
-  openRecent(projectId: string): Promise<ProjectSnapshot> {
+  openRecent(workspaceId: string): Promise<WorkspaceSnapshot> {
     return this.run(async () =>
-      this.activate(await this.resolveProject(projectId, true)),
+      this.activate(await this.resolveWorkspace(workspaceId, true)),
     );
   }
 
-  reopenLastProject(projectId?: string): Promise<ProjectSnapshot | null> {
+  reopenLastWorkspace(workspaceId?: string): Promise<WorkspaceSnapshot | null> {
     return this.run(async () => {
-      const targetId = projectId ?? (await this.store.registry())[0]?.id;
+      const targetId = workspaceId ?? (await this.store.registry())[0]?.id;
       if (!targetId) return null;
-      return this.activate(await this.resolveProject(targetId, true));
+      return this.activate(await this.resolveWorkspace(targetId, true));
     });
   }
 
   private async loadForOpening(
     path: string,
-    projectId?: string,
-  ): Promise<OpenProject> {
+    workspaceId?: string,
+  ): Promise<OpenWorkspace> {
     const root = await realpath(path);
-    await recoverProjectFiles(root);
+    await recoverWorkspaceFiles(root);
     const current = this.active?.path === root ? this.active : undefined;
     for (const observer of this.mutationObservers) {
-      const outcome = await observer.onProjectOpening?.({
-        projectId,
-        projectPath: root,
+      const outcome = await observer.onWorkspaceOpening?.({
+        workspaceId,
+        workspacePath: root,
         currentData: current?.data,
       });
       if (outcome?.data) {
@@ -1251,40 +1266,40 @@ export class ProjectManager {
     return this.store.load(root);
   }
 
-  private async resolveProject(
-    projectId?: string,
+  private async resolveWorkspace(
+    workspaceId?: string,
     opening = false,
-  ): Promise<OpenProject> {
-    if (!projectId || this.active?.data.meta.id === projectId)
+  ): Promise<OpenWorkspace> {
+    if (!workspaceId || this.active?.data.meta.id === workspaceId)
       return this.requireActive();
     const entry = (await this.store.registry()).find(
-      ({ id }) => id === projectId,
+      ({ id }) => id === workspaceId,
     );
-    let project: OpenProject | undefined;
+    let workspace: OpenWorkspace | undefined;
     let loadError: unknown;
     if (entry) {
       try {
-        project = await (opening
-          ? this.loadForOpening(entry.path, projectId)
+        workspace = await (opening
+          ? this.loadForOpening(entry.path, workspaceId)
           : this.store.load(entry.path));
-        if (project.data.meta.id === projectId) return project;
+        if (workspace.data.meta.id === workspaceId) return workspace;
       } catch (error) {
         loadError = error;
       }
     }
-    const discovered = (await this.store.discoverManagedProjects()).find(
-      ({ data }) => data.meta.id === projectId,
+    const discovered = (await this.store.discoverManagedWorkspaces()).find(
+      ({ data }) => data.meta.id === workspaceId,
     );
     if (discovered)
       return opening
-        ? this.loadForOpening(discovered.path, projectId)
+        ? this.loadForOpening(discovered.path, workspaceId)
         : this.store.load(discovered.path);
-    if (project) throw new Error('The project in this folder has changed.');
+    if (workspace) throw new Error('The workspace in this folder has changed.');
     if (loadError && !isMissing(loadError)) throw loadError;
-    throw new Error('Recent project not found.');
+    throw new Error('Recent workspace not found.');
   }
 
-  getActiveProject(): Promise<ProjectSnapshot | null> {
+  getActiveWorkspace(): Promise<WorkspaceSnapshot | null> {
     return this.store.runRead(() =>
       this.active
         ? this.snapshot(this.active, this.publishedTypstEntries)
@@ -1296,78 +1311,80 @@ export class ProjectManager {
     return this.store.runRead(() => this.requireActive().path);
   }
 
-  getLastOpenedProjectId(): Promise<string | undefined> {
+  getLastOpenedWorkspaceId(): Promise<string | undefined> {
     return this.store.runRead(async () => (await this.store.registry())[0]?.id);
   }
 
-  listRecentProjects(): Promise<ProjectRegistryEntry[]> {
+  listRecentWorkspaces(): Promise<WorkspaceRegistryEntry[]> {
     return this.store.runRead(() => this.store.mergedRegistry());
   }
 
-  renameProject(name: string): Promise<ProjectSnapshot> {
+  renameWorkspace(name: string): Promise<WorkspaceSnapshot> {
     return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive();
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       data.meta.name = requiredName(name);
-      const registry = await this.store.registryWithProject(
-        project.path,
+      const registry = await this.store.registryWithWorkspace(
+        workspace.path,
         data.meta,
       );
-      await this.commit(project, draft, [], {
-        mutations: [{ type: 'project:renamed', name: data.meta.name }],
+      await this.commit(workspace, draft, [], {
+        mutations: [{ type: 'workspace:renamed', name: data.meta.name }],
       });
       await atomicWrite(this.store.registryPath, registry).catch(console.warn);
-      return this.snapshot(project, this.publishedTypstEntries);
+      return this.snapshot(workspace, this.publishedTypstEntries);
     });
   }
 
-  closeProject(): Promise<void> {
+  closeWorkspace(): Promise<void> {
     return this.run(async () => {
       const previous = this.active;
       this.stopTypstWatcher?.();
       this.active = undefined;
       this.notes.reset();
       if (previous) {
-        await this.emitMutation(previous, { type: 'project:closed' });
+        await this.emitMutation(previous, { type: 'workspace:closed' });
       }
       this.publishClosed(previous);
     });
   }
 
-  forgetProject(projectId: string): Promise<void> {
+  forgetWorkspace(workspaceId: string): Promise<void> {
     return this.run(async () => {
       const entries = await this.store.registry();
       await atomicWrite(
         this.store.registryPath,
-        json(entries.filter(({ id }) => id !== projectId)),
+        json(entries.filter(({ id }) => id !== workspaceId)),
       );
     });
   }
 
-  deleteProject(
-    projectId: string,
+  deleteWorkspace(
+    workspaceId: string,
     dispose: (path: string) => Promise<boolean>,
   ): Promise<void> {
     return this.run(async () => {
-      const project = await this.resolveProject(projectId);
+      const workspace = await this.resolveWorkspace(workspaceId);
       const entries = (await this.store.registry()).filter(
-        ({ id }) => id !== projectId,
+        ({ id }) => id !== workspaceId,
       );
-      const deletingActive = this.active?.data.meta.id === projectId;
+      const deletingActive = this.active?.data.meta.id === workspaceId;
       const activeBeforeDelete = deletingActive ? this.active : undefined;
       if (activeBeforeDelete) {
         this.stopTypstWatcher?.();
-        await this.emitMutation(activeBeforeDelete, { type: 'project:closed' });
+        await this.emitMutation(activeBeforeDelete, {
+          type: 'workspace:closed',
+        });
       }
       let disposed = false;
       try {
-        disposed = await dispose(project.path);
+        disposed = await dispose(workspace.path);
       } catch (error) {
         if (activeBeforeDelete) {
           await this.emitMutation(activeBeforeDelete, {
-            type: 'project:activated',
+            type: 'workspace:activated',
             data: structuredClone(activeBeforeDelete.data),
           });
           if (!this.externalWatcherManaged)
@@ -1378,7 +1395,7 @@ export class ProjectManager {
       if (!disposed) {
         if (activeBeforeDelete) {
           await this.emitMutation(activeBeforeDelete, {
-            type: 'project:activated',
+            type: 'workspace:activated',
             data: structuredClone(activeBeforeDelete.data),
           });
           if (!this.externalWatcherManaged)
@@ -1394,9 +1411,9 @@ export class ProjectManager {
       await atomicWrite(this.store.registryPath, json(entries));
       for (const observer of this.mutationObservers) {
         try {
-          await observer.onProjectDeleted?.(projectId);
+          await observer.onWorkspaceDeleted?.(workspaceId);
         } catch (error) {
-          console.warn('Project deletion observer failed:', error);
+          console.warn('Workspace deletion observer failed:', error);
         }
       }
     });
@@ -1408,11 +1425,11 @@ export class ProjectManager {
   ): Promise<ConnectorStatusResponse> {
     return this.store.runRead(async () => {
       const { entries, discoveredById } =
-        await this.store.mergedRegistryWithProjects();
-      const projects: ConnectorStatusResponse['projects'] = [];
+        await this.store.mergedRegistryWithWorkspaces();
+      const workspaces: ConnectorStatusResponse['workspaces'] = [];
       if (this.active) {
         const { path, data } = this.active;
-        projects.push({
+        workspaces.push({
           id: data.meta.id,
           name: data.meta.name,
           path,
@@ -1426,31 +1443,31 @@ export class ProjectManager {
         otherEntries,
         16,
         async (entry) => {
-          const project =
+          const workspace =
             discoveredById.get(entry.id) ??
             (await this.store.load(entry.path, false).catch(() => undefined));
-          if (project?.data.meta.id !== entry.id) return undefined;
+          if (workspace?.data.meta.id !== entry.id) return undefined;
           return {
             id: entry.id,
-            name: project.data.meta.name,
-            path: project.path,
-            collections: project.data.collections.map(({ id, name }) => ({
+            name: workspace.data.meta.name,
+            path: workspace.path,
+            collections: workspace.data.collections.map(({ id, name }) => ({
               id,
               name,
             })),
           };
         },
       );
-      for (const project of loadedOthers) {
-        if (project) projects.push(project);
+      for (const workspace of loadedOthers) {
+        if (workspace) workspaces.push(workspace);
       }
       return {
         ok,
         app: 'ziegel',
         version,
         authenticated: true,
-        activeProjectId: this.active?.data.meta.id,
-        projects,
+        activeWorkspaceId: this.active?.data.meta.id,
+        workspaces,
       };
     });
   }
@@ -1469,7 +1486,7 @@ export class ProjectManager {
     }
   }
 
-  private removeNoteCollectionRefs(data: ProjectData, id: string) {
+  private removeNoteCollectionRefs(data: WorkspaceData, id: string) {
     for (const [notePath, ids] of Object.entries(data.noteCollectionIds)) {
       if (!ids.includes(id)) continue;
       const next = ids.filter((collectionId) => collectionId !== id);
@@ -1480,12 +1497,12 @@ export class ProjectManager {
 
   addCollection(
     input: CollectionInput,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       this.validateParent(data.collections, input.parentId);
       const collection = {
@@ -1495,7 +1512,7 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.collections.push(collection);
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:upserted',
@@ -1511,12 +1528,12 @@ export class ProjectManager {
   updateCollection(
     id: string,
     changes: Partial<CollectionInput>,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const collection = findById(data.collections, id, 'Collection');
       if (changes.name !== undefined)
@@ -1525,7 +1542,7 @@ export class ProjectManager {
         this.validateParent(data.collections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:upserted',
@@ -1538,11 +1555,11 @@ export class ProjectManager {
     });
   }
 
-  deleteCollection(id: string, projectId?: string): Promise<void> {
+  deleteCollection(id: string, workspaceId?: string): Promise<void> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const collection = findById(data.collections, id, 'Collection');
       data.collections = data.collections.filter((entry) => entry.id !== id);
@@ -1557,7 +1574,7 @@ export class ProjectManager {
           source.updatedAt = now();
         }
       }
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:deleted',
@@ -1572,12 +1589,12 @@ export class ProjectManager {
 
   addNoteCollection(
     input: CollectionInput,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       this.validateParent(data.noteCollections, input.parentId);
       const collection = {
@@ -1587,7 +1604,7 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.noteCollections.push(collection);
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:upserted',
@@ -1603,12 +1620,12 @@ export class ProjectManager {
   updateNoteCollection(
     id: string,
     changes: Partial<CollectionInput>,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<Collection> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const collection = findById(data.noteCollections, id, 'Note collection');
       if (changes.name !== undefined)
@@ -1617,7 +1634,7 @@ export class ProjectManager {
         this.validateParent(data.noteCollections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:upserted',
@@ -1630,11 +1647,11 @@ export class ProjectManager {
     });
   }
 
-  deleteNoteCollection(id: string, projectId?: string): Promise<void> {
+  deleteNoteCollection(id: string, workspaceId?: string): Promise<void> {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const collection = findById(data.noteCollections, id, 'Note collection');
       data.noteCollections = data.noteCollections.filter(
@@ -1643,7 +1660,7 @@ export class ProjectManager {
       for (const child of data.noteCollections)
         if (child.parentId === id) child.parentId = collection.parentId;
       this.removeNoteCollectionRefs(data, id);
-      await this.commit(project, draft, [], {
+      await this.commit(workspace, draft, [], {
         mutations: [
           {
             type: 'collection:deleted',
@@ -1681,10 +1698,10 @@ export class ProjectManager {
   async importAttachmentFromPath(
     localFilePath: string,
     options: ImportAttachmentOptions = {},
-    expectedProjectId?: string,
+    expectedWorkspaceId?: string,
   ): Promise<AttachmentImportResult> {
-    const project = await this.run(() => {
-      const active = this.requireActive(expectedProjectId);
+    const workspace = await this.run(() => {
+      const active = this.requireActive(expectedWorkspaceId);
       this.assertWritable(active);
       return active;
     });
@@ -1701,8 +1718,8 @@ export class ProjectManager {
 
     try {
       const ext = attachmentExtensionForKind(kind);
-      const stagingDest = await projectPath(
-        project.path,
+      const stagingDest = await workspacePath(
+        workspace.path,
         `sources/${randomUUID()}${ext}`,
         'sources',
       );
@@ -1768,11 +1785,11 @@ export class ProjectManager {
       };
       const result = await this.run(
         async (): Promise<AttachmentImportResult> => {
-          if (this.active !== project)
-            throw new Error('The active project has changed.');
-          this.assertWritable(project);
+          if (this.active !== workspace)
+            throw new Error('The active workspace has changed.');
+          this.assertWritable(workspace);
           if (options.replaceSourceId) {
-            const draft = new ProjectDraft(project);
+            const draft = new WorkspaceDraft(workspace);
             const { data } = draft;
             const source = draft.update(
               findById(data.sources, options.replaceSourceId, 'Source'),
@@ -1791,7 +1808,7 @@ export class ProjectManager {
             const stagedToCommit = staged;
             staged = undefined;
             await this.attachments.saveSourceWithAttachment(
-              project,
+              workspace,
               draft,
               source,
               { localFilePath },
@@ -1800,7 +1817,7 @@ export class ProjectManager {
             return { status: 'upgraded', source: structuredClone(source) };
           }
           if (!options.forceDuplicate) {
-            const exact = project.data.sources.find(
+            const exact = workspace.data.sources.find(
               (source) => !!sourceAttachment(source, attachmentSha256),
             );
             const match = exact
@@ -1810,10 +1827,10 @@ export class ProjectManager {
                   reason: 'Identical attachment content',
                   confidence: 'exact' as const,
                 }
-              : detectDuplicateOrPreprint(candidate, project.data.sources);
+              : detectDuplicateOrPreprint(candidate, workspace.data.sources);
             if (match) {
               const existing = findById(
-                project.data.sources,
+                workspace.data.sources,
                 match.existingSourceId,
                 'Source',
               );
@@ -1823,7 +1840,7 @@ export class ProjectManager {
                 match.kind === 'duplicate' &&
                 (match.confidence === 'exact' || match.confidence === 'high')
               ) {
-                const draft = new ProjectDraft(project);
+                const draft = new WorkspaceDraft(workspace);
                 const { data } = draft;
                 const target = draft.update(
                   findById(data.sources, existing.id, 'Source'),
@@ -1841,7 +1858,7 @@ export class ProjectManager {
                 const stagedToCommit = staged;
                 staged = undefined;
                 await this.attachments.saveSourceWithAttachment(
-                  project,
+                  workspace,
                   draft,
                   target,
                   {},
@@ -1862,7 +1879,7 @@ export class ProjectManager {
           const stagedToCommit = staged;
           staged = undefined;
           const source = await this.insertSource(
-            project,
+            workspace,
             {
               ...candidate,
               collectionIds: options.collectionId ? [options.collectionId] : [],
@@ -1881,7 +1898,7 @@ export class ProjectManager {
           result.source.arxivId ||
           result.source.pmid)
       ) {
-        void this.consolidate(project, result.source, {
+        void this.consolidate(workspace, result.source, {
           ...identifiers,
           titleIsFallback:
             Boolean(identifiers.titleIsFallback) &&
@@ -1898,17 +1915,17 @@ export class ProjectManager {
 
   async addReferenceSource(input: SourceInput): Promise<SourceItem> {
     const created = await this.run(async () => {
-      const project = this.requireActive();
-      const source = await this.insertSource(project, {
+      const workspace = this.requireActive();
+      const source = await this.insertSource(workspace, {
         ...input,
         localFilePath: undefined,
       });
       return {
-        project,
+        workspace,
         source,
       };
     });
-    void this.enqueuePdfRetrieval(created.project, created.source, {
+    void this.enqueuePdfRetrieval(created.workspace, created.source, {
       consolidateFirst: true,
     }).catch(() => undefined);
     return created.source;
@@ -1918,8 +1935,8 @@ export class ProjectManager {
     input: PromoteGraphNodeInput,
   ): Promise<PromoteGraphNodeResult> {
     const outcome = await this.run(async () => {
-      const project = this.requireActive(input.projectId);
-      const sources = project.data.sources;
+      const workspace = this.requireActive(input.workspaceId);
+      const sources = workspace.data.sources;
       const { pdfUrl, ...fields } = input.payload;
       const openAlexId = normalizeOpenAlexId(fields.openAlexId);
       fields.openAlexId = openAlexId;
@@ -1947,18 +1964,18 @@ export class ProjectManager {
       const reuseSource = async (existing: SourceItem) => {
         let source = existing;
         if (openAlexId && !existing.openAlexId) {
-          const draft = new ProjectDraft(project);
+          const draft = new WorkspaceDraft(workspace);
           const { data } = draft;
           const updated = draft.update(
             findById(data.sources, existing.id, 'Source'),
           );
           updated.openAlexId = openAlexId;
           updated.updatedAt = now();
-          await this.sources.saveSourceEdit(project, draft, updated);
+          await this.sources.saveSourceEdit(workspace, draft, updated);
           source = updated;
         }
         return {
-          project,
+          workspace,
           source: structuredClone(source),
           created: false as const,
         };
@@ -1976,20 +1993,20 @@ export class ProjectManager {
         );
         if (matched) return reuseSource(matched);
       }
-      const source = await this.insertSource(project, {
+      const source = await this.insertSource(workspace, {
         ...fields,
         pdfUrl: undefined,
         localFilePath: undefined,
       });
       return {
-        project,
+        workspace,
         source,
         created: true as const,
         initialPdfUrl: pdfUrl,
       };
     });
     if (outcome.created) {
-      void this.enqueuePdfRetrieval(outcome.project, outcome.source, {
+      void this.enqueuePdfRetrieval(outcome.workspace, outcome.source, {
         consolidateFirst: true,
         initialPdfUrl: outcome.initialPdfUrl,
       }).catch(() => undefined);
@@ -1999,55 +2016,55 @@ export class ProjectManager {
 
   async findPdfForSource(
     id: string,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<PdfFetchStatusEvent> {
     const target = await this.run(() => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const source = findById(project.data.sources, id, 'Source');
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const source = findById(workspace.data.sources, id, 'Source');
       return {
-        project,
+        workspace,
         source: structuredClone(source),
       };
     });
     if (sourceAttachments(target.source).some((file) => file.kind === 'pdf')) {
       return {
-        projectId: target.project.data.meta.id,
+        workspaceId: target.workspace.data.meta.id,
         sourceId: target.source.id,
         status: 'attached',
       };
     }
-    return this.enqueuePdfRetrieval(target.project, target.source, {
+    return this.enqueuePdfRetrieval(target.workspace, target.source, {
       consolidateFirst: true,
     });
   }
 
   async prepareBrowserPdfFetch(
     id: string,
-    projectId?: string,
+    workspaceId?: string,
   ): Promise<{ url: string; jobId: string } | null> {
     return this.run(() => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const source = findById(project.data.sources, id, 'Source');
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const source = findById(workspace.data.sources, id, 'Source');
       const url = sourceOpenUrl(source);
       if (!url) return null;
-      const job = this.registerPendingBrowserJob(project, source, url);
+      const job = this.registerPendingBrowserJob(workspace, source, url);
       return { url, jobId: job.jobId };
     });
   }
 
   private enqueuePdfRetrieval(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     initial: SourceItem,
     options: { consolidateFirst?: boolean; initialPdfUrl?: string } = {},
   ): Promise<PdfFetchStatusEvent> {
-    const projectId = project.data.meta.id;
-    const key = this.sourceKey(projectId, initial.id);
+    const workspaceId = workspace.data.meta.id;
+    const key = this.sourceKey(workspaceId, initial.id);
     const existing = this.activePdfJobs.get(key);
     if (existing) return existing;
 
-    const generation = this.getSourceGeneration(projectId, initial.id);
+    const generation = this.getSourceGeneration(workspaceId, initial.id);
     const initialFingerprint = sourceIdentityFingerprint(initial);
     const emit = (event: PdfFetchStatusEvent) => {
       this.deliver(() => this.options.onPdfFetchStatus?.(event));
@@ -2056,7 +2073,7 @@ export class ProjectManager {
 
     const job = this.withPdfFetchSlot(
       async (): Promise<PdfFetchStatusEvent> => {
-        emit({ projectId, sourceId: initial.id, status: 'fetching' });
+        emit({ workspaceId, sourceId: initial.id, status: 'fetching' });
         const deadline = AbortSignal.timeout(45_000);
         let working: SourceItem = structuredClone(initial);
         let consolidationPdfUrl: string | undefined = options.initialPdfUrl;
@@ -2067,9 +2084,10 @@ export class ProjectManager {
 
         try {
           if (options.consolidateFirst) {
-            const consolidated = await this.consolidate(project, working).catch(
-              () => undefined,
-            );
+            const consolidated = await this.consolidate(
+              workspace,
+              working,
+            ).catch(() => undefined);
             if (consolidated) {
               consolidationPdfUrl =
                 consolidated.pdfUrl ?? options.initialPdfUrl;
@@ -2092,7 +2110,9 @@ export class ProjectManager {
               sourceAttachments(current).some((file) => file.kind === 'pdf')
             )
               return false;
-            if (this.getSourceGeneration(projectId, initial.id) !== generation)
+            if (
+              this.getSourceGeneration(workspaceId, initial.id) !== generation
+            )
               return false;
             const fp = sourceIdentityFingerprint(current);
             return fp === initialFingerprint || fp === expectedFingerprint;
@@ -2105,8 +2125,9 @@ export class ProjectManager {
             pageUrl?: string,
           ): Promise<'attached' | 'stale' | 'failed'> => {
             if (
-              this.getSourceGeneration(projectId, initial.id) !== generation ||
-              !this.isWritable(project)
+              this.getSourceGeneration(workspaceId, initial.id) !==
+                generation ||
+              !this.isWritable(workspace)
             ) {
               return 'stale';
             }
@@ -2114,8 +2135,8 @@ export class ProjectManager {
             triedUrls.add(url);
             let staged: StagedAttachment | undefined;
             try {
-              const destination = await projectPath(
-                project.path,
+              const destination = await workspacePath(
+                workspace.path,
                 `sources/${randomUUID()}.pdf`,
                 'sources',
               );
@@ -2137,16 +2158,19 @@ export class ProjectManager {
               if (!verified) return 'failed';
 
               const committed = await this.run(async () => {
-                const targetProject =
-                  this.active?.path === project.path &&
-                  this.active.data.meta.id === projectId
+                const targetWorkspace =
+                  this.active?.path === workspace.path &&
+                  this.active.data.meta.id === workspaceId
                     ? this.active
                     : await this.store
-                        .load(project.path)
+                        .load(workspace.path)
                         .catch(() => undefined);
-                if (!targetProject || targetProject.data.meta.id !== projectId)
+                if (
+                  !targetWorkspace ||
+                  targetWorkspace.data.meta.id !== workspaceId
+                )
                   return false;
-                const draft = new ProjectDraft(targetProject);
+                const draft = new WorkspaceDraft(targetWorkspace);
                 const { data } = draft;
                 const original = data.sources.find(
                   ({ id }) => id === initial.id,
@@ -2157,7 +2181,7 @@ export class ProjectManager {
                 const stagedToCommit = staged;
                 staged = undefined;
                 await this.attachments.saveSourceWithAttachment(
-                  targetProject,
+                  targetWorkspace,
                   draft,
                   source,
                   {},
@@ -2190,14 +2214,14 @@ export class ProjectManager {
             );
             if (outcome === 'attached') {
               return emit({
-                projectId,
+                workspaceId,
                 sourceId: initial.id,
                 status: 'attached',
               });
             }
             if (outcome === 'stale') {
               return emit({
-                projectId,
+                workspaceId,
                 sourceId: initial.id,
                 status: 'not_found',
               });
@@ -2218,7 +2242,7 @@ export class ProjectManager {
               const outcome = await tryAttachCandidate(discovered, working.url);
               if (outcome === 'attached') {
                 return emit({
-                  projectId,
+                  workspaceId,
                   sourceId: initial.id,
                   status: 'attached',
                 });
@@ -2229,14 +2253,14 @@ export class ProjectManager {
           const openUrl = sourceOpenUrl(working);
 
           return emit({
-            projectId,
+            workspaceId,
             sourceId: initial.id,
             status: 'not_found',
             openUrl,
           });
         } catch (error) {
           return emit({
-            projectId,
+            workspaceId,
             sourceId: initial.id,
             status: 'error',
             message:
@@ -2259,15 +2283,15 @@ export class ProjectManager {
     id: string,
   ): Promise<MetadataConsolidationResult | null> {
     const target = await this.run(() => {
-      const project = this.requireActive();
-      const source = project.data.sources.find((entry) => entry.id === id);
-      return source ? { project, source: structuredClone(source) } : null;
+      const workspace = this.requireActive();
+      const source = workspace.data.sources.find((entry) => entry.id === id);
+      return source ? { workspace, source: structuredClone(source) } : null;
     });
-    return target ? this.consolidate(target.project, target.source) : null;
+    return target ? this.consolidate(target.workspace, target.source) : null;
   }
 
   private async consolidate(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     initial: SourceItem,
     {
       refreshImportedCitekey,
@@ -2282,13 +2306,13 @@ export class ProjectManager {
     if (!result.upgraded) return result;
     return this.run(async () => {
       const target =
-        this.active?.path === project.path &&
-        this.active.data.meta.id === project.data.meta.id
+        this.active?.path === workspace.path &&
+        this.active.data.meta.id === workspace.data.meta.id
           ? this.active
-          : await this.store.load(project.path).catch(() => undefined);
-      if (!target || target.data.meta.id !== project.data.meta.id)
+          : await this.store.load(workspace.path).catch(() => undefined);
+      if (!target || target.data.meta.id !== workspace.data.meta.id)
         return { ...result, upgraded: false };
-      const draft = new ProjectDraft(target);
+      const draft = new WorkspaceDraft(target);
       const { data } = draft;
       const original = data.sources.find(({ id }) => id === initial.id);
       const source = original && draft.update(original);
@@ -2332,7 +2356,7 @@ export class ProjectManager {
       await this.sources.saveSourceEdit(target, draft, source);
       this.deliver(() =>
         this.options.onSourceUpgraded?.({
-          projectId: data.meta.id,
+          workspaceId: data.meta.id,
           source: structuredClone(source),
           provider: result.provider ?? 'metadata',
         }),
@@ -2341,19 +2365,19 @@ export class ProjectManager {
     });
   }
 
-  getActiveProjectLocation() {
+  getActiveWorkspaceLocation() {
     return this.store.runRead(() =>
       this.active
-        ? { projectId: this.active.data.meta.id, path: this.active.path }
+        ? { workspaceId: this.active.data.meta.id, path: this.active.path }
         : null,
     );
   }
 
-  getActiveProjectContext() {
+  getActiveWorkspaceContext() {
     return this.store.runRead(() =>
       this.active
         ? {
-            projectId: this.active.data.meta.id,
+            workspaceId: this.active.data.meta.id,
             path: this.active.path,
             sources: structuredClone(this.active.data.sources),
           }
@@ -2361,12 +2385,12 @@ export class ProjectManager {
     );
   }
 
-  /** Read-only active project view for trusted internal main-process services (no deep clone). */
-  getActiveProjectReadonly() {
+  /** Read-only active workspace view for trusted internal main-process services (no deep clone). */
+  getActiveWorkspaceReadonly() {
     return this.store.runRead(() =>
       this.active
         ? {
-            projectId: this.active.data.meta.id,
+            workspaceId: this.active.data.meta.id,
             path: this.active.path,
             sources: this.active.data.sources as readonly SourceItem[],
           }
@@ -2374,23 +2398,23 @@ export class ProjectManager {
     );
   }
 
-  listProjectSources(projectId: string): Promise<SourceItem[]> {
+  listWorkspaceSources(workspaceId: string): Promise<SourceItem[]> {
     return this.store.runRead(async () =>
-      structuredClone((await this.resolveProject(projectId)).data.sources),
+      structuredClone((await this.resolveWorkspace(workspaceId)).data.sources),
     );
   }
 
-  copySourcesFromProject(
-    input: CopySourcesFromProjectInput,
-  ): Promise<CopySourcesFromProjectResult> {
-    return copySourcesFromProject(
+  copySourcesFromWorkspace(
+    input: CopySourcesFromWorkspaceInput,
+  ): Promise<CopySourcesFromWorkspaceResult> {
+    return copySourcesFromWorkspace(
       this.commands,
       {
-        resolve: (id) => this.resolveProject(id),
-        ensureAvailable: async (projectPath, attachmentPath) => {
+        resolve: (id) => this.resolveWorkspace(id),
+        ensureAvailable: async (workspacePath, attachmentPath) => {
           for (const observer of this.mutationObservers)
             await observer.ensureAttachmentAvailable?.(
-              projectPath,
+              workspacePath,
               attachmentPath,
             );
         },
@@ -2403,74 +2427,74 @@ export class ProjectManager {
 
   /**
    * Atomically bulk-import nested collections, sources, attachments (PDF/EPUB/HTML),
-   * highlights/freehand ink, and notes into a target project.
+   * highlights/freehand ink, and notes into a target workspace.
    *
    * Heavy attachment staging and annotation anchoring run outside the global
-   * `ProjectManager` queue so UI actions stay responsive; the target project is
+   * `WorkspaceManager` queue so UI actions stay responsive; the target workspace is
    * revalidated (including `requireActive` and Sync `assertWritable`) immediately
-   * before committing atomically with a single `project:bulkImported` Sync delta.
+   * before committing atomically with a single `workspace:bulkImported` Sync delta.
    */
-  bulkImportIntoProject(
-    projectId: string,
+  bulkImportIntoWorkspace(
+    workspaceId: string,
     batch: BulkImportBatchInput,
     options?: BulkImportOptions,
   ): Promise<BulkImportResult> {
-    return bulkImportIntoProject(
+    return bulkImportIntoWorkspace(
       {
         run: (work) => this.run(work),
         resolveTarget: (id, requireActive) =>
           requireActive
             ? Promise.resolve(this.requireActive(id))
-            : this.resolveImportProject(id),
-        assertWritable: (project) => this.assertWritable(project),
-        isActive: (project) => this.active === project,
-        commit: (project, draft, files, mutations) =>
-          this.commit(project, draft, files, { mutations }),
-        notifyNote: (project, path, content) =>
-          this.notifyNote(project, path, content),
+            : this.resolveImportWorkspace(id),
+        assertWritable: (workspace) => this.assertWritable(workspace),
+        isActive: (workspace) => this.active === workspace,
+        commit: (workspace, draft, files, mutations) =>
+          this.commit(workspace, draft, files, { mutations }),
+        notifyNote: (workspace, path, content) =>
+          this.notifyNote(workspace, path, content),
         notifyPdf: (id, sourceId) =>
           this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
-        publishStagedProject: (id, target, data) =>
-          this.publishStagedProject(id, target, data),
+        publishStagedWorkspace: (id, target, data) =>
+          this.publishStagedWorkspace(id, target, data),
       },
-      projectId,
+      workspaceId,
       batch,
       options,
     );
   }
 
-  private async publishStagedProject(
-    projectId: string,
-    target: OpenProject,
-    data: ProjectData,
+  private async publishStagedWorkspace(
+    workspaceId: string,
+    target: OpenWorkspace,
+    data: WorkspaceData,
   ) {
-    const staged = this.stagedImportProjects.get(projectId);
+    const staged = this.stagedImportWorkspaces.get(workspaceId);
     if (!staged) return target.path;
     const publishedPath = await this.store.allocateManagedDirectory(
       staged.root,
       staged.name,
       (path) => rename(staged.path, path),
     );
-    this.stagedImportProjects.delete(projectId);
+    this.stagedImportWorkspaces.delete(workspaceId);
     await this.store
-      .rememberNewProject(publishedPath, data.meta)
+      .rememberNewWorkspace(publishedPath, data.meta)
       .catch(console.warn);
     return publishedPath;
   }
 
-  /** Insert a validated CLI batch in one project transaction, preserving requested citation keys. */
+  /** Insert a validated CLI batch in one workspace transaction, preserving requested citation keys. */
   addCliSources(
-    projectId: string,
+    workspaceId: string,
     inputs: Array<SourceInput & { citekey: string }>,
     uploadedPdf?: string,
     displayName?: string,
   ) {
     return this.run(async () => {
-      const project = this.requireActive(projectId);
-      this.assertWritable(project);
-      const draft = new ProjectDraft(project);
+      const workspace = this.requireActive(workspaceId);
+      this.assertWritable(workspace);
+      const draft = new WorkspaceDraft(workspace);
       const keys = new Set(
-        project.data.sources.map((source) => source.citekey),
+        workspace.data.sources.map((source) => source.citekey),
       );
       const sources = inputs.map((input) => {
         const citekey = input.citekey;
@@ -2499,13 +2523,13 @@ export class ProjectManager {
         if (sources.length !== 1)
           throw new Error('A PDF requires a single source.');
         await this.attachments.saveSourceWithAttachment(
-          project,
+          workspace,
           draft,
           sources[0],
           { localFilePath: uploadedPdf, displayName },
         );
       } else {
-        await this.commit(project, draft, [], {
+        await this.commit(workspace, draft, [], {
           mutations: sources.map((source) => ({
             type: 'source:upserted' as const,
             source: structuredClone(source),
@@ -2516,9 +2540,9 @@ export class ProjectManager {
     });
   }
 
-  addSource(input: SourceInput, projectId?: string): Promise<SourceItem> {
+  addSource(input: SourceInput, workspaceId?: string): Promise<SourceItem> {
     return this.run(async () =>
-      this.insertSource(await this.resolveProject(projectId), input),
+      this.insertSource(await this.resolveWorkspace(workspaceId), input),
     );
   }
 
@@ -2528,18 +2552,18 @@ export class ProjectManager {
     return this.store.runRead(async () => {
       const pendingJob = this.findMatchingPendingJob(
         payload.source,
-        payload.projectId,
+        payload.workspaceId,
         payload.pageUrl,
       );
-      const targetProjectId = payload.projectId ?? pendingJob?.projectId;
-      let project: OpenProject;
+      const targetWorkspaceId = payload.workspaceId ?? pendingJob?.workspaceId;
+      let workspace: OpenWorkspace;
       try {
-        project = await this.resolveProject(targetProjectId);
+        workspace = await this.resolveWorkspace(targetWorkspaceId);
       } catch {
         return { ok: true, status: 'none' };
       }
-      if (pendingJob && pendingJob.projectId === project.data.meta.id) {
-        const pendingSource = project.data.sources.find(
+      if (pendingJob && pendingJob.workspaceId === workspace.data.meta.id) {
+        const pendingSource = workspace.data.sources.find(
           (item) => item.id === pendingJob.sourceId,
         );
         if (
@@ -2560,9 +2584,9 @@ export class ProjectManager {
           };
         }
       }
-      const match = connectorMatch(payload.source, project.data.sources);
+      const match = connectorMatch(payload.source, workspace.data.sources);
       if (!match) return { ok: true, status: 'none' };
-      const existing = project.data.sources.find(
+      const existing = workspace.data.sources.find(
         (item) => item.id === match.existingSourceId,
       );
       if (!existing) return { ok: true, status: 'none' };
@@ -2582,8 +2606,8 @@ export class ProjectManager {
     payload: ConnectorImportPayload,
     upload?: { path: string; kind: 'pdf' | 'snapshot' },
   ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
-    const project = await this.run(async () => {
-      const resolved = await this.resolveProject(payload.projectId);
+    const workspace = await this.run(async () => {
+      const resolved = await this.resolveWorkspace(payload.workspaceId);
       this.assertWritable(resolved);
       return resolved;
     });
@@ -2618,8 +2642,8 @@ export class ProjectManager {
       pdfUrl?: string;
     }) => {
       try {
-        const destination = await projectPath(
-          project.path,
+        const destination = await workspacePath(
+          workspace.path,
           `sources/${randomUUID()}.pdf`,
           'sources',
         );
@@ -2643,8 +2667,8 @@ export class ProjectManager {
       if (isSnapshot) {
         if (upload?.path) {
           try {
-            const destination = await projectPath(
-              project.path,
+            const destination = await workspacePath(
+              workspace.path,
               `sources/${randomUUID()}.html`,
               'sources',
             );
@@ -2722,9 +2746,9 @@ export class ProjectManager {
           source: SourceItem;
           status: 'imported' | 'upgraded' | 'duplicate';
         }> => {
-          const target = await this.resolveProject(project.data.meta.id);
+          const target = await this.resolveWorkspace(workspace.data.meta.id);
           this.assertWritable(target);
-          const draft = new ProjectDraft(target);
+          const draft = new WorkspaceDraft(target);
           const { data } = draft;
 
           let existing: SourceItem | undefined;
@@ -2733,7 +2757,7 @@ export class ProjectManager {
             this.prunePendingBrowserJobs();
             const job = this.pendingBrowserJobs.get(payload.pendingJobId);
             existing = data.sources.find((item) => item.id === job?.sourceId);
-            if (!job || job.projectId !== data.meta.id || !existing) {
+            if (!job || job.workspaceId !== data.meta.id || !existing) {
               throw new Error(
                 'The pending attachment changed. Reopen the connector.',
               );
@@ -2857,7 +2881,7 @@ export class ProjectManager {
             ];
           const stagedToCommit = staged;
           staged = undefined;
-          // Stage and validate outside the project queue, then commit with the source.
+          // Stage and validate outside the workspace queue, then commit with the source.
           const source = await this.insertSource(
             target,
             metadata,
@@ -2880,13 +2904,13 @@ export class ProjectManager {
           !source.venue ||
           !source.abstract
         )
-          void this.consolidate(project, source, {
+          void this.consolidate(workspace, source, {
             ...identifiers,
             trustedIdentifier: !!payload.source.doi && !payload.isDirectPdf,
           }).catch(console.warn);
       }
       return {
-        projectId: project.data.meta.id,
+        workspaceId: workspace.data.meta.id,
         source,
         attachedKind: sourceAttachment(source, stagedSha256)?.kind ?? null,
         status,
@@ -2898,13 +2922,13 @@ export class ProjectManager {
   }
 
   private async insertSource(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     input: SourceInput,
     stagedAttachment?: StagedAttachment,
   ): Promise<SourceItem> {
     let ownedStaged = stagedAttachment;
     try {
-      const draft = new ProjectDraft(project);
+      const draft = new WorkspaceDraft(workspace);
       const { data } = draft;
       const source: SourceItem = {
         id: randomUUID(),
@@ -2926,7 +2950,7 @@ export class ProjectManager {
       const stagedToCommit = ownedStaged;
       ownedStaged = undefined;
       await this.attachments.saveSourceWithAttachment(
-        project,
+        workspace,
         draft,
         source,
         input,
@@ -2993,17 +3017,17 @@ export class ProjectManager {
   }
 
   async deriveBibliography(
-    expectedProjectId?: string,
+    expectedWorkspaceId?: string,
     ifStale = false,
   ): Promise<string> {
     if (ifStale) {
       const cached = await this.store.runRead(() =>
-        this.typst.cachedBibliography(this.requireActive(expectedProjectId)),
+        this.typst.cachedBibliography(this.requireActive(expectedWorkspaceId)),
       );
       if (cached !== undefined) return cached;
     }
     return this.run(() =>
-      this.typst.bibliography(this.requireActive(expectedProjectId), ifStale),
+      this.typst.bibliography(this.requireActive(expectedWorkspaceId), ifStale),
     );
   }
 

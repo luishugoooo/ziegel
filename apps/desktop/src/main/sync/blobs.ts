@@ -5,22 +5,22 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
   type MetaCrdtDoc,
-  type ProjectProjection,
   projectMetadata,
+  type WorkspaceProjection,
 } from '@ziegel/sync-core';
-import { computeFileSha256, fileInfo, sibling } from '../project-files';
+import { computeFileSha256, fileInfo, sibling } from '../workspace-files';
 import type { HttpBlobTransferAdapter } from './http-client';
 import { syncFileKind } from './projector';
 import type { DiskSyncStorage } from './storage';
 
-export function manifestBlobs(source: MetaCrdtDoc | ProjectProjection) {
+export function manifestBlobs(source: MetaCrdtDoc | WorkspaceProjection) {
   const projection = 'entries' in source ? source : projectMetadata(source);
   return projection.entries
     .filter((entry) => entry.kind === 'blob')
     .filter((entry) => syncFileKind(entry.path) === 'blob');
 }
 
-export class ProjectBlobs {
+export class WorkspaceBlobs {
   private readonly verified = new Set<string>();
   private readonly downloads = new Map<string, Promise<void>>();
 

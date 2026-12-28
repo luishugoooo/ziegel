@@ -4,13 +4,13 @@ import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  assertValidProjectFileData,
+  assertValidWorkspaceFileData,
   isValidSourceItem,
   LOCAL_READ_KEY,
-  type ProjectData,
   type SourceItem,
   sourceAttachments,
-  UnsupportedProjectVersionError,
+  UnsupportedWorkspaceVersionError,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
@@ -22,7 +22,6 @@ import {
   listTextRevisions,
   MetaCrdtDoc,
   type OutboxEntry,
-  PROJECT_FILE_PATH,
   type ProjectionWarning,
   projectMetadata,
   type ReplicaCommit,
@@ -33,6 +32,7 @@ import {
   sourceFilePath,
   TextCrdtDoc,
   validateOutboxEntry,
+  WORKSPACE_FILE_PATH,
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { decodeImportBlobMeta, LoroMap, VersionVector } from 'loro-crdt';
@@ -45,22 +45,25 @@ import type {
   FileHistoryPreview,
   FileHistoryRestoreResult,
 } from '../../shared/ipc';
-import { mapWithConcurrency } from '../project/project-store';
-import type { ProjectCommand, SyncProjectionUpdate } from '../project-events';
+import { mapWithConcurrency } from '../workspace/workspace-store';
+import type {
+  SyncProjectionUpdate,
+  WorkspaceCommand,
+} from '../workspace-events';
 import {
   atomicWrite,
   computeFileSha256,
   fileInfo,
-  projectPath,
   sibling,
-} from '../project-files';
-import type { ProjectManager } from '../project-manager';
-import { diffProject, diffSource, ManifestEditor } from './metadata';
+  workspacePath,
+} from '../workspace-files';
+import type { WorkspaceManager } from '../workspace-manager';
+import { diffSource, diffWorkspace, ManifestEditor } from './metadata';
 import {
-  ProjectProjector,
   scanSyncPaths,
   syncFileKind,
   syncPath,
+  WorkspaceProjector,
 } from './projector';
 import type {
   DiskSyncConfig,
@@ -70,28 +73,32 @@ import type {
   ProjectionIntent,
   ProjectionJournal,
 } from './storage';
-import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
+import {
+  gitCheckoutPending,
+  readGitHead,
+  WorkspaceSyncWatcher,
+} from './watcher';
 
 export type LocalSyncEvent =
-  | { type: 'outbox-changed'; projectId: string }
+  | { type: 'outbox-changed'; workspaceId: string }
   | {
       type: 'text-delta';
-      projectId: string;
+      workspaceId: string;
       docId: string;
       delta: Uint8Array;
       reset?: boolean;
     }
-  | { type: 'warning'; projectId: string; warning: ProjectionWarning }
+  | { type: 'warning'; workspaceId: string; warning: ProjectionWarning }
   | {
       type: 'citekey-collision';
-      projectId: string;
+      workspaceId: string;
       sourceId: string;
       previous: string;
       next: string;
     }
   | {
       type: 'git-branch-switched';
-      projectId: string;
+      workspaceId: string;
       previous: string | null;
       next: string | null;
     };
@@ -103,12 +110,12 @@ function hashContent(content: string | Uint8Array) {
   return createHash('sha256').update(content).digest('hex');
 }
 
-function parseProject(
+function parseWorkspace(
   contents: string,
-  projectId?: string,
-): Omit<ProjectData, 'sources'> {
-  return assertValidProjectFileData(JSON.parse(contents), {
-    expectedProjectId: projectId,
+  workspaceId?: string,
+): Omit<WorkspaceData, 'sources'> {
+  return assertValidWorkspaceFileData(JSON.parse(contents), {
+    expectedWorkspaceId: workspaceId,
   });
 }
 
@@ -128,14 +135,14 @@ function sourceIdFor(path: string) {
 }
 
 type Frontiers = NonNullable<ProjectedFile['frontiers']>;
-type ProjectProjection = ReturnType<typeof projectMetadata>;
-type ProjectedEntry = ProjectProjection['entries'][number];
+type WorkspaceProjection = ReturnType<typeof projectMetadata>;
+type ProjectedEntry = WorkspaceProjection['entries'][number];
 type ManifestNodeId = ReturnType<MetaCrdtDoc['createManifestEntry']>;
 
 interface CachedMetaProjection {
   doc: MetaCrdtDoc;
   frontiers: Frontiers;
-  projection: ProjectProjection;
+  projection: WorkspaceProjection;
   entriesByPath: Map<string, ProjectedEntry>;
   entriesByDocId: Map<string, ProjectedEntry>;
   sourcesById: Map<string, SourceItem>;
@@ -191,10 +198,10 @@ export class LocalSyncSession {
   private readonly texts = new Map<string, TextCrdtDoc>();
   private metadata: MetaCrdtDoc;
   private metaCache?: CachedMetaProjection;
-  private readonly projector: ProjectProjector;
+  private readonly projector: WorkspaceProjector;
   private readonly warnings = new Set<string>();
-  private watcher?: ProjectSyncWatcher;
-  private managerData?: ProjectData;
+  private watcher?: WorkspaceSyncWatcher;
+  private managerData?: WorkspaceData;
   private statCache?: Map<
     string,
     { mtimeMs: number; size: number; sha256: string }
@@ -208,12 +215,12 @@ export class LocalSyncSession {
     readonly storage: DiskSyncStorage,
     private readonly config: DiskSyncConfig,
     meta: MetaCrdtDoc,
-    readonly projectId: string,
+    readonly workspaceId: string,
     private readonly emit: (event: LocalSyncEvent) => void,
     private readonly getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     this.metadata = meta;
-    this.projector = new ProjectProjector(storage, (warning) =>
+    this.projector = new WorkspaceProjector(storage, (warning) =>
       this.warn(warning),
     );
   }
@@ -238,7 +245,7 @@ export class LocalSyncSession {
       meta.import(record.snapshot);
       const id = meta.meta.get('id');
       if (typeof id !== 'string' || !id)
-        throw new Error('Invalid durable sync project ID');
+        throw new Error('Invalid durable sync workspace ID');
       const session = new LocalSyncSession(
         storage,
         config,
@@ -263,18 +270,18 @@ export class LocalSyncSession {
     bootstrapAuthorId?: string,
   ) {
     const paths = await scanSyncPaths(storage.root);
-    const project = parseProject(
+    const workspace = parseWorkspace(
       await readFile(
-        await projectPath(storage.root, PROJECT_FILE_PATH),
+        await workspacePath(storage.root, WORKSPACE_FILE_PATH),
         'utf8',
       ),
     );
-    const meta = MetaCrdtDoc.bootstrap({ ...project, sources: [] }, []);
+    const meta = MetaCrdtDoc.bootstrap({ ...workspace, sources: [] }, []);
     const session = new LocalSyncSession(
       storage,
       config,
       meta,
-      project.meta.id,
+      workspace.meta.id,
       emit,
       getAuthor,
     );
@@ -283,7 +290,7 @@ export class LocalSyncSession {
       await session.checkGitHead();
       const ingested = await session.ingest(
         versions,
-        [...paths.keys(), PROJECT_FILE_PATH],
+        [...paths.keys(), WORKSPACE_FILE_PATH],
         true,
         bootstrapAuthorId,
       );
@@ -307,17 +314,17 @@ export class LocalSyncSession {
     getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     const metadata = await storage.loadDocument(
-      config.remoteProjectId,
+      config.remoteWorkspaceId,
       META_DOC_ID,
     );
-    if (!metadata) throw new Error('Hosted project has no metadata.');
+    if (!metadata) throw new Error('Hosted workspace has no metadata.');
     const meta = new MetaCrdtDoc();
     let session: LocalSyncSession | undefined;
     try {
       meta.import(metadata.snapshot);
-      const { project } = projectMetadata(meta);
-      const id = project.meta.id;
-      if (!id) throw new Error('Hosted project has no local project ID.');
+      const { workspace } = projectMetadata(meta);
+      const id = workspace.meta.id;
+      if (!id) throw new Error('Hosted workspace has no local workspace ID.');
       session = new LocalSyncSession(
         storage,
         config,
@@ -326,13 +333,13 @@ export class LocalSyncSession {
         emit,
         getAuthor,
       );
-      await mkdir(await projectPath(storage.root, 'notes'), {
+      await mkdir(await workspacePath(storage.root, 'notes'), {
         recursive: true,
       });
-      await mkdir(await projectPath(storage.root, 'sources'), {
+      await mkdir(await workspacePath(storage.root, 'sources'), {
         recursive: true,
       });
-      await mkdir(await projectPath(storage.root, 'typst'), {
+      await mkdir(await workspacePath(storage.root, 'typst'), {
         recursive: true,
       });
       const documents = new Map<string, DurableDocument>();
@@ -431,7 +438,7 @@ export class LocalSyncSession {
     this.managerData = structuredClone(update.data);
   }
 
-  async projectCachedBlobs() {
+  async workspaceCachedBlobs() {
     if (
       (await this.checkGitHead()) ||
       this.config.updateRequired ||
@@ -439,7 +446,7 @@ export class LocalSyncSession {
     )
       return;
     if (await gitCheckoutPending(this.storage.root))
-      throw new Error('Git is still updating this project.');
+      throw new Error('Git is still updating this workspace.');
     if (this.canPush) {
       const paths = await this.dirtyExternalPaths();
       if (paths.size) {
@@ -463,8 +470,8 @@ export class LocalSyncSession {
     for (const [path, expected] of dirty) {
       const file = previous.files[path];
       if (!file || file.kind === 'references') continue;
-      const absolute = await (path === PROJECT_FILE_PATH
-        ? projectPath(this.storage.root, path)
+      const absolute = await (path === WORKSPACE_FILE_PATH
+        ? workspacePath(this.storage.root, path)
         : syncPath(this.storage.root, path)
       ).catch(() => undefined);
       if (!absolute) continue;
@@ -535,7 +542,7 @@ export class LocalSyncSession {
       entriesByDocId.set(entry.docId, entry);
     }
     const sourcesById = new Map<string, SourceItem>();
-    for (const source of projection.project.sources) {
+    for (const source of projection.workspace.sources) {
       sourcesById.set(source.id, source);
     }
     return {
@@ -565,7 +572,7 @@ export class LocalSyncSession {
     return this.metaCache;
   }
 
-  getProjection(): ProjectProjection {
+  getProjection(): WorkspaceProjection {
     return this.metaCacheEntry().projection;
   }
 
@@ -598,9 +605,9 @@ export class LocalSyncSession {
 
   assertWritable() {
     if (this.config.updateRequired || !isSupportedMetaDoc(this.meta))
-      throw new Error('Project is read-only until Ziegel is updated.');
+      throw new Error('Workspace is read-only until Ziegel is updated.');
     if (this.config.role === 'viewer')
-      throw new Error('This synced project is read-only.');
+      throw new Error('This synced workspace is read-only.');
   }
 
   async checkGitHead() {
@@ -616,7 +623,7 @@ export class LocalSyncSession {
       await this.storage.saveConfig(this.config);
       this.emit({
         type: 'git-branch-switched',
-        projectId: this.projectId,
+        workspaceId: this.workspaceId,
         previous,
         next,
       });
@@ -628,7 +635,7 @@ export class LocalSyncSession {
     const key = JSON.stringify(warning);
     if (this.warnings.has(key)) return;
     this.warnings.add(key);
-    this.emit({ type: 'warning', projectId: this.projectId, warning });
+    this.emit({ type: 'warning', workspaceId: this.workspaceId, warning });
   }
 
   private async text(
@@ -637,7 +644,7 @@ export class LocalSyncSession {
   ): Promise<TextCrdtDoc | undefined> {
     let doc = this.texts.get(docId);
     if (doc) return doc;
-    const record = await this.storage.loadDocument(this.projectId, docId);
+    const record = await this.storage.loadDocument(this.workspaceId, docId);
     doc = this.texts.get(docId);
     if (doc) return doc;
     if (!record && !create) return;
@@ -656,26 +663,26 @@ export class LocalSyncSession {
   }
 
   async exportTextSnapshot(docId: string) {
-    return (await this.storage.loadDocument(this.projectId, docId))?.snapshot;
+    return (await this.storage.loadDocument(this.workspaceId, docId))?.snapshot;
   }
 
   async applyLocalMirrorDelta(
-    manager: ProjectManager,
+    manager: WorkspaceManager,
     docId: string,
     delta: Uint8Array,
     onBroadcast?: (delta: Uint8Array) => void,
   ): Promise<void> {
     if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
     let applied = false;
-    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+    await manager.applySyncProjection(this.workspaceId, async ({ path }) => {
       if (path !== this.storage.root)
-        throw new Error('Project is no longer active.');
+        throw new Error('Workspace is no longer active.');
       if (await this.checkGitHead())
-        throw new Error('Sync is paused for this project.');
+        throw new Error('Sync is paused for this workspace.');
       this.assertWritable();
-      if (this.paused) throw new Error('Sync is paused for this project.');
+      if (this.paused) throw new Error('Sync is paused for this workspace.');
       if (await gitCheckoutPending(path))
-        throw new Error('Git is still updating this project.');
+        throw new Error('Git is still updating this workspace.');
       const entryPath = this.findTextPath(docId);
       if (!entryPath) throw new Error('Document is not tracked by sync.');
       const doc = await this.text(docId, true);
@@ -701,13 +708,13 @@ export class LocalSyncSession {
         }
         await this.recordTextPeerAuthors(versions);
         if (!(await this.confirmGitState(versions, [entryPath]))) {
-          throw new Error('Sync is paused for this project.');
+          throw new Error('Sync is paused for this workspace.');
         }
         const outDelta = doc.exportUpdates(before);
         await this.persist(versions, ingested, false, beforeMeta);
         applied = true;
         onBroadcast?.(outDelta);
-        const update = await this.projectCachedBlobs();
+        const update = await this.workspaceCachedBlobs();
         return (
           update && {
             ...update,
@@ -723,7 +730,7 @@ export class LocalSyncSession {
         for (const version of versions.values()) version.free();
       }
     });
-    if (!applied) throw new Error('Project is no longer active.');
+    if (!applied) throw new Error('Workspace is no longer active.');
   }
 
   async listFileHistory(path: string): Promise<FileHistoryListResult> {
@@ -779,21 +786,21 @@ export class LocalSyncSession {
   }
 
   async restoreFileRevision(
-    manager: ProjectManager,
+    manager: WorkspaceManager,
     entryPath: string,
     frontiers: readonly FileRevisionFrontier[],
   ): Promise<FileHistoryRestoreResult> {
     let result: FileHistoryRestoreResult = { restored: false, content: '' };
     let applied = false;
-    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+    await manager.applySyncProjection(this.workspaceId, async ({ path }) => {
       if (path !== this.storage.root)
-        throw new Error('Project is no longer active.');
+        throw new Error('Workspace is no longer active.');
       if (await this.checkGitHead())
-        throw new Error('Sync is paused for this project.');
+        throw new Error('Sync is paused for this workspace.');
       this.assertWritable();
-      if (this.paused) throw new Error('Sync is paused for this project.');
+      if (this.paused) throw new Error('Sync is paused for this workspace.');
       if (await gitCheckoutPending(path))
-        throw new Error('Git is still updating this project.');
+        throw new Error('Git is still updating this workspace.');
       const docId = this.findTextDocId(entryPath);
       if (!docId) throw new Error('File is not tracked by sync.');
       const doc = await this.text(docId);
@@ -811,19 +818,19 @@ export class LocalSyncSession {
         }
         await this.recordTextPeerAuthors(versions);
         if (!(await this.confirmGitState(versions, [entryPath]))) {
-          throw new Error('Sync is paused for this project.');
+          throw new Error('Sync is paused for this workspace.');
         }
         const delta = doc.exportUpdates(before);
         await this.persist(versions, ingested);
         this.emit({
           type: 'text-delta',
-          projectId: this.projectId,
+          workspaceId: this.workspaceId,
           docId,
           delta,
         });
         result = { restored: changed, content };
         applied = true;
-        const update = await this.projectCachedBlobs();
+        const update = await this.workspaceCachedBlobs();
         return (
           update && {
             ...update,
@@ -839,7 +846,7 @@ export class LocalSyncSession {
         for (const version of versions.values()) version.free();
       }
     });
-    if (!applied) throw new Error('Project is no longer active.');
+    if (!applied) throw new Error('Workspace is no longer active.');
     return result;
   }
 
@@ -872,7 +879,7 @@ export class LocalSyncSession {
 
   async reconcileOnStartup(): Promise<{
     repaired: boolean;
-    data?: ProjectData;
+    data?: WorkspaceData;
   }> {
     if (
       (await this.checkGitHead()) ||
@@ -888,16 +895,16 @@ export class LocalSyncSession {
     const hashes = await this.storage.loadProjectedHashes();
     const journal = await this.storage.loadProjectionJournal();
     const diskMeta = await readFile(
-      await projectPath(this.storage.root, PROJECT_FILE_PATH),
+      await workspacePath(this.storage.root, WORKSPACE_FILE_PATH),
       'utf8',
     )
-      .then((value) => parseProject(value).meta)
+      .then((value) => parseWorkspace(value).meta)
       .catch((error) => {
-        if (error instanceof UnsupportedProjectVersionError) throw error;
+        if (error instanceof UnsupportedWorkspaceVersionError) throw error;
         return undefined;
       });
-    if (!journal && diskMeta && diskMeta.id !== this.projectId)
-      throw new Error('Sync state belongs to a different project.');
+    if (!journal && diskMeta && diskMeta.id !== this.workspaceId)
+      throw new Error('Sync state belongs to a different workspace.');
     if (journal || !diskMeta) {
       if (journal?.all) {
         const update = await this.project(true);
@@ -905,7 +912,7 @@ export class LocalSyncSession {
       }
       const repairJournal: ProjectionJournal = {
         files: {
-          ...(!diskMeta ? { [PROJECT_FILE_PATH]: {} } : {}),
+          ...(!diskMeta ? { [WORKSPACE_FILE_PATH]: {} } : {}),
           ...journal?.files,
         },
       };
@@ -915,7 +922,7 @@ export class LocalSyncSession {
         const candidatePaths = new Set([
           ...paths.keys(),
           ...Object.keys(hashes.files),
-          ...(diskMeta ? [PROJECT_FILE_PATH] : []),
+          ...(diskMeta ? [WORKSPACE_FILE_PATH] : []),
         ]);
         for (const journalPath of Object.keys(repairJournal.files ?? {})) {
           candidatePaths.delete(journalPath);
@@ -935,36 +942,43 @@ export class LocalSyncSession {
       return { repaired: true, data: update.data };
     }
     if (!this.canPush || (await gitCheckoutPending(this.storage.root))) {
-      return { repaired: false, data: projectMetadata(this.meta).project };
+      return { repaired: false, data: projectMetadata(this.meta).workspace };
     }
     const changed = await this.ingestExternal(
       new Set([
         ...paths.keys(),
         ...Object.keys(hashes.files),
-        PROJECT_FILE_PATH,
+        WORKSPACE_FILE_PATH,
       ]),
     );
     const update = changed ?? (await this.project());
     return { repaired: changed !== undefined, data: update.data };
   }
 
-  async start(manager: ProjectManager, data: ProjectData) {
+  async start(manager: WorkspaceManager, data: WorkspaceData) {
     this.managerData = structuredClone(data);
-    const watcher = new ProjectSyncWatcher(
+    const watcher = new WorkspaceSyncWatcher(
       this.storage.root,
       async (paths) => {
-        await manager.applySyncProjection(this.projectId, async ({ path }) => {
-          if (path !== this.storage.root || this.watcher !== watcher) return;
-          if ((await this.checkGitHead()) || !this.canPush || paths.size === 0)
-            return;
-          if (await gitCheckoutPending(path)) {
-            watcher.retry(paths);
-            return;
-          }
-          const result = await this.ingestExternal(paths);
-          if (result?.data) this.managerData = structuredClone(result.data);
-          return result;
-        });
+        await manager.applySyncProjection(
+          this.workspaceId,
+          async ({ path }) => {
+            if (path !== this.storage.root || this.watcher !== watcher) return;
+            if (
+              (await this.checkGitHead()) ||
+              !this.canPush ||
+              paths.size === 0
+            )
+              return;
+            if (await gitCheckoutPending(path)) {
+              watcher.retry(paths);
+              return;
+            }
+            const result = await this.ingestExternal(paths);
+            if (result?.data) this.managerData = structuredClone(result.data);
+            return result;
+          },
+        );
         if (this.watcher !== watcher) return;
         const typst = new Set(
           [...paths].filter(
@@ -972,12 +986,14 @@ export class LocalSyncSession {
           ),
         );
         if (typst.size)
-          await manager.notifyTypstFsChanges(this.projectId, { paths: typst });
+          await manager.notifyTypstFsChanges(this.workspaceId, {
+            paths: typst,
+          });
       },
       (error) =>
         this.warn({
           kind: 'manifest',
-          id: this.projectId,
+          id: this.workspaceId,
           reason: String(error),
         }),
     );
@@ -1009,11 +1025,11 @@ export class LocalSyncSession {
     }
   }
 
-  async resume(manager: ProjectManager) {
-    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+  async resume(manager: WorkspaceManager) {
+    await manager.applySyncProjection(this.workspaceId, async ({ path }) => {
       if (path !== this.storage.root || !this.paused) return;
       if (await gitCheckoutPending(path))
-        throw new Error('Git is still updating this project.');
+        throw new Error('Git is still updating this workspace.');
       const hashes = await this.storage.loadProjectedHashes();
       const paths = await scanSyncPaths(path);
       this.config.paused = false;
@@ -1025,7 +1041,7 @@ export class LocalSyncSession {
         new Set([
           ...paths.keys(),
           ...Object.keys(hashes.files),
-          PROJECT_FILE_PATH,
+          WORKSPACE_FILE_PATH,
         ]),
       );
       if (update?.data) this.managerData = structuredClone(update.data);
@@ -1033,13 +1049,13 @@ export class LocalSyncSession {
     });
   }
 
-  async commitCommand(command: ProjectCommand, data: ProjectData) {
+  async commitCommand(command: WorkspaceCommand, data: WorkspaceData) {
     this.assertWritable();
     if (
       (await this.checkGitHead()) ||
       (await gitCheckoutPending(this.storage.root))
     )
-      throw new Error('Git is updating this project.');
+      throw new Error('Git is updating this workspace.');
     const paths = command.files.map(({ path }) =>
       relative(this.storage.root, path).split(sep).join('/'),
     );
@@ -1052,7 +1068,7 @@ export class LocalSyncSession {
         info &&
         (!info.isFile() || (await computeFileSha256(file.path)) !== expected)
       ) {
-        throw new Error(`Project file changed outside Ziegel: ${path}`);
+        throw new Error(`Workspace file changed outside Ziegel: ${path}`);
       }
     }
     const versions: Versions = new Map([
@@ -1069,13 +1085,13 @@ export class LocalSyncSession {
   }
 
   private async ingestCommand(
-    command: ProjectCommand,
-    data: ProjectData,
+    command: WorkspaceCommand,
+    data: WorkspaceData,
     versions: Versions,
   ) {
     const { mutations } = command;
     const beforeMeta = this.getProjection();
-    const previous = this.managerData ?? beforeMeta.project;
+    const previous = this.managerData ?? beforeMeta.workspace;
     const manifest = this.createManifestEditor();
     const paths = new Set<string>();
     const files = new Map(command.files.map((file) => [file.path, file]));
@@ -1167,7 +1183,7 @@ export class LocalSyncSession {
             else await text(path, await fileContent(path));
           }
           break;
-        case 'project:bulkImported':
+        case 'workspace:bulkImported':
           for (const note of event.notes) {
             await text(note.path, note.content);
           }
@@ -1182,23 +1198,23 @@ export class LocalSyncSession {
           }
           break;
       }
-    const { sources: _oldSources, ...oldProject } = previous;
-    const { sources: _sources, ...newProject } = data;
+    const { sources: _oldSources, ...oldWorkspace } = previous;
+    const { sources: _sources, ...newWorkspace } = data;
     if (command.metadataChanged) {
       const event = mutations.find((event) => event?.type === 'note:moved');
       if (
         event?.type === 'note:moved' &&
-        oldProject.noteCollectionIds[event.path]
+        oldWorkspace.noteCollectionIds[event.path]
       ) {
         const { [event.path]: moved, ...memberships } =
-          oldProject.noteCollectionIds;
-        oldProject.noteCollectionIds = {
+          oldWorkspace.noteCollectionIds;
+        oldWorkspace.noteCollectionIds = {
           ...memberships,
           [event.newPath]: moved,
         };
       }
-      diffProject(this.meta, manifest, oldProject, newProject);
-      paths.add(PROJECT_FILE_PATH);
+      diffWorkspace(this.meta, manifest, oldWorkspace, newWorkspace);
+      paths.add(WORKSPACE_FILE_PATH);
     }
     const sourceIds = new Set([
       ...command.deletedSourceIds,
@@ -1260,7 +1276,7 @@ export class LocalSyncSession {
       (await this.checkGitHead()) ||
       (await gitCheckoutPending(this.storage.root))
     )
-      throw new Error('Git is updating this project.');
+      throw new Error('Git is updating this workspace.');
     const textDeltas = this.collectTextDeltas(versions);
     const changed = await this.persist(versions, new Map(), false, beforeMeta);
     for (const version of versions.values()) version.free();
@@ -1305,7 +1321,7 @@ export class LocalSyncSession {
     for (const item of textDeltas) {
       this.emit({
         type: 'text-delta',
-        projectId: this.projectId,
+        workspaceId: this.workspaceId,
         docId: item.docId,
         delta: item.delta,
       });
@@ -1313,7 +1329,7 @@ export class LocalSyncSession {
   }
 
   async applyRemoteMetaUpdate(
-    manager: ProjectManager,
+    manager: WorkspaceManager,
     payload: Uint8Array,
     current?: () => boolean,
   ) {
@@ -1321,7 +1337,7 @@ export class LocalSyncSession {
   }
 
   async applyRemoteTextUpdate(
-    manager: ProjectManager,
+    manager: WorkspaceManager,
     docId: string,
     payload: Uint8Array,
     current?: () => boolean,
@@ -1332,36 +1348,36 @@ export class LocalSyncSession {
   }
 
   private async applyRemote(
-    manager: ProjectManager,
+    manager: WorkspaceManager,
     docId: string,
     payload: Uint8Array,
     current?: () => boolean,
     onDelta?: (_delta: Uint8Array) => void,
   ) {
-    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+    await manager.applySyncProjection(this.workspaceId, async ({ path }) => {
       if (current?.() === false || path !== this.storage.root) return;
       await this.commitRemote(docId, payload, undefined, onDelta);
-      return this.projectCachedBlobs();
+      return this.workspaceCachedBlobs();
     });
   }
 
   // Only the pre-merge library can establish which source an existing
   // @key meant. Never globally retarget an ambiguous incoming reference.
   private async preserveCollisionReferences(
-    previous: ProjectProjection,
-    incoming: ProjectProjection,
+    previous: WorkspaceProjection,
+    incoming: WorkspaceProjection,
     renames: ReturnType<typeof resolveCitekeyCollisions>,
     versions: Versions,
   ) {
     const known = renames.filter((rename) => {
-      const owners = previous.project.sources.filter(
+      const owners = previous.workspace.sources.filter(
         (source) => source.citekey === rename.previous,
       );
       return owners.length === 1 && owners[0].id === rename.sourceId;
     });
     if (!known.length) return;
     const sources = new Map(
-      previous.project.sources.map((source) => [source.citekey, source]),
+      previous.workspace.sources.map((source) => [source.citekey, source]),
     );
     const rewrite = (text: string, typst = false) =>
       known.reduce(
@@ -1372,11 +1388,11 @@ export class LocalSyncSession {
         text,
       );
     const oldComments = new Map(
-      previous.project.sources.flatMap((source) =>
+      previous.workspace.sources.flatMap((source) =>
         source.highlights.map((h) => [h.id, h.annotation] as const),
       ),
     );
-    for (const source of incoming.project.sources) {
+    for (const source of incoming.workspace.sources) {
       for (const h of source.highlights) {
         if (!h.annotation || oldComments.get(h.id) !== h.annotation) continue;
         const annotation = rewrite(h.annotation);
@@ -1486,8 +1502,8 @@ export class LocalSyncSession {
           }
         }
         if (doc instanceof MetaCrdtDoc) {
-          if (doc.meta.get('id') !== this.projectId)
-            throw new Error('Incoming metadata changes the project ID');
+          if (doc.meta.get('id') !== this.workspaceId)
+            throw new Error('Incoming metadata changes the workspace ID');
           if (
             this.canPush &&
             frame?.role !== 'viewer' &&
@@ -1495,7 +1511,7 @@ export class LocalSyncSession {
           ) {
             const projection = this.getProjection();
             renames = resolveCitekeyCollisions(
-              projection.project.sources.filter((source) =>
+              projection.workspace.sources.filter((source) =>
                 isValidSourceItem(source),
               ),
             );
@@ -1583,13 +1599,13 @@ export class LocalSyncSession {
     for (const [textId, update] of correctedTexts)
       this.emit({
         type: 'text-delta',
-        projectId: this.projectId,
+        workspaceId: this.workspaceId,
         docId: textId,
         delta: update,
       });
     if (entries.length) {
       try {
-        this.emit({ type: 'outbox-changed', projectId: this.projectId });
+        this.emit({ type: 'outbox-changed', workspaceId: this.workspaceId });
       } catch (error) {
         console.warn('Ziegel sync listener:', error);
       }
@@ -1599,7 +1615,7 @@ export class LocalSyncSession {
       else
         this.emit({
           type: 'text-delta',
-          projectId: this.projectId,
+          workspaceId: this.workspaceId,
           docId,
           delta,
           ...(deltaReset ? { reset: true } : {}),
@@ -1608,13 +1624,13 @@ export class LocalSyncSession {
     for (const rename of renames)
       this.emit({
         type: 'citekey-collision',
-        projectId: this.projectId,
+        workspaceId: this.workspaceId,
         ...rename,
       });
     return {
       ...cursor,
       schemaVersion: this.meta.appSchemaVersion,
-      projectVersion: this.meta.meta.get('version'),
+      workspaceVersion: this.meta.meta.get('version'),
     };
   }
 
@@ -1635,12 +1651,12 @@ export class LocalSyncSession {
     }
   }
 
-  private historicalProject(frontiers: Frontiers) {
+  private historicalWorkspace(frontiers: Frontiers) {
     const snapshot = this.meta.loro.forkAt(frontiers);
     const baseline = new MetaCrdtDoc();
     try {
       baseline.import(snapshot.export({ mode: 'snapshot' }));
-      return projectMetadata(baseline).project;
+      return projectMetadata(baseline).workspace;
     } finally {
       baseline.free();
       snapshot.free();
@@ -1676,7 +1692,7 @@ export class LocalSyncSession {
         ? hashes.files[path]
         : undefined;
       const id = sourceIdFor(path);
-      if (id || path === PROJECT_FILE_PATH) {
+      if (id || path === WORKSPACE_FILE_PATH) {
         metadata.add(path);
         continue;
       }
@@ -1860,7 +1876,7 @@ export class LocalSyncSession {
         const id = sourceIdFor(path);
         const absolute = await (id
           ? syncPath(this.storage.root, path)
-          : projectPath(this.storage.root, PROJECT_FILE_PATH));
+          : workspacePath(this.storage.root, WORKSPACE_FILE_PATH));
         const file = await fileInfo(absolute);
         return { path, id, absolute, file };
       }),
@@ -1887,27 +1903,27 @@ export class LocalSyncSession {
     }
     const historical = new Map<
       string,
-      { project: ProjectData; sourcesById: Map<string, SourceItem> }
+      { workspace: WorkspaceData; sourcesById: Map<string, SourceItem> }
     >();
     const baselineAt = (frontiers?: Frontiers) => {
       current ??= this.metaCacheEntry();
       if (!frontiers || sameFrontiers(frontiers, current.frontiers))
         return {
-          project: current.projection.project,
+          workspace: current.projection.workspace,
           sourcesById: current.sourcesById,
         };
       const key = JSON.stringify(frontiers);
       let baseline = historical.get(key);
       if (!baseline) {
-        const project = this.historicalProject(frontiers);
+        const workspace = this.historicalWorkspace(frontiers);
         const ids = requested.get(key);
-        project.sources = project.sources.filter((source) =>
+        workspace.sources = workspace.sources.filter((source) =>
           ids?.has(source.id),
         );
         baseline = {
-          project,
+          workspace,
           sourcesById: new Map(
-            project.sources.map((source) => [source.id, source]),
+            workspace.sources.map((source) => [source.id, source]),
           ),
         };
         historical.set(key, baseline);
@@ -1921,7 +1937,7 @@ export class LocalSyncSession {
         const hash = bytes ? hashContent(bytes) : undefined;
         this.pendingSources.delete(path);
         if (hash && previous?.sha256 === hash) continue;
-        const { project: baseline, sourcesById } = baselineAt(
+        const { workspace: baseline, sourcesById } = baselineAt(
           previous?.frontiers,
         );
         const m = getManifest();
@@ -1985,11 +2001,11 @@ export class LocalSyncSession {
             if (next) active?.add(id);
           }
         } else if (file) {
-          const next = parseProject(
+          const next = parseWorkspace(
             bytes?.toString('utf8') ?? '',
-            this.projectId,
+            this.workspaceId,
           );
-          diffProject(
+          diffWorkspace(
             this.meta,
             m,
             bootstrap ? { ...baseline, noteCollectionIds: {} } : baseline,
@@ -2155,17 +2171,17 @@ export class LocalSyncSession {
       if (
         !before ||
         intents.size ||
-        !isDeepStrictEqual(before.project, next.project)
+        !isDeepStrictEqual(before.workspace, next.workspace)
       )
-        mark(PROJECT_FILE_PATH, META_DOC_ID);
+        mark(WORKSPACE_FILE_PATH, META_DOC_ID);
     }
     for (const docId of changedDocs) {
       if (docId === META_DOC_ID) continue;
       const entry = nextCached.entriesByDocId.get(docId);
       if (entry?.kind === 'text') {
         mark(entry.path, entry.docId);
-        if (next.project.noteCollectionIds[entry.path]?.length)
-          mark(PROJECT_FILE_PATH, META_DOC_ID);
+        if (next.workspace.noteCollectionIds[entry.path]?.length)
+          mark(WORKSPACE_FILE_PATH, META_DOC_ID);
       }
     }
     for (const path of expected.keys()) {
@@ -2188,7 +2204,7 @@ export class LocalSyncSession {
     versions: Versions,
     expected: ReadonlyMap<string, ProjectionBaseline> = new Map(),
     bootstrap = false,
-    beforeMeta?: ProjectProjection,
+    beforeMeta?: WorkspaceProjection,
   ) {
     const entries: OutboxEntry[] = [];
     const documents = new Map<string, DurableDocument>();
@@ -2240,7 +2256,7 @@ export class LocalSyncSession {
     }
     if (entries.length) {
       try {
-        this.emit({ type: 'outbox-changed', projectId: this.projectId });
+        this.emit({ type: 'outbox-changed', workspaceId: this.workspaceId });
       } catch (error) {
         console.warn('Ziegel sync listener:', error);
       }
@@ -2267,7 +2283,7 @@ export class LocalSyncSession {
           (await gitCheckoutPending(this.storage.root)) ||
           (await this.checkGitHead())
         )
-          throw new Error('Git is updating this project.');
+          throw new Error('Git is updating this workspace.');
       },
       !this.canPush,
     );

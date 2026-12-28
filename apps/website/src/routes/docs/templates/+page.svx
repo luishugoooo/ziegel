@@ -1,6 +1,6 @@
 # Typst templates
 
-You don’t need to know Typst to write your first paper in Ziegel. Pick a template and Ziegel sets up the page layout, headings and bibliography, so you can open a project and start writing in plain text.
+You don’t need to know Typst to write your first paper in Ziegel. Pick a template and Ziegel sets up the page layout, headings and bibliography, so you can open a workspace and start writing in plain text.
 
 ## Start your first essay
 

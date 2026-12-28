@@ -7,12 +7,12 @@ const chunkSize = 256 * 1024;
 // Native storage verifies and caches the file. Only requested ranges cross
 // the WebView bridge. Each buffer is handed off to the PDF worker once.
 export async function pdfSource(
-  project: string,
+  workspace: string,
   hash: string,
   signal: AbortSignal,
   fail: (reason: unknown) => void,
 ) {
-  const size = await device.ensure(project, hash, 'pdf');
+  const size = await device.ensure(workspace, hash, 'pdf');
   signal.throwIfAborted();
   let stopped = false;
   async function read(begin: number, end: number) {

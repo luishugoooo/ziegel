@@ -5,7 +5,7 @@ export const META_DOC_ID = 'meta';
 export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
-export type ProjectRole = 'owner' | 'editor' | 'viewer';
+export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
 
 type Fields = {
   u: number;
@@ -13,7 +13,7 @@ type Fields = {
   optional: string | undefined;
   bytes: Uint8Array;
   bool: boolean;
-  role: ProjectRole;
+  role: WorkspaceRole;
   limits: { maxFrameBytes: number; maxBlobBytes: number };
 };
 
@@ -31,7 +31,7 @@ const layouts = {
     loroFormatVersion: 'u',
     historyGeneration: 's',
     role: 'role',
-    projectId: 's',
+    workspaceId: 's',
     serverTime: 'u',
     limits: 'limits',
   },
@@ -162,7 +162,7 @@ export function encodeFrame(
         break;
       case 'role': {
         const index = (roles as readonly unknown[]).indexOf(value);
-        if (index < 0) fail('Invalid project role');
+        if (index < 0) fail('Invalid workspace role');
         byte(index);
         break;
       }
@@ -244,7 +244,7 @@ export function decodeFrame(
         frame[name] = bool();
         break;
       case 'role':
-        frame[name] = roles[byte()] ?? fail('Invalid project role');
+        frame[name] = roles[byte()] ?? fail('Invalid workspace role');
         break;
       case 'limits':
         frame[name] = { maxFrameBytes: integer(), maxBlobBytes: integer() };

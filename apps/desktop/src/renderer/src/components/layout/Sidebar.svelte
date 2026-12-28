@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu, Tabs } from 'bits-ui';
   import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, FolderSearch, Image, Plus, Search } from 'lucide-svelte';
@@ -62,7 +62,7 @@
     savePreferences({ [`sidebarSort.${section}`]: value });
   }
 
-  const treeKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'sidebar-tree'));
+  const treeKey = untrack(() => workspaceViewKey(workbench.workspace.snapshot?.workspace.meta.id ?? '', 'sidebar-tree'));
   const tree = readViewState(treeKey);
   let activeTab = $state(sections.find(({ id }) => id === tree.activeTab)?.id ?? 'sources');
   const collapsed = $state<Record<string, boolean>>(Object.fromEntries(
@@ -89,18 +89,18 @@
   let resizing = $state(false);
   let startWidth = 0;
   let startX = 0;
-  let collections = $derived(workbench.project.collections);
+  let collections = $derived(workbench.workspace.collections);
   let sourceCollections = $derived([...collections].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.name, b.name),
   ));
-  let noteCollections = $derived([...workbench.project.noteCollections].sort((a, b) =>
+  let noteCollections = $derived([...workbench.workspace.noteCollections].sort((a, b) =>
     compareSidebarEntries(sort.notes, a.name, b.name),
   ));
-  let sources = $derived([...workbench.project.sources].sort((a, b) =>
+  let sources = $derived([...workbench.workspace.sources].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
   ));
   let notes = $derived(
-    [...workbench.project.notes]
+    [...workbench.workspace.notes]
       .sort((a, b) =>
         compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
       ),
@@ -177,9 +177,9 @@
   let typstRoots = $derived(workbench.typst.documentRoots);
   let typstTree = $derived(
     buildTypstTree(
-      workbench.project.typstFiles,
-      workbench.project.typstAssets,
-      workbench.project.typstFolders,
+      workbench.workspace.typstFiles,
+      workbench.workspace.typstAssets,
+      workbench.workspace.typstFolders,
       sort.typst,
       typstRoots,
     ),
@@ -238,10 +238,10 @@
       event.stopPropagation();
       clearInternalFileDrag();
     }
-    const source = workbench.project.sourcesById.get(sourceId);
+    const source = workbench.workspace.sourcesById.get(sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
       event.stopPropagation();
-      void workbench.project.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+      void workbench.workspace.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
     }
   }
 
@@ -279,11 +279,11 @@
       event.stopPropagation();
       clearInternalFileDrag();
     }
-    const note = workbench.project.notesByPath.get(notePath);
+    const note = workbench.workspace.notesByPath.get(notePath);
     if (!note) return;
     event.stopPropagation();
     if (!note.collectionIds.includes(collectionId)) {
-      void workbench.project.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
+      void workbench.workspace.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
     }
   }
 
@@ -303,7 +303,7 @@
           draggedTypstPath = null;
           typstDropTarget = null;
         },
-        onError: (error) => workbench.project.notify(errorMessage(error), 'error'),
+        onError: (error) => workbench.workspace.notify(errorMessage(error), 'error'),
       },
     );
   }
@@ -375,7 +375,7 @@
     event.stopPropagation();
     if (targetFolder !== 'typst') collapsed[`typst:${targetFolder}`] = false;
     const destination = typstMoveDestination(sourcePath, targetFolder);
-    void workbench.project.run(() => workbench.typst.moveTypstEntry(sourcePath, destination));
+    void workbench.workspace.run(() => workbench.typst.moveTypstEntry(sourcePath, destination));
   }
 
   function openLibrary() { workbench.layout.openTab({ kind: 'library' }); }
@@ -483,7 +483,7 @@
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.typst.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete folder…</ContextMenu.Item>
         </ContextMenu.Content>
@@ -537,7 +537,7 @@
             <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
           {/if}
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
         </ContextMenu.Content>
@@ -579,8 +579,8 @@
           {#if node.isImage}
             <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstAsset(node.path)}>Open preview</ContextMenu.Item>
           {/if}
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
@@ -598,9 +598,9 @@
 {/snippet}
 
 <div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.layout.sidebarWidth}px`}>
-  <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full text-sidebar-foreground">
+  <aside bind:this={container} aria-label="Workspace sidebar" class="chrome h-full text-sidebar-foreground">
     <Tabs.Root bind:value={activeTab} class="flex h-full flex-col">
-      <Tabs.List aria-label="Project navigation" class="grid h-8.5 shrink-0 grid-cols-3 border-b border-sidebar-border">
+      <Tabs.List aria-label="Workspace navigation" class="grid h-8.5 shrink-0 grid-cols-3 border-b border-sidebar-border">
         {#each sections as section (section.id)}
           <Tabs.Trigger
             value={section.id}
@@ -684,7 +684,7 @@
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
                 { label: 'Import files…', action: () => void workbench.sources.importFilesDialog() },
                 { label: 'Import BibTeX / RIS / JSON…', action: () => addSource('bibtex') },
-                { label: 'Import from Zotero…', action: () => openZoteroImport('current-project') },
+                { label: 'Import from Zotero…', action: () => openZoteroImport('current-workspace') },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
                 { label: 'Open library table', action: openLibrary },

@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { PROJECT_FILE_PATH, REFERENCES_FILE_PATH } from '@ziegel/sync-core';
+import { REFERENCES_FILE_PATH, WORKSPACE_FILE_PATH } from '@ziegel/sync-core';
 import { type FSWatcher, watch } from 'chokidar';
-import { fileInfo } from '../project-files';
+import { fileInfo } from '../workspace-files';
 import { isSyncPath, syncedRoots } from './projector';
 
 function gitFile(root: string) {
@@ -33,7 +33,7 @@ export async function gitCheckoutPending(root: string) {
   );
 }
 
-export class ProjectSyncWatcher {
+export class WorkspaceSyncWatcher {
   private watcher?: FSWatcher;
   private resolveReady?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
@@ -63,7 +63,7 @@ export class ProjectSyncWatcher {
         if (isAbsolute(path) || path.startsWith('../')) return true;
         return !(
           path === '.ziegel' ||
-          path === PROJECT_FILE_PATH ||
+          path === WORKSPACE_FILE_PATH ||
           path === REFERENCES_FILE_PATH ||
           syncedRoots.includes(path) ||
           isSyncPath(path)
@@ -80,7 +80,7 @@ export class ProjectSyncWatcher {
         }
         const path = relative(this.root, absolute).split(sep).join('/');
         if (
-          path !== PROJECT_FILE_PATH &&
+          path !== WORKSPACE_FILE_PATH &&
           path !== REFERENCES_FILE_PATH &&
           !isSyncPath(path) &&
           !syncedRoots.includes(path)

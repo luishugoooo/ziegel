@@ -20,7 +20,7 @@ const GLOBAL_BOOLEAN_FLAGS = new Set([
   'help',
   'version',
 ]);
-const GLOBAL_VALUE_FLAGS = new Set(['project', 'bridge-url', 'bridge-token']);
+const GLOBAL_VALUE_FLAGS = new Set(['workspace', 'bridge-url', 'bridge-token']);
 
 export function extractGlobalOptions(argv: readonly string[]): {
   globals: GlobalOptions;
@@ -53,7 +53,7 @@ export function extractGlobalOptions(argv: readonly string[]): {
         if (!value?.trim()) {
           throw new CliError(`Option --${name} requires a value.`, 2);
         }
-        if (name === 'project') globals.project = value;
+        if (name === 'workspace') globals.workspace = value;
         else if (name === 'bridge-url') globals.bridgeUrl = value;
         else if (name === 'bridge-token') globals.bridgeToken = value;
         continue;

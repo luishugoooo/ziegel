@@ -1,16 +1,16 @@
 import type {
   Collection,
-  ProjectData,
   SourceAttachment,
   SourceHighlight,
   SourceItem,
+  WorkspaceData,
 } from '@ziegel/shared';
 import {
   isSmartCollection,
-  isSupportedProjectVersion,
-  isValidProjectMeta,
+  isSupportedWorkspaceVersion,
   isValidSourceHighlight,
   isValidSourceItem,
+  isValidWorkspaceMeta,
   sourceDataKeys,
 } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
@@ -42,8 +42,8 @@ export interface ProjectionWarning {
   id: string;
   reason: string;
 }
-export interface ProjectProjection {
-  project: ProjectData;
+export interface WorkspaceProjection {
+  workspace: WorkspaceData;
   entries: ProjectedEntry[];
   sourceFiles: Array<{ path: string; source: SourceItem }>;
   warnings: ProjectionWarning[];
@@ -214,7 +214,7 @@ export function isSupportedAppSchema(version: unknown): boolean {
 export function isSupportedMetaDoc(doc: MetaCrdtDoc): boolean {
   return (
     isSupportedAppSchema(doc.appSchemaVersion) &&
-    isSupportedProjectVersion(doc.meta.get('version'))
+    isSupportedWorkspaceVersion(doc.meta.get('version'))
   );
 }
 
@@ -300,13 +300,13 @@ function sourceRecord(doc: MetaCrdtDoc, id: string, trees?: SourceTrees) {
   }
 }
 
-export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
+export function projectMetadata(doc: MetaCrdtDoc): WorkspaceProjection {
   if (!isSupportedAppSchema(doc.appSchemaVersion))
     throw new Error('Unsupported app schema');
   const { id, name, createdAt, updatedAt, version } = doc.meta.toJSON();
   const meta = { id, name, createdAt, updatedAt, version };
-  if (!isValidProjectMeta(meta)) {
-    throw new Error('Invalid project metadata');
+  if (!isValidWorkspaceMeta(meta)) {
+    throw new Error('Invalid workspace metadata');
   }
   const warnings: ProjectionWarning[] = [];
   const warnCollection = (id: string, reason: string) =>
@@ -352,7 +352,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     if (list) list.push(item);
     else highlights.set(item.sourceId, [item]);
   }
-  const sourceFiles: ProjectProjection['sourceFiles'] = [];
+  const sourceFiles: WorkspaceProjection['sourceFiles'] = [];
   const claimedSourcePaths = new Set<string>();
   const entriesByDocument = new Map(
     entries.map((entry) => [entry.docId, entry]),
@@ -456,7 +456,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     )
     .sort((a, b) => compareId(a.id, b.id));
   return {
-    project: {
+    workspace: {
       meta,
       ...(smartCollections.length ? { smartCollections } : {}),
       collections,

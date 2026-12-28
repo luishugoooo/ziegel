@@ -9,7 +9,6 @@ export * from './highlights-markdown.js';
 export * from './library.js';
 export * from './nosco-contract.js';
 export * from './paths.js';
-export * from './project-schema.js';
 export { highlightColors, pdfPageLabel } from './reader.js';
 export * from './reader-semantics.js';
 export { generateRis, parseRis } from './ris.js';
@@ -20,4 +19,5 @@ export {
   LOCAL_READ_KEY,
   sourceTypeLabels,
 } from './types.js';
+export * from './workspace-schema.js';
 export { buildSourceLink } from './ziegel-links.js';

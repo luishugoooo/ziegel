@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { NoscoInstallProgressEvent } from '../shared/ipc';
 import { NoscoService } from './nosco-service';
-import { isMissing } from './project-files';
+import { isMissing } from './workspace-files';
 
 const exec = promisify(execFile);
 

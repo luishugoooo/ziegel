@@ -1,7 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BearerSession } from '@ziegel-app/sync-protocol';
-import { atomicWrite, isMissing } from '../project-files';
+import { atomicWrite, isMissing } from '../workspace-files';
 
 export interface SecretCipher {
   isEncryptionAvailable(): Promise<boolean> | boolean;

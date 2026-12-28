@@ -2,18 +2,18 @@
 
 Which paper should you read next? Find a study that several papers in your library cite, then see what each author actually says about it.
 
-In *Sources*, choose *+ → Open citation graph*. Solid circles are papers already in your project, dashed circles are works you haven’t added yet, and arrows point toward the paper being cited.
+In *Sources*, choose *+ → Open citation graph*. Solid circles are papers already in your workspace, dashed circles are works you haven’t added yet, and arrows point toward the paper being cited.
 
-[![Fischer and Weber both point to Martens. The selected paper shows the two passages under Cited by and an Add to project button.](/docs/shared-reference.png)](/docs/shared-reference.png)
+[![Fischer and Weber both point to Martens. The selected paper shows the two passages under Cited by and an Add to workspace button.](/docs/shared-reference.png)](/docs/shared-reference.png)
 
 ## Follow a shared reference
 
 In this example, Fischer cites Martens for a finding on ticket prices, while Weber cites the same survey for its route selection.
 
-Click a shared reference like *Martens 2019* to see both passages under *Cited by*. Whenever Ziegel finds the citing paragraph, click it to read the surrounding page, or click *Add to project* to keep the reference.
+Click a shared reference like *Martens 2019* to see both passages under *Cited by*. Whenever Ziegel finds the citing paragraph, click it to read the surrounding page, or click *Add to workspace* to keep the reference.
 
 ## Find newer work
 
-Select any paper in your project and click *Expand online* to find connections beyond your library through OpenAlex. Switch to *Citing works* to see newer papers that build on yours, or *Prior works* to trace the references behind your library.
+Select any paper in your workspace and click *Expand online* to find connections beyond your library through OpenAlex. Switch to *Citing works* to see newer papers that build on yours, or *Prior works* to trace the references behind your library.
 
 If the citation graph isn’t in the menu, install *Nosco* under *Settings → General → PDF engine*.

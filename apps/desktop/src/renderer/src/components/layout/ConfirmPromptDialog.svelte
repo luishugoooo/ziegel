@@ -1,6 +1,6 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
-  import { errorMessage } from '../../lib/stores/project.svelte';
+  import { errorMessage } from '../../lib/stores/workspace.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -44,7 +44,7 @@
         <Input aria-label={request.label} placeholder={request.label} bind:value={name} required disabled={busy} />
       {/if}
       {#if request.sync}
-        <Checkbox label="Sync project" bind:checked={sync} disabled={busy} />
+        <Checkbox label="Sync workspace" bind:checked={sync} disabled={busy} />
       {/if}
       {#if warning}<p role="alert" class="text-xs text-destructive">{warning}</p>{/if}
       {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}

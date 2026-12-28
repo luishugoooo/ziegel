@@ -11,21 +11,21 @@ import {
 import { dirname, posix } from 'node:path';
 import {
   isValidSourceItem,
-  type ProjectData,
   setSourceAttachments,
   sourceAttachments,
+  type WorkspaceData,
 } from '@ziegel/shared';
 import {
   attachmentKindForPath,
   foldedName,
   isLogicalName,
   isManifestPath,
-  PROJECT_FILE_PATH,
   type ProjectionWarning,
-  type ProjectProjection,
   REFERENCES_FILE_PATH,
+  WORKSPACE_FILE_PATH,
+  type WorkspaceProjection,
 } from '@ziegel/sync-core';
-import type { SyncProjectionUpdate } from '../project-events';
+import type { SyncProjectionUpdate } from '../workspace-events';
 import {
   assertNoSymlinksInTree,
   canonicalJson,
@@ -33,10 +33,10 @@ import {
   computeFileSha256,
   type FileChange,
   fileInfo,
-  projectPath,
   sibling,
-  withRecoveredProjectFiles,
-} from '../project-files';
+  withRecoveredWorkspaceFiles,
+  workspacePath,
+} from '../workspace-files';
 import type {
   DiskSyncStorage,
   ProjectedFile,
@@ -59,7 +59,7 @@ export function isSyncPath(path: string) {
 export function syncPath(root: string, path: string, folder = false) {
   if (!(isSyncPath(path) || (folder && syncedRoots.includes(path))))
     throw new Error(`Invalid sync path: ${path}`);
-  return projectPath(root, path, undefined, { directory: folder });
+  return workspacePath(root, path, undefined, { directory: folder });
 }
 
 export function syncFileKind(path: string): 'text' | 'blob' | undefined {
@@ -71,7 +71,7 @@ export function syncFileKind(path: string): 'text' | 'blob' | undefined {
 }
 
 export function scanSyncPaths(root: string, cleanTemps = false) {
-  return withRecoveredProjectFiles(root, () =>
+  return withRecoveredWorkspaceFiles(root, () =>
     scanRecoveredSyncPaths(root, cleanTemps),
   );
 }
@@ -86,7 +86,7 @@ async function scanRecoveredSyncPaths(root: string, cleanTemps: boolean) {
       if (entry.isSymbolicLink()) continue;
       const child = `${path}/${entry.name}`;
       if (cleanTemps && entry.isFile() && tempName.test(entry.name)) {
-        await rm(await projectPath(root, child), { force: true });
+        await rm(await workspacePath(root, child), { force: true });
       } else if (isLogicalName(entry.name)) {
         if (entry.isDirectory()) await walk(child);
         else if (entry.isFile()) paths.set(child, 'file');
@@ -97,12 +97,12 @@ async function scanRecoveredSyncPaths(root: string, cleanTemps: boolean) {
   if (cleanTemps) {
     for (const parent of ['', '.ziegel']) {
       const absolute = parent
-        ? await projectPath(root, '.ziegel', undefined, { directory: true })
+        ? await workspacePath(root, '.ziegel', undefined, { directory: true })
         : root;
       for (const entry of await readdir(absolute, { withFileTypes: true })) {
         if (entry.isFile() && tempName.test(entry.name))
           await rm(
-            await projectPath(
+            await workspacePath(
               root,
               parent ? `${parent}/${entry.name}` : entry.name,
             ),
@@ -127,7 +127,7 @@ class ProjectionConflict extends Error {
   }
 }
 
-export class ProjectProjector {
+export class WorkspaceProjector {
   needsRetry = false;
 
   constructor(
@@ -136,7 +136,7 @@ export class ProjectProjector {
   ) {}
 
   async project(
-    projection: ProjectProjection,
+    projection: WorkspaceProjection,
     metaFrontiers: Frontiers,
     readText: (docId: string) => Promise<TextProjection | undefined>,
     repair: boolean | ProjectionJournal = false,
@@ -165,8 +165,11 @@ export class ProjectProjector {
       temporary: string;
       validate: () => Promise<string>;
     }> = [];
-    const { sources: _sources, ...projectRest } = projection.project;
-    const data: ProjectData = { ...structuredClone(projectRest), sources: [] };
+    const { sources: _sources, ...workspaceRest } = projection.workspace;
+    const data: WorkspaceData = {
+      ...structuredClone(workspaceRest),
+      sources: [],
+    };
     let typstChanged = false;
     const journal =
       typeof repair === 'object'
@@ -415,11 +418,11 @@ export class ProjectProjector {
       // Fixed destinations never originate in the manifest or the hash index.
       const { sources, ...metadata } = data;
       await write(
-        PROJECT_FILE_PATH,
-        () => projectPath(root, PROJECT_FILE_PATH),
+        WORKSPACE_FILE_PATH,
+        () => workspacePath(root, WORKSPACE_FILE_PATH),
         canonicalJson(metadata),
         {
-          kind: 'project',
+          kind: 'workspace',
           frontiers: metaFrontiers,
         },
       );

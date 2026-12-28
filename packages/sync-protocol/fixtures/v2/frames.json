@@ -11,13 +11,13 @@
       }
     },
     {
-      "base64": "WkdTAgEAAAAAAAAAAgAAAAAAAAABAAAAJDA4YTEzMzU5LTA0YjQtNGFmNi04NDQ1LTY3ZjgzNTI0OThhZAAAAAAJcHJvamVjdC0xAAABi8/laAAAAAAAAQAAAAAAAABAAAAA",
+      "base64": "WkdTAgEAAAAAAAAAAgAAAAAAAAABAAAAJDA4YTEzMzU5LTA0YjQtNGFmNi04NDQ1LTY3ZjgzNTI0OThhZAAAAAALd29ya3NwYWNlLTEAAAGLz+VoAAAAAAABAAAAAAAAAEAAAAA=",
       "decoded": {
         "type": "welcome",
         "wireVersion": 2,
         "loroFormatVersion": 1,
         "role": "owner",
-        "projectId": "project-1",
+        "workspaceId": "workspace-1",
         "serverTime": 1700000000000,
         "limits": {
           "maxFrameBytes": 16777216,

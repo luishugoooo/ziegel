@@ -70,8 +70,8 @@ test('rejects invalid UTF-8, unsafe numbers, wrong versions, tags and flags', ()
   expect(() => encodeFrame({ type: 'ping', ts: -1 })).toThrow();
 });
 
-test('REST fixtures cover auth, projects, membership, invitations and blob endpoints', () => {
-  const id = 'project-1';
+test('REST fixtures cover auth, workspaces, membership, invitations and blob endpoints', () => {
+  const id = 'workspace-1';
   const expected = [
     routes.otpRequest,
     routes.otpVerify,
@@ -84,8 +84,8 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
     routes.billingPortal,
     routes.wsTicket,
     routes.logout,
-    routes.projects,
-    routes.project(id),
+    routes.workspaces,
+    routes.workspace(id),
     routes.members(id),
     routes.member(id, 'user-2'),
     routes.leave(id),
@@ -116,9 +116,9 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
       ),
   ).toBe(true);
   expect(routes.member('x/y', 'user?')).toBe(
-    '/v1/projects/x%2Fy/members/user%3F',
+    '/v1/workspaces/x%2Fy/members/user%3F',
   );
-  expect(() => routes.project('..')).toThrow();
+  expect(() => routes.workspace('..')).toThrow();
   expect(routeTemplates.inviteRedeem.replace(':token', 'example-invite')).toBe(
     routes.inviteRedeem('example-invite'),
   );

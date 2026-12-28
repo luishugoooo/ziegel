@@ -7,20 +7,20 @@
   import Dialog from '../ui/Dialog.svelte';
   import Input from '../ui/Input.svelte';
 
-  let { open = $bindable(false), projectId, path, personal = false }: {
+  let { open = $bindable(false), workspaceId, path, personal = false }: {
     open?: boolean;
-    projectId?: string;
+    workspaceId?: string;
     path?: string;
     personal?: boolean;
   } = $props();
 
-  type Tab = 'Project' | 'Personal' | 'Ignored here';
-  let tab = $state<Tab>(untrack(() => personal || !projectId ? 'Personal' : 'Project'));
-  let tabs = $derived<Tab[]>(path ? ['Project', 'Personal', 'Ignored here'] : ['Project', 'Personal']);
-  let scope = $derived(tab === 'Personal' ? {} : tab === 'Project' ? { projectId } : { projectId, path });
-  let project = $derived(projectId ? spellcheck.state.projects[projectId] : undefined);
+  type Tab = 'Workspace' | 'Personal' | 'Ignored here';
+  let tab = $state<Tab>(untrack(() => personal || !workspaceId ? 'Personal' : 'Workspace'));
+  let tabs = $derived<Tab[]>(path ? ['Workspace', 'Personal', 'Ignored here'] : ['Workspace', 'Personal']);
+  let scope = $derived(tab === 'Personal' ? {} : tab === 'Workspace' ? { workspaceId } : { workspaceId, path });
+  let workspace = $derived(workspaceId ? spellcheck.state.workspaces[workspaceId] : undefined);
   let words = $derived(tab === 'Personal' ? spellcheck.state.words
-    : tab === 'Project' ? project?.words ?? [] : project?.documents?.[path ?? '']?.ignored ?? []);
+    : tab === 'Workspace' ? workspace?.words ?? [] : workspace?.documents?.[path ?? '']?.ignored ?? []);
   let query = $state('');
   let needle = $derived(query.trim().normalize('NFC').toLowerCase());
   let matches = $derived(needle ? words.filter(word => word.toLowerCase().includes(needle)) : words);
@@ -105,7 +105,7 @@
 
 <Dialog bind:open title="Dictionary" {busy}>
   <div class="grid min-w-0 gap-2 text-sm">
-    {#if projectId}
+    {#if workspaceId}
       <div class="mb-1 flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
         {#each tabs as item}
           <button type="button" aria-pressed={tab === item} disabled={busy}

@@ -17,7 +17,7 @@ The following names and brand assets are owned by Luis Abeler and are **not** co
 
 ## Permitted Use
 
-You may use the Ziegel name in plain text for truthful, nominative reference—for example, to say *"Forked from Ziegel"*, *"Built from Ziegel source"*, or *"Compatible with Ziegel projects"*—provided it does not imply official endorsement, sponsorship, or affiliation.
+You may use the Ziegel name in plain text for truthful, nominative reference—for example, to say *"Forked from Ziegel"*, *"Built from Ziegel source"*, or *"Compatible with Ziegel workspaces"*—provided it does not imply official endorsement, sponsorship, or affiliation.
 
 ## Prohibited Use Without Written Permission
 

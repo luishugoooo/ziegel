@@ -172,11 +172,11 @@ describe('SyncService storage usage lifecycle', () => {
     const root = await makeTempDir('ziegel-storage-');
     const { manager, sync } = createSyncHarness(
       join(root, 'registry'),
-      join(root, 'projects'),
+      join(root, 'workspaces'),
       { endpointOverride: server.url },
     );
     cleanups.push(async () => {
-      await manager.closeProject();
+      await manager.closeWorkspace();
       await sync.dispose();
     });
 

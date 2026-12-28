@@ -19,9 +19,9 @@ import {
 } from '@ziegel/shared';
 import { rewriteTypstCitations } from '../../shared/citation-rewrite';
 import type {
-  ProjectSnapshot,
   TypstImportItem,
   TypstMoveResult,
+  WorkspaceSnapshot,
 } from '../../shared/ipc';
 import { rewriteTypstMovedPaths } from '../../shared/typst-path-rewrite';
 import {
@@ -31,19 +31,19 @@ import {
   type FileChange,
   fileInfo,
   isMissing,
-  projectPath,
   sibling,
-} from '../project-files';
+  workspacePath,
+} from '../workspace-files';
 import { validateImportedImage } from './attachment-store';
 import {
   mapWithConcurrency,
-  type OpenProject,
-  type ProjectCommands,
-  ProjectDraft,
-} from './project-store';
+  type OpenWorkspace,
+  type WorkspaceCommands,
+  WorkspaceDraft,
+} from './workspace-store';
 
 export type TypstEntries = Pick<
-  ProjectSnapshot,
+  WorkspaceSnapshot,
   'typstFiles' | 'typstAssets' | 'typstFolders'
 >;
 
@@ -62,7 +62,7 @@ async function typstFileEntry(
         updatedAt,
         ...analyzeTypstFile(
           path,
-          await readFile(await projectPath(root, path, 'typst'), 'utf8'),
+          await readFile(await workspacePath(root, path, 'typst'), 'utf8'),
         ),
       }
     : { path, name, extension, sizeBytes: info.size, updatedAt };
@@ -73,9 +73,9 @@ function byTypstPath(left: { path: string }, right: { path: string }) {
 }
 
 export class TypstWorkspace {
-  constructor(private readonly commands: ProjectCommands) {}
+  constructor(private readonly commands: WorkspaceCommands) {}
   private readonly derived = new WeakMap<
-    OpenProject,
+    OpenWorkspace,
     { bibVersion: number; content: string }
   >();
   private cacheRoot?: string;
@@ -116,38 +116,41 @@ export class TypstWorkspace {
     return entry;
   }
 
-  cachedBibliography(project: OpenProject): string | undefined {
-    const entry = this.derived.get(project);
-    if (entry && entry.bibVersion === project.bibVersion) {
+  cachedBibliography(workspace: OpenWorkspace): string | undefined {
+    const entry = this.derived.get(workspace);
+    if (entry && entry.bibVersion === workspace.bibVersion) {
       return entry.content;
     }
     return undefined;
   }
 
-  async bibliography(project: OpenProject, ifStale = false): Promise<string> {
+  async bibliography(
+    workspace: OpenWorkspace,
+    ifStale = false,
+  ): Promise<string> {
     if (ifStale) {
-      const cached = this.cachedBibliography(project);
+      const cached = this.cachedBibliography(workspace);
       if (cached !== undefined) return cached;
     }
-    const content = generateBibtex(project.data.sources);
-    const path = await projectPath(project.path, 'references.bib');
+    const content = generateBibtex(workspace.data.sources);
+    const path = await workspacePath(workspace.path, 'references.bib');
     const before = await readFile(path, 'utf8').catch((error: unknown) => {
       if (!isMissing(error)) throw error;
     });
     if (before !== content) await atomicWrite(path, content);
-    this.derived.set(project, {
-      bibVersion: project.bibVersion,
+    this.derived.set(workspace, {
+      bibVersion: workspace.bibVersion,
       content,
     });
     return content;
   }
 
   async summary(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     content?: string,
   ): Promise<TypstFileSummary> {
-    const absolute = await projectPath(project.path, path, 'typst');
+    const absolute = await workspacePath(workspace.path, path, 'typst');
     const info = await fileInfo(absolute);
     if (!info) throw new Error(`Typst file not found: ${path}`);
     const text = content ?? (await readFile(absolute, 'utf8'));
@@ -157,7 +160,7 @@ export class TypstWorkspace {
       updatedAt: info.mtime.toISOString(),
       ...analyzeTypstFile(path, text),
     };
-    if (this.cacheRoot === project.path) {
+    if (this.cacheRoot === workspace.path) {
       this.summaryCache.set(path, {
         mtimeMs: info.mtimeMs,
         size: info.size,
@@ -167,18 +170,18 @@ export class TypstWorkspace {
     return entry;
   }
 
-  async entries(project: OpenProject): Promise<TypstEntries> {
-    if (this.cacheRoot !== project.path) {
-      this.cacheRoot = project.path;
+  async entries(workspace: OpenWorkspace): Promise<TypstEntries> {
+    if (this.cacheRoot !== workspace.path) {
+      this.cacheRoot = workspace.path;
       this.summaryCache.clear();
     }
-    const typstFiles: ProjectSnapshot['typstFiles'] = [];
-    const typstAssets: ProjectSnapshot['typstAssets'] = [];
-    const typstFolders: ProjectSnapshot['typstFolders'] = [];
+    const typstFiles: WorkspaceSnapshot['typstFiles'] = [];
+    const typstAssets: WorkspaceSnapshot['typstAssets'] = [];
+    const typstFolders: WorkspaceSnapshot['typstFolders'] = [];
     const fileTargets: Array<{ path: string; absolute: string }> = [];
 
     async function walk(prefix: string) {
-      const absolute = join(project.path, prefix);
+      const absolute = join(workspace.path, prefix);
       const entries = await readdir(absolute, { withFileTypes: true }).catch(
         (error: NodeJS.ErrnoException) => {
           if (isMissing(error) || error.code === 'ENOTDIR') return [];
@@ -198,7 +201,7 @@ export class TypstWorkspace {
       }
     }
 
-    if ((await fileInfo(join(project.path, 'typst')))?.isDirectory())
+    if ((await fileInfo(join(workspace.path, 'typst')))?.isDirectory())
       await walk('typst');
     const summaries = await mapWithConcurrency(
       fileTargets,
@@ -206,7 +209,7 @@ export class TypstWorkspace {
       async ({ path, absolute }) => {
         const info = await fileInfo(absolute);
         if (!info?.isFile()) return undefined;
-        return this.cachedFileEntry(project.path, path, info);
+        return this.cachedFileEntry(workspace.path, path, info);
       },
     );
     const seen = new Set<string>();
@@ -216,7 +219,7 @@ export class TypstWorkspace {
       if ('sizeBytes' in summary) typstAssets.push(summary);
       else typstFiles.push(summary);
     }
-    if (this.cacheRoot === project.path) {
+    if (this.cacheRoot === workspace.path) {
       for (const key of this.summaryCache.keys()) {
         if (!seen.has(key)) this.summaryCache.delete(key);
       }
@@ -227,7 +230,7 @@ export class TypstWorkspace {
   }
 
   async refreshFiles(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     previous: TypstEntries,
     paths: Set<string>,
   ): Promise<TypstEntries> {
@@ -240,7 +243,7 @@ export class TypstWorkspace {
     const checkedParents = new Set<string>();
     let changed = false;
     for (const path of paths) {
-      const absolute = join(project.path, path);
+      const absolute = join(workspace.path, path);
       const parent = dirname(absolute);
       if (!checkedParents.has(parent)) {
         // A queued event can outlive its parent directory.
@@ -248,15 +251,15 @@ export class TypstWorkspace {
           if (isMissing(error) || error.code === 'ENOTDIR') return undefined;
           throw error;
         });
-        if (!actual || relative(parent, actual)) return this.entries(project);
+        if (!actual || relative(parent, actual)) return this.entries(workspace);
         checkedParents.add(parent);
       }
       const info = await fileInfo(absolute);
-      if (info?.isDirectory()) return this.entries(project);
+      if (info?.isDirectory()) return this.entries(workspace);
       const entry = info?.isFile()
-        ? await this.cachedFileEntry(project.path, path, info)
+        ? await this.cachedFileEntry(workspace.path, path, info)
         : undefined;
-      if (!entry && this.cacheRoot === project.path) {
+      if (!entry && this.cacheRoot === workspace.path) {
         this.summaryCache.delete(path);
       }
       if (isDeepStrictEqual(entry, files.get(path))) continue;
@@ -287,7 +290,7 @@ export class TypstWorkspace {
   readTypstFile(path: string) {
     return this.commands.runRead(async () =>
       readFile(
-        await projectPath(this.commands.active().path, path, 'typst'),
+        await workspacePath(this.commands.active().path, path, 'typst'),
         'utf8',
       ),
     );
@@ -299,43 +302,52 @@ export class TypstWorkspace {
     components: { path: string; content: string }[] = [],
   ): Promise<TypstFileSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
       const files: FileChange[] = [];
       const createdFiles = [...components, { path, content }];
       const seen = new Set<string>();
       for (const file of createdFiles) {
-        const absolute = await projectPath(project.path, file.path, 'typst');
+        const absolute = await workspacePath(
+          workspace.path,
+          file.path,
+          'typst',
+        );
         const key = absolute.toLowerCase();
         if (seen.has(key) || (await fileInfo(absolute)))
           throw new Error(`File already exists: ${file.path}`);
         seen.add(key);
         files.push({ path: absolute, content: file.content });
       }
-      await this.commands.commit(project, new ProjectDraft(project), files, {
-        mutations: createdFiles.map((file) => ({
-          type: 'typst:fileWritten',
-          ...file,
-          created: true,
-        })),
-      });
+      await this.commands.commit(
+        workspace,
+        new WorkspaceDraft(workspace),
+        files,
+        {
+          mutations: createdFiles.map((file) => ({
+            type: 'typst:fileWritten',
+            ...file,
+            created: true,
+          })),
+        },
+      );
       this.commands.typstFilesCreated(
-        project,
+        workspace,
         files.map(({ path }) => path),
       );
-      return this.summary(project, path, content);
+      return this.summary(workspace, path, content);
     });
   }
 
   writeTypstFile(path: string, content: string): Promise<TypstFileSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      const absolute = await projectPath(project.path, path, 'typst');
+      const workspace = this.commands.active();
+      const absolute = await workspacePath(workspace.path, path, 'typst');
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error(`File not found: ${path}`);
       await this.commands.commit(
-        project,
-        new ProjectDraft(project),
+        workspace,
+        new WorkspaceDraft(workspace),
         [{ path: absolute, content }],
         {
           mutations: [
@@ -343,18 +355,18 @@ export class TypstWorkspace {
           ],
         },
       );
-      return this.summary(project, path, content);
+      return this.summary(workspace, path, content);
     });
   }
 
   createTypstFolder(path: string): Promise<TypstFolderSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'typstFolder');
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      const absolute = await workspacePath(workspace.path, path, 'typstFolder');
       if (await fileInfo(absolute))
         throw new Error(`Folder already exists: ${path}`);
-      await this.commands.commit(project, new ProjectDraft(project), [], {
+      await this.commands.commit(workspace, new WorkspaceDraft(workspace), [], {
         mutations: [{ type: 'typst:folderCreated', path }],
         writePlain: async () => {
           await mkdir(absolute, { recursive: true });
@@ -366,7 +378,7 @@ export class TypstWorkspace {
 
   readTypstAsset(path: string): Promise<Uint8Array> {
     return this.commands.runRead(async () => {
-      const absolute = await projectPath(
+      const absolute = await workspacePath(
         this.commands.active().path,
         path,
         'typstFile',
@@ -380,7 +392,7 @@ export class TypstWorkspace {
 
   resolveTypstPath(path: string): Promise<string> {
     return this.commands.runRead(async () => {
-      const absolute = await projectPath(
+      const absolute = await workspacePath(
         this.commands.active().path,
         path,
         path === 'typst' ? 'typstRootOrFolder' : 'typstPath',
@@ -392,20 +404,20 @@ export class TypstWorkspace {
   }
 
   private async moveTypst(
-    project: OpenProject,
+    workspace: OpenWorkspace,
     path: string,
     newPath: string,
     kind: 'typst' | 'typstPath',
   ): Promise<TypstMoveResult> {
-    this.commands.assertWritable(project);
-    const source = await projectPath(project.path, path, kind);
+    this.commands.assertWritable(workspace);
+    const source = await workspacePath(workspace.path, path, kind);
     const info = await fileInfo(source);
     if (!info) throw new Error(`File not found: ${path}`);
     const isDir = info.isDirectory();
-    const destination = await projectPath(project.path, newPath, kind);
+    const destination = await workspacePath(workspace.path, newPath, kind);
     if (isDir && newPath.toLowerCase().startsWith(`${path.toLowerCase()}/`)) {
       const ancestor = await fileInfo(
-        join(project.path, newPath.slice(0, path.length)),
+        join(workspace.path, newPath.slice(0, path.length)),
       );
       if (ancestor?.dev === info.dev && ancestor.ino === info.ino)
         throw new Error('Cannot move a folder into itself or a subfolder.');
@@ -436,14 +448,14 @@ export class TypstWorkspace {
     }
     const movedPaths = [source, destination];
     const rewrittenFiles = await planMovedTypstFiles(
-      project,
+      workspace,
       path,
       newPath,
       movedPaths,
     );
     const preMoveChanges: FileChange[] = await Promise.all(
       rewrittenFiles.map(async (file) => ({
-        path: await projectPath(project.path, file.oldPath, 'typst'),
+        path: await workspacePath(workspace.path, file.oldPath, 'typst'),
         content: file.content,
       })),
     );
@@ -457,8 +469,8 @@ export class TypstWorkspace {
       })),
     ];
     await this.commands.commit(
-      project,
-      new ProjectDraft(project),
+      workspace,
+      new WorkspaceDraft(workspace),
       preMoveChanges,
       {
         mutations,
@@ -479,11 +491,11 @@ export class TypstWorkspace {
           try {
             const changes = await Promise.all(
               rewrittenFiles.map(async (file) => ({
-                path: await projectPath(project.path, file.path, 'typst'),
+                path: await workspacePath(workspace.path, file.path, 'typst'),
                 content: file.content,
               })),
             );
-            await commitFiles(project.path, changes);
+            await commitFiles(workspace.path, changes);
           } catch (error) {
             // commitFiles rolls back the rewritten files. Undo the move as well.
             await rename(destination, source);
@@ -493,8 +505,8 @@ export class TypstWorkspace {
       },
     );
     for (const file of rewrittenFiles)
-      movedPaths.push(join(project.path, file.path));
-    this.commands.typstFilesCreated(project, [...new Set(movedPaths)]);
+      movedPaths.push(join(workspace.path, file.path));
+    this.commands.typstFilesCreated(workspace, [...new Set(movedPaths)]);
     return { path: newPath, kind: entryKind };
   }
 
@@ -506,22 +518,22 @@ export class TypstWorkspace {
 
   renameTypstFile(path: string, newPath: string): Promise<TypstFileSummary> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      await this.moveTypst(project, path, newPath, 'typst');
-      return this.summary(project, newPath);
+      const workspace = this.commands.active();
+      await this.moveTypst(workspace, path, newPath, 'typst');
+      return this.summary(workspace, newPath);
     });
   }
 
   deleteTypstFile(path: string): Promise<void> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'typstPath');
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      const absolute = await workspacePath(workspace.path, path, 'typstPath');
       const info = await fileInfo(absolute);
       if (!info) throw new Error(`File not found: ${path}`);
       if (info.isDirectory()) await assertNoSymlinksInTree(absolute, path);
       const isDirectory = info.isDirectory();
-      await this.commands.commit(project, new ProjectDraft(project), [], {
+      await this.commands.commit(workspace, new WorkspaceDraft(workspace), [], {
         mutations: [{ type: 'typst:entryDeleted', path, isDirectory }],
         writePlain: () => rm(absolute, { recursive: isDirectory }),
       });
@@ -530,16 +542,16 @@ export class TypstWorkspace {
 
   importTypstImage(filePath: string, png: Uint8Array): Promise<string> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
       validateImportedImage(png);
-      const document = await projectPath(project.path, filePath, 'typst');
+      const document = await workspacePath(workspace.path, filePath, 'typst');
       if (!(await fileInfo(document))?.isFile())
         throw new Error(`Typst file not found: ${filePath}`);
       const baseDir = posix.dirname(filePath);
       const assetsCandidate = `${baseDir}/assets`;
-      const assetsAbsolute = await projectPath(
-        project.path,
+      const assetsAbsolute = await workspacePath(
+        workspace.path,
         assetsCandidate,
         'typstPath',
       );
@@ -557,17 +569,17 @@ export class TypstWorkspace {
       let path = `${targetDir}/image-${index}.png`;
       while (
         existingNames.has(`image-${index}.png`) ||
-        (await fileInfo(await projectPath(project.path, path, 'typstPath')))
+        (await fileInfo(await workspacePath(workspace.path, path, 'typstPath')))
       ) {
         index += 1;
         path = `${targetDir}/image-${index}.png`;
       }
       await this.commands.commit(
-        project,
-        new ProjectDraft(project),
+        workspace,
+        new WorkspaceDraft(workspace),
         [
           {
-            path: await projectPath(project.path, path, 'typstFile'),
+            path: await workspacePath(workspace.path, path, 'typstFile'),
             content: png,
           },
         ],
@@ -586,9 +598,9 @@ export class TypstWorkspace {
     targetFolder = 'typst',
   ): Promise<TypstImportItem[]> {
     return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      await projectPath(project.path, targetFolder, 'typstRootOrFolder');
+      const workspace = this.commands.active();
+      this.commands.assertWritable(workspace);
+      await workspacePath(workspace.path, targetFolder, 'typstRootOrFolder');
       for (const source of sourcePaths) {
         if (!(await stat(source)).isFile())
           throw new Error('Only files can be imported into Typst folders.');
@@ -614,11 +626,17 @@ export class TypstWorkspace {
         let suffix = 2;
         while (
           reservedPaths.has(path.toLowerCase()) ||
-          (await fileInfo(await projectPath(project.path, path, 'typstPath')))
+          (await fileInfo(
+            await workspacePath(workspace.path, path, 'typstPath'),
+          ))
         ) {
           path = `${targetFolder}/${stem}-${suffix++}${extension}`;
         }
-        const destination = await projectPath(project.path, path, 'typstFile');
+        const destination = await workspacePath(
+          workspace.path,
+          path,
+          'typstFile',
+        );
         reservedPaths.add(path.toLowerCase());
         files.push({ path: destination, content: await readFile(source) });
         imported.push({
@@ -626,26 +644,32 @@ export class TypstWorkspace {
           kind: extension.toLowerCase() === '.typ' ? 'typst' : 'asset',
         });
       }
-      await this.commands.commit(project, new ProjectDraft(project), files, {
-        mutations: [{ type: 'typst:filesImported', items: imported }],
-      });
+      await this.commands.commit(
+        workspace,
+        new WorkspaceDraft(workspace),
+        files,
+        {
+          mutations: [{ type: 'typst:filesImported', items: imported }],
+        },
+      );
       return imported;
     });
   }
 }
 
 async function planMovedTypstFiles(
-  project: OpenProject,
+  workspace: OpenWorkspace,
   fromPath: string,
   toPath: string,
   movedPaths: string[],
 ): Promise<Array<{ oldPath: string; path: string; content: string }>> {
   if (fromPath === toPath) return [];
-  if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
+  if (!(await fileInfo(join(workspace.path, 'typst')))?.isDirectory())
+    return [];
   const planned: Array<{ oldPath: string; path: string; content: string }> = [];
 
   async function walk(prefix: string) {
-    const absolute = join(project.path, prefix);
+    const absolute = join(workspace.path, prefix);
     const entries = await readdir(absolute, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
         if (isMissing(error) || error.code === 'ENOTDIR') return [];
@@ -659,7 +683,7 @@ async function planMovedTypstFiles(
       if (entry.isFile() && relativePath.startsWith(`${fromPath}/`)) {
         movedPaths.push(
           join(absolute, name),
-          join(project.path, toPath, relativePath.slice(fromPath.length + 1)),
+          join(workspace.path, toPath, relativePath.slice(fromPath.length + 1)),
         );
       }
       if (entry.isDirectory()) {
@@ -670,7 +694,11 @@ async function planMovedTypstFiles(
       ) {
         const info = await fileInfo(join(absolute, name));
         if (!info?.isFile()) continue;
-        const resolved = await projectPath(project.path, relativePath, 'typst');
+        const resolved = await workspacePath(
+          workspace.path,
+          relativePath,
+          'typst',
+        );
         const existing = await readFile(resolved, 'utf8');
         const mappedPath =
           relativePath === fromPath
@@ -702,16 +730,17 @@ async function planMovedTypstFiles(
 }
 
 export async function planMergedTypstFiles(
-  project: OpenProject,
+  workspace: OpenWorkspace,
   fromCitekey: string,
   toCitekey: string,
 ): Promise<Array<{ path: string; content: string }>> {
   if (!fromCitekey || !toCitekey || fromCitekey === toCitekey) return [];
-  if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
+  if (!(await fileInfo(join(workspace.path, 'typst')))?.isDirectory())
+    return [];
   const planned: Array<{ path: string; content: string }> = [];
 
   async function walk(prefix: string) {
-    const absolute = join(project.path, prefix);
+    const absolute = join(workspace.path, prefix);
     const entries = await readdir(absolute, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
         if (isMissing(error) || error.code === 'ENOTDIR') return [];
@@ -730,7 +759,11 @@ export async function planMergedTypstFiles(
       ) {
         const info = await fileInfo(join(absolute, name));
         if (!info?.isFile()) continue;
-        const resolved = await projectPath(project.path, relativePath, 'typst');
+        const resolved = await workspacePath(
+          workspace.path,
+          relativePath,
+          'typst',
+        );
         const existing = await readFile(resolved, 'utf8');
         const rewritten = rewriteTypstCitations(
           existing,

@@ -70,16 +70,16 @@ describe('deep-link parser', () => {
 });
 
 describe('main-process CRDT mirror bridge & highlight author attribution', () => {
-  test('openMirror returns null for unsynced projects and syncs two mirrors without NOTE_UPDATED feedback loops', async () => {
+  test('openMirror returns null for unsynced workspaces and syncs two mirrors without NOTE_UPDATED feedback loops', async () => {
     const root = await makeTempDir('ziegel-p3-mirror-');
     const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'paper');
+    const workspacesDir = join(root, 'workspaces');
+    const workspaceDir = join(workspacesDir, 'paper');
     const noteEvents: Array<{ path: string; origin?: string }> = [];
 
     const { manager, authStore, sync } = createSyncHarness(
       registryDir,
-      projectsDir,
+      workspacesDir,
       { endpointOverride: 'http://127.0.0.1:41999' },
       {
         onNoteUpdated: (event) =>
@@ -95,27 +95,27 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
     await sync.setOnline(false);
 
     try {
-      await manager.createProject(projectDir, 'Realtime Paper');
+      await manager.createWorkspace(workspaceDir, 'Realtime Paper');
       await manager.createNote('notes/draft.md', '# Draft\nHello');
-      // Unsynced project -> openMirror returns null
+      // Unsynced workspace -> openMirror returns null
       expect(await sync.openMirror('notes/draft.md')).toBeNull();
       expect(await sync.getHighlightAuthor()).toBeUndefined();
 
-      // Link the project locally via DiskSyncStorage + reopen
-      const storage = new DiskSyncStorage(projectDir);
+      // Link the workspace locally via DiskSyncStorage + reopen
+      const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteProjectId: 'remote-proj-1',
+        remoteWorkspaceId: 'remote-proj-1',
         role: 'owner',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',
       });
-      await manager.closeProject();
-      await manager.openProject(projectDir);
+      await manager.closeWorkspace();
+      await manager.openWorkspace(workspaceDir);
 
       // Signed in + linked -> highlight author attribution works
       const author = await sync.getHighlightAuthor();
       expect(author).toEqual({ id: 'user-ada', name: 'Ada Lovelace' });
-      const localFilePath = join(projectDir, 'highlight.pdf');
+      const localFilePath = join(workspaceDir, 'highlight.pdf');
       await writeFile(localFilePath, '%PDF-1.7\n');
       const source = await manager.addSource({
         localFilePath,
@@ -172,7 +172,10 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       expect(mirrorB.getText('text').toString()).toBe('# Draft\nHello world!');
 
       // Disk file & projected-hashes.json were updated without NOTE_UPDATED feedback loop
-      const onDisk = await readFile(join(projectDir, 'notes/draft.md'), 'utf8');
+      const onDisk = await readFile(
+        join(workspaceDir, 'notes/draft.md'),
+        'utf8',
+      );
       expect(onDisk).toBe('# Draft\nHello world!');
       const hashes = await storage.loadProjectedHashes();
       expect(hashes.files['notes/draft.md']?.docId).toBe(openedA.docId);
@@ -190,7 +193,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
         });
       });
       await writeFile(
-        join(projectDir, 'notes/draft.md'),
+        join(workspaceDir, 'notes/draft.md'),
         '# Draft\nHello world! from disk',
         'utf8',
       );
@@ -215,26 +218,26 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
   test('enforces readOnly for viewer role on openMirror and applyMirrorDelta', async () => {
     const root = await makeTempDir('ziegel-p3-viewer-');
     const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'readonly-paper');
+    const workspacesDir = join(root, 'workspaces');
+    const workspaceDir = join(workspacesDir, 'readonly-paper');
 
-    const { manager, sync } = createSyncHarness(registryDir, projectsDir, {
+    const { manager, sync } = createSyncHarness(registryDir, workspacesDir, {
       endpointOverride: 'http://127.0.0.1:41999',
     });
     await sync.setOnline(false);
 
     try {
-      await manager.createProject(projectDir, 'Viewer Paper');
+      await manager.createWorkspace(workspaceDir, 'Viewer Paper');
       await manager.createNote('notes/view.md', '# View\nLocked');
-      const storage = new DiskSyncStorage(projectDir);
+      const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteProjectId: 'remote-proj-viewer',
+        remoteWorkspaceId: 'remote-proj-viewer',
         role: 'viewer',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',
       });
-      await manager.closeProject();
-      await manager.openProject(projectDir);
+      await manager.closeWorkspace();
+      await manager.openWorkspace(workspaceDir);
 
       const opened = await sync.openMirror('notes/view.md');
       if (!opened) throw new Error('Expected open mirror');
@@ -258,25 +261,25 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
   test('applyMirrorDelta merges concurrent external filesystem edits instead of overwriting them', async () => {
     const root = await makeTempDir('ziegel-p3-mirror-merge-');
     const registryDir = join(root, 'registry');
-    const projectsDir = join(root, 'projects');
-    const projectDir = join(projectsDir, 'paper');
-    const { manager, sync } = createSyncHarness(registryDir, projectsDir, {
+    const workspacesDir = join(root, 'workspaces');
+    const workspaceDir = join(workspacesDir, 'paper');
+    const { manager, sync } = createSyncHarness(registryDir, workspacesDir, {
       endpointOverride: 'http://127.0.0.1:41999',
     });
     await sync.setOnline(false);
 
     try {
-      await manager.createProject(projectDir, 'Concurrent Edit');
+      await manager.createWorkspace(workspaceDir, 'Concurrent Edit');
       await manager.createNote('notes/draft.md', 'Start middle end');
-      const storage = new DiskSyncStorage(projectDir);
+      const storage = new DiskSyncStorage(workspaceDir);
       await storage.saveConfig({
-        remoteProjectId: 'remote-proj-merge',
+        remoteWorkspaceId: 'remote-proj-merge',
         role: 'owner',
         endpointUrl: 'http://127.0.0.1:41999',
         blobPolicy: 'lazy',
       });
-      await manager.closeProject();
-      await manager.openProject(projectDir);
+      await manager.closeWorkspace();
+      await manager.openWorkspace(workspaceDir);
 
       const opened = await sync.openMirror('notes/draft.md');
       if (!opened) throw new Error('Expected open mirror');
@@ -292,13 +295,16 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       // Simulate an external filesystem write right before the mirror flushes
       // (inside the 120ms watcher debounce window).
       await writeFile(
-        join(projectDir, 'notes/draft.md'),
+        join(workspaceDir, 'notes/draft.md'),
         'EXTERNAL Start middle end',
         'utf8',
       );
       await sync.applyMirrorDelta(opened.docId, delta);
 
-      const onDisk = await readFile(join(projectDir, 'notes/draft.md'), 'utf8');
+      const onDisk = await readFile(
+        join(workspaceDir, 'notes/draft.md'),
+        'utf8',
+      );
       expect(onDisk).toBe('EXTERNAL Start middle end MIRROR');
     } finally {
       await sync.dispose();
@@ -583,7 +589,7 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
         ) {
           return new Response(
             JSON.stringify({
-              projectName: 'Skewed',
+              workspaceName: 'Skewed',
               role: 'editor',
               expiresAt,
             }),

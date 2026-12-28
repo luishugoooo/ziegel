@@ -11,13 +11,13 @@ import {
   PROOFREADER_LANGUAGES,
   type ProofreadingChange,
 } from '../shared/proofreading';
-import type { ProjectMutationEvent } from './project-events';
 import type { ProofreaderBundleOptions } from './proofreader-binary';
 import {
   ProofreaderClient,
   type ProofreaderRunner,
 } from './proofreader-client';
 import type { SettingsStore } from './settings-store';
+import type { WorkspaceMutationEvent } from './workspace-events';
 
 export { PROOFREADER_LANGUAGES };
 
@@ -203,7 +203,7 @@ export class SpellcheckService {
       activeLanguages,
       availableLanguages,
       english,
-      projects: current.spellcheckProjects ?? {},
+      workspaces: current.spellcheckWorkspaces ?? {},
       words,
     };
   }
@@ -266,29 +266,29 @@ export class SpellcheckService {
           ),
         };
       }
-      const { projectId, path } =
+      const { workspaceId, path } =
         change.kind === 'words' ? change.scope : change.document;
       if (
         change.kind === 'words' &&
-        projectId === undefined &&
+        workspaceId === undefined &&
         path === undefined
       ) {
         return { spellcheckWords: editWords(current.spellcheckWords, change) };
       }
-      if (!projectId || typeof projectId !== 'string')
-        throw new Error('Missing project.');
-      const projects = current.spellcheckProjects ?? {};
-      const project = Object.hasOwn(projects, projectId)
-        ? projects[projectId]
+      if (!workspaceId || typeof workspaceId !== 'string')
+        throw new Error('Missing workspace.');
+      const workspaces = current.spellcheckWorkspaces ?? {};
+      const workspace = Object.hasOwn(workspaces, workspaceId)
+        ? workspaces[workspaceId]
         : {};
       if (change.kind === 'words' && path === undefined) {
-        project.words = editWords(project.words, change);
+        workspace.words = editWords(workspace.words, change);
       } else {
         if (!path || typeof path !== 'string' || !/^(notes|typst)\//.test(path))
           throw new Error('Missing document.');
-        project.documents ??= {};
-        project.documents[path] ??= {};
-        const doc = project.documents[path];
+        workspace.documents ??= {};
+        workspace.documents[path] ??= {};
+        const doc = workspace.documents[path];
         if (change.kind === 'language') {
           if (
             change.value !== 'auto' &&
@@ -301,12 +301,14 @@ export class SpellcheckService {
           doc.ignored = editWords(doc.ignored, change);
         }
       }
-      return { spellcheckProjects: { ...projects, [projectId]: project } };
+      return {
+        spellcheckWorkspaces: { ...workspaces, [workspaceId]: workspace },
+      };
     });
     return this.emitState();
   }
 
-  async onProjectMutation(event: ProjectMutationEvent) {
+  async onWorkspaceMutation(event: WorkspaceMutationEvent) {
     if (
       event.type !== 'note:moved' &&
       event.type !== 'note:deleted' &&
@@ -317,7 +319,7 @@ export class SpellcheckService {
     let changed = false;
     await this.settings.update((current) => {
       const documents =
-        current.spellcheckProjects?.[event.projectId]?.documents;
+        current.spellcheckWorkspaces?.[event.workspaceId]?.documents;
       if (!documents) return;
       for (const [path, doc] of Object.entries(documents)) {
         if (path !== event.path && !path.startsWith(`${event.path}/`)) continue;
@@ -327,22 +329,22 @@ export class SpellcheckService {
         changed = true;
       }
       return changed
-        ? { spellcheckProjects: current.spellcheckProjects }
+        ? { spellcheckWorkspaces: current.spellcheckWorkspaces }
         : undefined;
     });
     if (changed) await this.emitState();
   }
 
-  async onProjectDeleted(projectId: string) {
-    if (!projectId) return;
+  async onWorkspaceDeleted(workspaceId: string) {
+    if (!workspaceId) return;
     let changed = false;
     await this.settings.update((current) => {
-      const projects = current.spellcheckProjects;
-      if (!projects || !Object.hasOwn(projects, projectId)) return;
-      const next = { ...projects };
-      delete next[projectId];
+      const workspaces = current.spellcheckWorkspaces;
+      if (!workspaces || !Object.hasOwn(workspaces, workspaceId)) return;
+      const next = { ...workspaces };
+      delete next[workspaceId];
       changed = true;
-      return { spellcheckProjects: next };
+      return { spellcheckWorkspaces: next };
     });
     if (changed) await this.emitState();
   }
@@ -395,7 +397,7 @@ export class SpellcheckService {
       }
       return Array.from(bucket);
     };
-    // Keep document/project/academic allowlists in their own capped bucket so a
+    // Keep document/workspace/academic allowlists in their own capped bucket so a
     // large personal dictionary can never crowd them out.
     const documentVocabulary = collectBucket(request.vocabulary);
     const globalVocabulary = collectBucket(current.spellcheckWords);

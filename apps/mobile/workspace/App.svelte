@@ -4,16 +4,16 @@
   import { ChevronRight, Cloud, Folder, Plus } from 'lucide-svelte';
   import type { Session } from '../src/api';
   import { device } from './bridge';
-  import { accountKey, Project, type ProjectRef } from './project';
+  import { accountKey, Workspace, type WorkspaceRef } from './workspace';
   import NameDialog from './NameDialog.svelte';
   import Tool from './Tool.svelte';
-  import Workspace from './Workspace.svelte';
+  import WorkspaceView from './Workspace.svelte';
   import Login from './Login.svelte';
 
-  let local = $state.raw<ProjectRef[]>([]);
-  let hosted = $state.raw<ProjectRef[]>([]);
+  let local = $state.raw<WorkspaceRef[]>([]);
+  let hosted = $state.raw<WorkspaceRef[]>([]);
   let session = $state.raw<Session | null>(null);
-  let project = $state.raw<Project>();
+  let workspace = $state.raw<Workspace>();
   let dialog = $state.raw('');
   let error = $state.raw('');
   let busy = $state.raw(true);
@@ -45,12 +45,12 @@
       if (cancelled) return;
       hosted = JSON.parse(cache ?? '[]');
       try {
-        const list = await device.projects();
+        const list = await device.workspaces();
         if (cancelled) return;
         hosted = list;
         await device.write('home', [[key, JSON.stringify(list)]]);
       } catch {
-        if (!cancelled) error = 'Could not refresh projects. Saved projects are available offline.';
+        if (!cancelled) error = 'Could not refresh workspaces. Saved workspaces are available offline.';
       }
     }
     void load();
@@ -58,25 +58,25 @@
       cancelled = true;
     };
   });
-  async function open(ref: ProjectRef, remote = false, create = false) {
+  async function open(ref: WorkspaceRef, remote = false, create = false) {
     busy = true;
     error = '';
     try {
-      const p = new Project(ref, remote ? session : null, device);
+      const p = new Workspace(ref, remote ? session : null, device);
       await p.open(create);
       if (create) {
         const next = [ref, ...local];
         await device.write('home', [['local', JSON.stringify(next)]]);
         local = next;
       }
-      project = p;
+      workspace = p;
     } finally {
       busy = false;
     }
   }
 </script>
 
-{#snippet list(refs: ProjectRef[], remote: boolean)}
+{#snippet list(refs: WorkspaceRef[], remote: boolean)}
   {#each refs as ref (ref.id)}
     <button type="button" class="entry" disabled={busy} onclick={() => open(ref, remote)}>
       {#if remote}
@@ -95,12 +95,12 @@
     {error}
   </button>
 {/if}
-{#if project}
-  <Workspace
-    {project}
+{#if workspace}
+  <WorkspaceView
+    {workspace}
     exit={() => {
-      project?.close();
-      project = undefined;
+      workspace?.close();
+      workspace = undefined;
     }}
   />
 {:else}
@@ -110,7 +110,7 @@
       Ziegel
     </h1>
     <header>
-      <strong>Synced projects</strong>
+      <strong>Synced workspaces</strong>
       {#if session}
         <button
           type="button"
@@ -133,18 +133,18 @@
     {@render list(hosted, true)}
     <header>
       <strong>On this device</strong>
-      <Tool label="New project" icon={Plus} disabled={busy} onclick={() => (dialog = 'create')} />
+      <Tool label="New workspace" icon={Plus} disabled={busy} onclick={() => (dialog = 'create')} />
     </header>
     {@render list(local, false)}
     {#if !local.length}
       <button type="button" disabled={busy} class="entry" onclick={() => (dialog = 'create')}>
         <Folder size={19} />
-        Create a local project
+        Create a local workspace
       </button>
     {/if}
     {#if dialog === 'create'}
       <NameDialog
-        title="New project"
+        title="New workspace"
         close={() => (dialog = '')}
         save={(name) => void open({ id: crypto.randomUUID(), name }, false, true)}
       />

@@ -48,7 +48,7 @@ const titleInput = element<HTMLInputElement>('title-input');
 const editTitle = element<HTMLButtonElement>('edit-title');
 const sourceMeta = element('source-meta');
 const matchNote = element('match-note');
-const project = element<HTMLSelectElement>('project');
+const workspace = element<HTMLSelectElement>('workspace');
 const collection = element<HTMLSelectElement>('collection');
 const pdfOption = element('pdf-option');
 const attachPdf = element<HTMLInputElement>('attach-pdf');
@@ -239,7 +239,8 @@ function showPage(detection: PageDetection): void {
 
 function updateCollections(preferred = ''): void {
   const collections =
-    status?.projects.find(({ id }) => id === project.value)?.collections ?? [];
+    status?.workspaces.find(({ id }) => id === workspace.value)?.collections ??
+    [];
   collection.replaceChildren(
     new Option('None', ''),
     ...collections.map(({ id, name }) => new Option(name, id)),
@@ -249,7 +250,7 @@ function updateCollections(preferred = ''): void {
   updateSaveState();
 }
 
-project.addEventListener('change', () => {
+workspace.addEventListener('change', () => {
   setError(saveError);
   updateCollections();
   void refreshMatch();
@@ -263,10 +264,10 @@ collection.addEventListener('change', () => {
   updateSaveState();
 });
 
-async function refreshMatch(allowProjectSwitch = false): Promise<void> {
+async function refreshMatch(allowWorkspaceSwitch = false): Promise<void> {
   const requestId = ++matchRequest;
   match = undefined;
-  if (!page || !status || !project.value) {
+  if (!page || !status || !workspace.value) {
     matching = false;
     updateSaveState();
     return;
@@ -276,7 +277,7 @@ async function refreshMatch(allowProjectSwitch = false): Promise<void> {
   const response = await sendPopupMessage({
     type: 'ZIEGEL_MATCH_SOURCE',
     payload: {
-      projectId: allowProjectSwitch ? undefined : project.value,
+      workspaceId: allowWorkspaceSwitch ? undefined : workspace.value,
       source: {
         ...page.source,
         title: titleInput.value.trim() || page.source.title,
@@ -288,35 +289,35 @@ async function refreshMatch(allowProjectSwitch = false): Promise<void> {
   matching = false;
   match = response?.ok ? response : undefined;
   if (
-    allowProjectSwitch &&
+    allowWorkspaceSwitch &&
     match?.pendingJob &&
-    match.pendingJob.projectId !== project.value &&
-    status.projects.some((p) => p.id === match?.pendingJob?.projectId)
+    match.pendingJob.workspaceId !== workspace.value &&
+    status.workspaces.some((p) => p.id === match?.pendingJob?.workspaceId)
   ) {
-    project.value = match.pendingJob.projectId;
+    workspace.value = match.pendingJob.workspaceId;
     updateCollections();
   }
   updateSaveState();
 }
 
-function showProjects(): void {
-  const previousProject = project.value;
+function showWorkspaces(): void {
+  const previousWorkspace = workspace.value;
   const previousCollection = collection.value;
-  const projects = status?.projects ?? [];
-  project.replaceChildren(
-    ...(projects.length
-      ? projects.map(({ id, name }) => new Option(name, id))
-      : [new Option('No projects', '')]),
+  const workspaces = status?.workspaces ?? [];
+  workspace.replaceChildren(
+    ...(workspaces.length
+      ? workspaces.map(({ id, name }) => new Option(name, id))
+      : [new Option('No workspaces', '')]),
   );
-  const selected = [previousProject, status?.activeProjectId].find((id) =>
-    projects.some((entry) => entry.id === id),
+  const selected = [previousWorkspace, status?.activeWorkspaceId].find((id) =>
+    workspaces.some((entry) => entry.id === id),
   );
-  if (selected) project.value = selected;
+  if (selected) workspace.value = selected;
   updateCollections(
-    project.value === previousProject ? previousCollection : '',
+    workspace.value === previousWorkspace ? previousCollection : '',
   );
-  if (!projects.length)
-    setError(saveError, 'Create a project in Ziegel to save sources.');
+  if (!workspaces.length)
+    setError(saveError, 'Create a workspace in Ziegel to save sources.');
 }
 
 async function refreshStatus(): Promise<void> {
@@ -347,9 +348,9 @@ async function refreshStatus(): Promise<void> {
   }
   unavailable.hidden = Boolean(page);
   if (!page) return;
-  showProjects();
+  showWorkspaces();
   sourceForm.hidden = false;
-  await refreshMatch(project.value === status.activeProjectId);
+  await refreshMatch(workspace.value === status.activeWorkspaceId);
 }
 
 retry.addEventListener('click', async () => {
@@ -410,19 +411,19 @@ function updateSaveState(): void {
     matchNote.textContent = `Waiting for PDF · “${match.pendingJob.title}”`;
     matchNote.hidden = false;
   } else if (existingWithoutAttachment && match?.source) {
-    matchNote.textContent = `In project (no attachment) · ${match.source.title}`;
+    matchNote.textContent = `In workspace (no attachment) · ${match.source.title}`;
     matchNote.hidden = false;
   } else if (existingWithAttachment) {
-    matchNote.textContent = 'Already in project';
+    matchNote.textContent = 'Already in workspace';
     matchNote.hidden = false;
   } else {
     matchNote.textContent = '';
     matchNote.hidden = true;
   }
 
-  project.disabled = locked || !project.value;
+  workspace.disabled = locked || !workspace.value;
   collection.disabled =
-    locked || !project.value || collection.options.length < 2;
+    locked || !workspace.value || collection.options.length < 2;
   editTitle.disabled = locked;
   titleInput.disabled = locked || Boolean(titleInput.hidden);
   const files = match?.source?.attachments ?? [];
@@ -444,7 +445,7 @@ function updateSaveState(): void {
   save.disabled =
     locked ||
     matching ||
-    !project.value ||
+    !workspace.value ||
     (existingWithAttachment && !addingNewCollection && !hasPdf && !hasSnapshot);
   save.setAttribute('aria-busy', String(busy));
   save.hidden = saveState === 'saved';
@@ -457,7 +458,7 @@ function updateSaveState(): void {
     : existingWithAttachment && !hasPdf && !hasSnapshot
       ? addingNewCollection
         ? 'Add to collection'
-        : 'Already in project'
+        : 'Already in workspace'
       : existingWithoutAttachment || existingWithAttachment
         ? hasPdf && hasSnapshot
           ? 'Attach both'
@@ -473,7 +474,8 @@ function updateSaveState(): void {
 
 sourceForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!page || save.disabled || saveState !== 'ready' || !project.value) return;
+  if (!page || save.disabled || saveState !== 'ready' || !workspace.value)
+    return;
   const title = titleInput.value.trim();
   if (!title) {
     setError(saveError, 'Enter a title for this source.');
@@ -490,7 +492,7 @@ sourceForm.addEventListener('submit', async (event) => {
   const targetSourceId = match?.source?.id;
   const pendingJobId = match?.pendingJob?.jobId;
   const payload: ConnectorImportPayload = {
-    projectId: project.value,
+    workspaceId: workspace.value,
     collectionId: collection.value || undefined,
     ...(targetSourceId ? { targetSourceId } : {}),
     ...(pendingJobId ? { pendingJobId } : {}),
@@ -512,7 +514,7 @@ sourceForm.addEventListener('submit', async (event) => {
   if (result?.ok) {
     saveState = 'saved';
     saved.href = buildSourceLink(result.source.id, {
-      projectId: result.projectId,
+      workspaceId: result.workspaceId,
     });
     const pdfUnavailable = wantsPdf && result.attachedKind !== 'pdf';
     const snapshot =
@@ -522,7 +524,7 @@ sourceForm.addEventListener('submit', async (event) => {
             payload: {
               ...payload,
               targetSourceId: result.source.id,
-              projectId: result.projectId,
+              workspaceId: result.workspaceId,
               pendingJobId: undefined,
               pdfUrl: undefined,
               pdfFallbackUrls: undefined,
@@ -557,7 +559,7 @@ sourceForm.addEventListener('submit', async (event) => {
           : 'PDF and snapshot saved · Open in Ziegel';
       else if (pdfUnavailable) label.textContent = 'Saved · PDF unavailable';
       else if (result.status === 'duplicate')
-        label.textContent = 'Already in project · Open in Ziegel';
+        label.textContent = 'Already in workspace · Open in Ziegel';
       else if (wantsSnapshot)
         label.textContent = 'Snapshot saved · Open in Ziegel';
       else if (result.status === 'upgraded' && wantsPdf)
@@ -596,7 +598,7 @@ snapshotFallback.addEventListener('click', async () => {
   if (result?.ok && result.attachedKind) {
     fallbackPayload = undefined;
     saved.href = buildSourceLink(result.source.id, {
-      projectId: result.projectId,
+      workspaceId: result.workspaceId,
     });
     const label = saved.querySelector('span');
     if (label)

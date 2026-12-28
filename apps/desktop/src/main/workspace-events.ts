@@ -1,32 +1,32 @@
-import type { FileChange } from './project-files';
+import type { FileChange } from './workspace-files';
 
-export type { ProjectChangeEvent } from '../shared/ipc';
+export type { WorkspaceChangeEvent } from '../shared/ipc';
 
 import type {
   Collection,
-  ProjectData,
   SourceItem,
   TypstEntryKind,
+  WorkspaceData,
 } from '@ziegel/shared';
-import type { ProjectMutationOrigin, TypstImportItem } from '../shared/ipc';
+import type { TypstImportItem, WorkspaceMutationOrigin } from '../shared/ipc';
 
-export type { ProjectMutationOrigin };
+export type { WorkspaceMutationOrigin };
 
-export interface ProjectMutationBase {
-  projectId: string;
-  projectPath: string;
+export interface WorkspaceMutationBase {
+  workspaceId: string;
+  workspacePath: string;
 }
 
-export type ProjectMutationPayload =
+export type WorkspaceMutationPayload =
   | {
-      type: 'project:activated';
-      data: ProjectData;
+      type: 'workspace:activated';
+      data: WorkspaceData;
     }
   | {
-      type: 'project:closed';
+      type: 'workspace:closed';
     }
   | {
-      type: 'project:renamed';
+      type: 'workspace:renamed';
       name: string;
     }
   | {
@@ -114,14 +114,15 @@ export type ProjectMutationPayload =
       items: TypstImportItem[];
     }
   | {
-      type: 'project:bulkImported';
+      type: 'workspace:bulkImported';
       notes: Array<{ path: string; content: string }>;
     };
 
-export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
+export type WorkspaceMutationEvent = WorkspaceMutationBase &
+  WorkspaceMutationPayload;
 
-export interface ProjectCommand extends ProjectMutationBase {
-  mutations: ProjectMutationPayload[];
+export interface WorkspaceCommand extends WorkspaceMutationBase {
+  mutations: WorkspaceMutationPayload[];
   files: FileChange[];
   upsertedSources: SourceItem[];
   previousSources: ReadonlyMap<string, SourceItem>;
@@ -129,33 +130,33 @@ export interface ProjectCommand extends ProjectMutationBase {
   metadataChanged: boolean;
 }
 
-/** Commit authorities run inside the project queue and cannot enter it again. */
-export interface ProjectMutationObserver {
-  commit?: (command: ProjectCommand, data: ProjectData) => Promise<boolean>;
+/** Commit authorities run inside the workspace queue and cannot enter it again. */
+export interface WorkspaceMutationObserver {
+  commit?: (command: WorkspaceCommand, data: WorkspaceData) => Promise<boolean>;
   ensureAttachmentAvailable?: (
-    projectPath: string,
+    workspacePath: string,
     attachmentPath: string,
   ) => Promise<void>;
-  assertWritable?: (projectId: string, projectPath: string) => void;
-  /** Runs in the serialized queue before opening reads the project files. */
-  onProjectOpening?: (context: {
-    projectId?: string;
-    projectPath: string;
-    currentData?: ProjectData;
+  assertWritable?: (workspaceId: string, workspacePath: string) => void;
+  /** Runs in the serialized queue before opening reads the workspace files. */
+  onWorkspaceOpening?: (context: {
+    workspaceId?: string;
+    workspacePath: string;
+    currentData?: WorkspaceData;
   }) =>
     | undefined
-    | { data?: ProjectData }
-    | Promise<undefined | { data?: ProjectData }>;
-  onProjectMutation?: (
-    event: ProjectMutationEvent,
-    data: ProjectData,
+    | { data?: WorkspaceData }
+    | Promise<undefined | { data?: WorkspaceData }>;
+  onWorkspaceMutation?: (
+    event: WorkspaceMutationEvent,
+    data: WorkspaceData,
   ) => void | Promise<void>;
-  onProjectDeleted?: (projectId: string) => void | Promise<void>;
+  onWorkspaceDeleted?: (workspaceId: string) => void | Promise<void>;
 }
 
 export interface SyncProjectionUpdate {
   changedSourceIds?: ReadonlySet<string>;
-  data?: ProjectData;
+  data?: WorkspaceData;
   reloadFromDisk?: boolean;
   updatedNotes?: Array<{ path: string; content: string | null }>;
   /** Note paths whose summary cache should be invalidated without emitting NOTE_UPDATED. */

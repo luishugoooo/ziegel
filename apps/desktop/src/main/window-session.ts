@@ -8,7 +8,7 @@ const minWindowWidth = 760;
 const minWindowHeight = 640;
 
 interface Session {
-  projectId?: string | null;
+  workspaceId?: string | null;
   bounds?: Rectangle;
   maximized?: boolean;
 }
@@ -25,9 +25,10 @@ export class WindowSession {
       );
       const bounds = stored?.bounds;
       this.state = {
-        projectId:
-          typeof stored?.projectId === 'string' || stored?.projectId === null
-            ? stored.projectId
+        workspaceId:
+          typeof stored?.workspaceId === 'string' ||
+          stored?.workspaceId === null
+            ? stored.workspaceId
             : undefined,
         bounds:
           bounds &&
@@ -45,8 +46,8 @@ export class WindowSession {
     }
   }
 
-  get projectId() {
-    return this.state.projectId;
+  get workspaceId() {
+    return this.state.workspaceId;
   }
 
   get maximized() {
@@ -86,8 +87,8 @@ export class WindowSession {
     };
   }
 
-  setProject(projectId: string | null) {
-    if (this.state.projectId !== projectId) this.save({ projectId });
+  setWorkspace(workspaceId: string | null) {
+    if (this.state.workspaceId !== workspaceId) this.save({ workspaceId });
   }
 
   setWindow(bounds: Rectangle, maximized: boolean) {

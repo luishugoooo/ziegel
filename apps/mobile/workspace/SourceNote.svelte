@@ -1,17 +1,17 @@
 <script lang="ts">
   import { type SourceItem } from '@ziegel/shared';
 
-  import { type Project } from './project';
+  import { type Workspace } from './workspace';
   import Dialog from './Dialog.svelte';
 
   let {
     source,
-    project,
+    workspace,
     close,
     show,
   }: {
     source: SourceItem;
-    project: Project;
+    workspace: Workspace;
     close: () => void;
     show: (id: string) => void;
   } = $props();
@@ -25,7 +25,7 @@
       const title = String(form.get('title')).trim();
       if (!title) return;
       show(
-        project.createNote(title, {
+        workspace.createNote(title, {
           source,
           citation: form.has('citation'),
           highlights: form.has('highlights'),

@@ -353,7 +353,7 @@ it('ticks without reading storage and reacts immediately to suppression changes'
   let samples = 0;
   const stop = startAutoReadTracking({
     kind: 'pdf',
-    projectId: 'ticks',
+    workspaceId: 'ticks',
     readerKey: 'reader',
     sourceId: 'src',
     targets: [],

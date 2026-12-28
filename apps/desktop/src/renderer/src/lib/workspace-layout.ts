@@ -1,5 +1,5 @@
 import { sourceAttachments } from '@ziegel/shared';
-import type { ProjectSnapshot } from '../../../shared/ipc';
+import type { WorkspaceSnapshot } from '../../../shared/ipc';
 import { isTypstImageAsset } from './typst-tree';
 
 export const MIN_PANE_WIDTH = 320;
@@ -370,8 +370,8 @@ interface PersistedWorkspaceLayout {
   focusedPaneId: PaneId;
 }
 
-function storageKey(projectId: string) {
-  return `ziegel:workspace:v2:${projectId}`;
+function storageKey(workspaceId: string) {
+  return `ziegel:workspace:v2:${workspaceId}`;
 }
 
 function persistPane(pane: Pane): PersistedPane {
@@ -386,7 +386,7 @@ function persistPane(pane: Pane): PersistedPane {
 }
 
 export function saveWorkspaceLayout(
-  projectId: string,
+  workspaceId: string,
   panes: Pane[],
   focusedPaneId: PaneId,
 ) {
@@ -395,7 +395,7 @@ export function saveWorkspaceLayout(
       panes: panes.map(persistPane),
       focusedPaneId,
     };
-    localStorage.setItem(storageKey(projectId), JSON.stringify(layout));
+    localStorage.setItem(storageKey(workspaceId), JSON.stringify(layout));
   } catch {
     // The workspace remains usable when storage is unavailable.
   }
@@ -408,11 +408,11 @@ export interface LoadedWorkspaceLayout {
 }
 
 export function loadWorkspaceLayout(
-  snapshot: ProjectSnapshot,
+  snapshot: WorkspaceSnapshot,
   options?: { includeGraph?: boolean },
 ): LoadedWorkspaceLayout | undefined {
   try {
-    const stored = localStorage.getItem(storageKey(snapshot.project.meta.id));
+    const stored = localStorage.getItem(storageKey(snapshot.workspace.meta.id));
     if (!stored) return;
     const layout = JSON.parse(stored) as PersistedWorkspaceLayout | null;
     if (!layout || typeof layout !== 'object' || !Array.isArray(layout.panes)) {
@@ -422,7 +422,7 @@ export function loadWorkspaceLayout(
     const available: Tab[] = [
       { kind: 'library' },
       ...(options?.includeGraph === false ? [] : [{ kind: 'graph' as const }]),
-      ...snapshot.project.sources.flatMap<Tab>((source) => [
+      ...snapshot.workspace.sources.flatMap<Tab>((source) => [
         ...sourceAttachments(source).map<Tab>((file) => ({
           kind: 'reader',
           sourceId: source.id,

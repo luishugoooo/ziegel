@@ -33,7 +33,7 @@
   let busy = $state(false);
   let deleting = $state(false);
   const fields = Object.entries(filterFields).map(([value, label]) => ({ value, label }));
-  const collections = $derived(collectionOptions(workbench.project.collections, 'All collections'));
+  const collections = $derived(collectionOptions(workbench.workspace.collections, 'All collections'));
   const complete = $derived(
     draft.rules.every((rule) => ['empty', 'present'].includes(rule.operator) || rule.value.trim()),
   );
@@ -89,7 +89,7 @@
   {busy}
 >
   {#if deleting}
-    <p>Delete “{saved?.name}”? All sources will stay in the project.</p>
+    <p>Delete “{saved?.name}”? All sources will stay in the workspace.</p>
     <div class="flex justify-end gap-2">
       <Button onclick={() => (deleting = false)}>Cancel</Button><Button
         variant="destructive"

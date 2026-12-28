@@ -11,13 +11,10 @@ import {
   generateBibtex,
   generateRis,
   highlightsInReadingOrder,
-  isManagedProjectAgentsMd,
+  isManagedWorkspaceAgentsMd,
   isSmartCollection,
   noteFromSourceMarkdown,
   operatorsFor,
-  PROJECT_AGENTS_MD,
-  type ProjectData,
-  ProjectSearchIndex,
   pdfPageLabel,
   type SearchHit,
   type SmartCollection,
@@ -26,8 +23,11 @@ import {
   sourceAttachments,
   sourceTypeLabels,
   toCslItem,
+  WORKSPACE_AGENTS_MD,
+  type WorkspaceData,
+  WorkspaceSearchIndex,
 } from '@ziegel/shared/cli';
-import { projectPath } from '@ziegel/shared/project-files';
+import { workspacePath } from '@ziegel/shared/workspace-files';
 import {
   booleanFlag,
   intFlag,
@@ -54,14 +54,6 @@ import {
   parseHighlightRectFlag,
 } from './pdf-anchor';
 import {
-  acquireProjectLock,
-  assertStandaloneProjectWritable,
-  atomicWrite,
-  canonicalProjectRoot,
-  findNearestProjectRoot,
-  validateNoteRelativePath,
-} from './project-fs';
-import {
   evaluateSmartCollection,
   filterSources,
   formatSourceAuthors,
@@ -79,7 +71,15 @@ import {
   type CliIo,
   type GlobalOptions,
 } from './types';
-import type { ProjectWorkspace } from './workspace';
+import type { Workspace } from './workspace';
+import {
+  acquireWorkspaceLock,
+  assertStandaloneWorkspaceWritable,
+  atomicWrite,
+  canonicalWorkspaceRoot,
+  findNearestWorkspaceRoot,
+  validateNoteRelativePath,
+} from './workspace-fs';
 
 export { runCiteCommand, runCreateCommand, runTagsCommand } from './library';
 
@@ -129,26 +129,32 @@ export async function runInitCommand(
   const printOnly =
     booleanFlag(parsed, 'stdout') || booleanFlag(parsed, 'print');
   if (printOnly) {
-    emit(io, globals, { content: PROJECT_AGENTS_MD }, () => PROJECT_AGENTS_MD);
+    emit(
+      io,
+      globals,
+      { content: WORKSPACE_AGENTS_MD },
+      () => WORKSPACE_AGENTS_MD,
+    );
     return;
   }
 
-  const explicitProject = globals.project ?? io.env.ZIEGEL_PROJECT?.trim();
-  const root = explicitProject
-    ? await canonicalProjectRoot(resolve(io.cwd, explicitProject))
-    : await findNearestProjectRoot(io.cwd);
+  const explicitWorkspace =
+    globals.workspace ?? io.env.ZIEGEL_WORKSPACE?.trim();
+  const root = explicitWorkspace
+    ? await canonicalWorkspaceRoot(resolve(io.cwd, explicitWorkspace))
+    : await findNearestWorkspaceRoot(io.cwd);
   if (!root) {
     throw new CliError(
-      'No Ziegel project found in this directory or any parent directory. Pass --project <path> or --stdout.',
+      'No Ziegel workspace found in this directory or any parent directory. Pass --workspace <path> or --stdout.',
       1,
-      'PROJECT_NOT_FOUND',
+      'WORKSPACE_NOT_FOUND',
     );
   }
 
-  const releaseLock = await acquireProjectLock(root);
+  const releaseLock = await acquireWorkspaceLock(root);
   try {
-    await assertStandaloneProjectWritable(root);
-    const agentsPath = await projectPath(root, 'AGENTS.md');
+    await assertStandaloneWorkspaceWritable(root);
+    const agentsPath = await workspacePath(root, 'AGENTS.md');
     let existing: string | undefined;
     try {
       existing = await readFile(agentsPath, 'utf8');
@@ -157,14 +163,14 @@ export async function runInitCommand(
     }
 
     if (existing !== undefined) {
-      if (!isManagedProjectAgentsMd(existing) && !globals.force) {
+      if (!isManagedWorkspaceAgentsMd(existing) && !globals.force) {
         throw new CliError(
           `A custom AGENTS.md already exists at ${agentsPath}. Pass --force to overwrite it.`,
           1,
           'AGENTS_MD_EXISTS',
         );
       }
-      if (existing === PROJECT_AGENTS_MD) {
+      if (existing === WORKSPACE_AGENTS_MD) {
         emit(
           io,
           globals,
@@ -175,7 +181,7 @@ export async function runInitCommand(
       }
     }
 
-    await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+    await atomicWrite(agentsPath, WORKSPACE_AGENTS_MD);
     const status = existing === undefined ? 'created' : 'updated';
     emit(
       io,
@@ -192,7 +198,7 @@ export async function runStatusCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   noPositionals(parseCommandArgs(args, {}));
   const { data, notes } = await workspace.load();
@@ -206,10 +212,10 @@ export async function runStatusCommand(
       ? { bridgeUrl: workspace.bridgeConfig.url }
       : {}),
     ...(workspace.forcedStandalone ? { forcedStandalone: true } : {}),
-    project: {
+    workspace: {
       id: data.meta.id,
       name: data.meta.name,
-      path: workspace.projectPath,
+      path: workspace.workspacePath,
       updatedAt: data.meta.updatedAt,
     },
     counts: {
@@ -230,8 +236,8 @@ export async function runStatusCommand(
           ? 'standalone (--force)'
           : 'standalone';
     return [
-      `Project:           ${data.meta.name} (${data.meta.id})`,
-      `Path:              ${workspace.projectPath}`,
+      `Workspace:           ${data.meta.name} (${data.meta.id})`,
+      `Path:              ${workspace.workspacePath}`,
       `Mode:              ${modeDetail}`,
       `Sources:           ${payload.counts.sources}`,
       `Highlights:        ${payload.counts.highlights}`,
@@ -248,7 +254,7 @@ export async function runSourcesCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
 
@@ -787,7 +793,7 @@ export async function runHighlightsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
 
@@ -1125,7 +1131,7 @@ function parseExplicitRule(raw: string): FilterRule {
 
 function buildRulesFromFlags(
   parsed: ParsedArgs,
-  project: ProjectData,
+  workspace: WorkspaceData,
 ): { rules: FilterRule[]; hasRuleFlags: boolean } {
   const rules: FilterRule[] = [];
   for (const tag of stringListFlag(parsed, 'tag')) {
@@ -1179,7 +1185,7 @@ function buildRulesFromFlags(
   for (const rawRule of stringListFlag(parsed, 'rule')) {
     const rule = parseExplicitRule(rawRule);
     if (rule.field === 'collection' && rule.value) {
-      rule.value = resolveCollection(project.collections, rule.value).id;
+      rule.value = resolveCollection(workspace.collections, rule.value).id;
     }
     rules.push(rule);
   }
@@ -1222,7 +1228,7 @@ export async function runSmartCollectionsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
 
@@ -1450,7 +1456,7 @@ export async function runCollectionsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
 
@@ -1586,7 +1592,7 @@ export async function runCollectionsCommand(
   throw new CliError(`Unknown collections subcommand: ${action}`, 2);
 }
 
-function validateEmbeds(data: ProjectData, ids: string[]) {
+function validateEmbeds(data: WorkspaceData, ids: string[]) {
   for (const id of ids)
     if (!data.sources.some((s) => s.highlights.some((h) => h.id === id)))
       throw new CliError(
@@ -1600,7 +1606,7 @@ export async function runNotesCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
 
@@ -1771,7 +1777,7 @@ export async function runSearchCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const parsed = parseCommandArgs(args, {
     zone: { type: 'string', short: 'z', multiple: true },
@@ -1829,7 +1835,7 @@ export async function runSearchCommand(
     ...scope,
     readerKey: workspace.readActor,
   }).filter((s) => !requested || s.id === requested.id);
-  const index = new ProjectSearchIndex();
+  const index = new WorkspaceSearchIndex();
   const warnings: string[] = [];
   const files = new Map<string, { source: SourceItem; hash?: string }>();
   const includePdf =
@@ -1948,7 +1954,7 @@ export async function runBibCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ): Promise<void> {
   const parsed = parseCommandArgs(args, {
     write: { type: 'boolean', short: 'w' },
@@ -1995,7 +2001,7 @@ export async function runBibCommand(
     {
       mode: workspace.mode,
       written: write,
-      path: join(workspace.projectPath, 'references.bib'),
+      path: join(workspace.workspacePath, 'references.bib'),
       bibtex,
     },
     () => bibtex,

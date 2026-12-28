@@ -13,12 +13,12 @@ import {
 } from '@ziegel-app/sync-protocol';
 import {
   highlight,
-  project,
   source,
+  workspace,
 } from '../../../packages/sync-core/test/data';
 import type { Device, Row } from '../src/api';
 import { appendInkPoint, hit, rotate, turnRect } from '../workspace/geometry';
-import { Project, pinnedSources } from '../workspace/project';
+import { pinnedSources, Workspace } from '../workspace/workspace';
 
 async function until(check: () => boolean) {
   const start = Date.now();
@@ -65,7 +65,7 @@ function memory() {
     },
   };
 }
-const ref = { id: 'project', name: 'Test' };
+const ref = { id: 'workspace', name: 'Test' };
 const session = {
   origin: 'https://test.invalid',
   user: { id: 'me', email: 'me@example.org', name: 'Me' },
@@ -73,11 +73,11 @@ const session = {
 const file = { hash: 'a'.repeat(64), size: 1234, name: 'Example.pdf' };
 test('local PDF, collection, annotation and note survive restart and a failed atomic save', async () => {
   const { device, capacity, writes } = memory();
-  const p = new Project(ref, null, device, () => {});
+  const p = new Workspace(ref, null, device, () => {});
   await p.open(true);
   const collection = p.collection('Papers');
   const id = p.importPdf(file, collection);
-  const s = p.projection?.project.sources[0];
+  const s = p.projection?.workspace.sources[0];
   if (!s || !p.projection) throw new Error('No source');
   expect(pinnedSources(p.projection, [`collection:${collection}`])).toEqual([
     s,
@@ -86,7 +86,7 @@ test('local PDF, collection, annotation and note survive restart and a failed at
   p.highlight(s, { ...highlight, sourceId: id });
   await until(() => !p.saving);
   expect(p.noteEntries).toHaveLength(0);
-  const updated = p.projection.project.sources[0];
+  const updated = p.projection.workspace.sources[0];
   capacity(false);
   const noteId = p.createNote('Reader notes', {
     source: updated,
@@ -100,10 +100,10 @@ test('local PDF, collection, annotation and note survive restart and a failed at
   await until(() => !p.saving);
   expect(writes.at(-1)).toHaveLength(2);
   p.close();
-  const restored = new Project(ref, null, device, () => {});
+  const restored = new Workspace(ref, null, device, () => {});
   await restored.open();
   await restored.openNote(noteId);
-  const saved = restored.projection?.project.sources[0];
+  const saved = restored.projection?.workspace.sources[0];
   if (!saved) throw new Error('Missing PDF');
   expect(saved.highlights[0].text).toBe(highlight.text);
   expect(saved.collectionIds).toEqual([collection]);
@@ -116,10 +116,10 @@ test('local PDF, collection, annotation and note survive restart and a failed at
   );
   expect(note?.text.toString()).toContain('# Reader notes');
   expect(note?.text.toString()).toContain(`[@${saved.citekey}]`);
-  expect(restored.projection?.project.sources[0].attachments[0]?.sha256).toBe(
+  expect(restored.projection?.workspace.sources[0].attachments[0]?.sha256).toBe(
     file.hash,
   );
-  expect(restored.projection?.project.sources[0].collectionIds).toEqual([]);
+  expect(restored.projection?.workspace.sources[0].collectionIds).toEqual([]);
   const other = restored.createNote('Synthesis');
   restored.embed(other, saved.highlights[0]);
   const synthesis = restored.notes.get(other);
@@ -129,14 +129,14 @@ test('local PDF, collection, annotation and note survive restart and a failed at
     ...saved.highlights[0],
     annotation: 'New comment',
   });
-  expect(restored.projection?.project.sources[0].highlights[0].annotation).toBe(
-    'New comment',
-  );
+  expect(
+    restored.projection?.workspace.sources[0].highlights[0].annotation,
+  ).toBe('New comment');
   expect([note, synthesis].map((doc) => doc?.text.toString())).toEqual(before);
   restored.highlight(saved, saved.highlights[0], true);
   // Deletion leaves an unresolved reference, preserving independent note text.
   expect(note?.text.toString()).toContain('![[hl:highlight]]');
-  expect(restored.projection?.project.sources[0].highlights).toHaveLength(0);
+  expect(restored.projection?.workspace.sources[0].highlights).toHaveLength(0);
   await until(() => !restored.saving);
   restored.close();
 });
@@ -144,7 +144,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   const { device } = memory();
   const desktop = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [
         source('a', {
           attachments: [
@@ -169,7 +169,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   );
   const text = new TextCrdtDoc('note');
   text.text.insert(0, '# Desktop\n');
-  const replica = new Project(ref, session, device, () => {});
+  const replica = new Workspace(ref, session, device, () => {});
   for (const doc of [desktop, text])
     await replica.storage.saveDocument(ref.id, doc.docId, {
       seq: 1,
@@ -178,7 +178,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
     });
   await replica.open();
   await replica.openNote('note');
-  const paper = replica.projection?.project.sources[0];
+  const paper = replica.projection?.workspace.sources[0];
   if (!paper) throw new Error('Missing paper');
   replica.highlight(paper, highlight);
   const received: string[] = [];
@@ -229,7 +229,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
             loroFormatVersion: 1,
             historyGeneration: 'history',
             role: 'editor',
-            projectId: ref.id,
+            workspaceId: ref.id,
             serverTime: 1,
             limits: { maxFrameBytes: 1000000, maxBlobBytes: 1000000 },
           });
@@ -262,7 +262,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
     },
   });
   device.socket = async () => `ws://127.0.0.1:${server.port}`;
-  const restored = new Project(ref, session, device, () => {});
+  const restored = new Workspace(ref, session, device, () => {});
   const unwatch = restored.watchNote('note', (value) => received.push(value));
   try {
     await restored.open();
@@ -270,7 +270,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
     await until(
       () => restored.role === 'viewer' && restored.storage.pending.size === 0,
     );
-    expect(projectMetadata(desktop).project.sources[0].highlights).toEqual([
+    expect(projectMetadata(desktop).workspace.sources[0].highlights).toEqual([
       highlight,
     ]);
     expect(text.text.toString()).toContain('![[hl:highlight]]');
@@ -298,7 +298,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
 });
 test('desktop note identities, edited titles and image assets survive a restart', async () => {
   const { device } = memory();
-  const p = new Project(ref, null, device, () => {});
+  const p = new Workspace(ref, null, device, () => {});
   await p.open(true);
   const id = p.createNote('Old title');
   const note = p.notes.get(id);
@@ -318,7 +318,7 @@ test('desktop note identities, edited titles and image assets survive a restart'
   expect(other).not.toBe(path);
   await until(() => !p.saving);
   p.close();
-  const restored = new Project(ref, null, device, () => {});
+  const restored = new Workspace(ref, null, device, () => {});
   await restored.open();
   await restored.openNote(id);
   const index = createNoteLinkIndex(restored.noteSummaries);
@@ -363,10 +363,10 @@ test('rotation round trips and stroke hit testing respect page coordinates', () 
 test('metadata edits preserve the primary PDF and overlapping pins retain all PDFs until final unpin', async () => {
   const supplement = 'b'.repeat(64);
   const { device } = memory();
-  const replica = new Project(ref, session, device, () => {});
+  const replica = new Workspace(ref, session, device, () => {});
   const doc = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       collections: [
         { id: 'topic', name: 'Topic', createdAt: '2026-01-01' },
         {
@@ -420,7 +420,7 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
     return 1234;
   };
   await replica.open();
-  const paper = replica.projection?.project.sources[0];
+  const paper = replica.projection?.workspace.sources[0];
   if (!paper) throw new Error('Missing paper');
   replica.updateSource(
     paper,
@@ -429,7 +429,7 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
   );
   replica.highlight(paper, { ...highlight, attachmentSha256: supplement });
   await until(() => !replica.saving);
-  const updated = replica.projection?.project.sources[0];
+  const updated = replica.projection?.workspace.sources[0];
   expect(updated?.title).toBe('Edited');
   expect(updated?.attachments[0]?.sha256).toBe(file.hash);
   expect(updated?.attachments[1]?.sha256).toBe(supplement);
@@ -449,9 +449,9 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
   doc.free();
 });
 
-test('project open is lazy and catalog scans release inactive document handles', async () => {
+test('workspace open is lazy and catalog scans release inactive document handles', async () => {
   const { device } = memory();
-  const seed = new Project(ref, null, device);
+  const seed = new Workspace(ref, null, device);
   await seed.open(true);
   const ids = Array.from({ length: 40 }, (_, i) =>
     seed.createNote(`Paper ${i}`),
@@ -459,7 +459,7 @@ test('project open is lazy and catalog scans release inactive document handles',
   await until(() => !seed.saving);
   seed.close();
   const reads: string[] = [];
-  const restored = new Project(ref, null, {
+  const restored = new Workspace(ref, null, {
     ...device,
     async read(scope, key) {
       reads.push(key);
@@ -485,17 +485,17 @@ test('project open is lazy and catalog scans release inactive document handles',
 
 test('local edits coalesce, replay after interruption and checkpoint atomically after retry', async () => {
   const { device, writes, capacity } = memory();
-  const p = new Project(ref, null, device);
+  const p = new Workspace(ref, null, device);
   await p.open(true);
   const id = p.createNote('Log');
   await until(() => !p.saving);
   const baseline = writes.length;
-  function append(project: Project, count: number) {
-    const doc = project.notes.get(id);
+  function append(workspace: Workspace, count: number) {
+    const doc = workspace.notes.get(id);
     if (!doc) throw new Error('No note');
     for (let i = 0; i < count; i++) {
       const at = doc.text.length;
-      project.editNote(id, ChangeSet.of({ from: at, insert: 'x' }, at));
+      workspace.editNote(id, ChangeSet.of({ from: at, insert: 'x' }, at));
     }
   }
   append(p, 32);
@@ -503,7 +503,7 @@ test('local edits coalesce, replay after interruption and checkpoint atomically 
   expect(writes.length - baseline).toBe(1);
   expect(writes.at(-1)?.[0][0]).toBe(`tail:${id}`);
   // Simulate process loss after a durable journal write, without close().
-  const restored = new Project(ref, null, device);
+  const restored = new Workspace(ref, null, device);
   await restored.open();
   await restored.openNote(id);
   expect(restored.noteText(id)).toBe(`# Log\n\n${'x'.repeat(32)}`);
@@ -523,7 +523,7 @@ test('local edits coalesce, replay after interruption and checkpoint atomically 
   ).toBe(true);
   restored.close();
   p.close();
-  const again = new Project(ref, null, device);
+  const again = new Workspace(ref, null, device);
   await again.open();
   await again.openNote(id);
   expect(again.noteText(id)).toBe(`# Log\n\n${'x'.repeat(67)}`);
@@ -541,7 +541,7 @@ test('ink decimation retains endpoints and meaningful movement', () => {
 
 test('edits during a native write form a second durable batch even after leaving the note', async () => {
   const { device, writes } = memory();
-  const p = new Project(ref, null, device);
+  const p = new Workspace(ref, null, device);
   await p.open(true);
   const id = p.createNote('Draft');
   await until(() => !p.saving);
@@ -577,10 +577,10 @@ test('edits during a native write form a second durable batch even after leaving
 
 test('dismissing a pending annotation does not modify or retain its destination', async () => {
   const { device } = memory();
-  const p = new Project(ref, null, device);
+  const p = new Workspace(ref, null, device);
   await p.open(true);
   const sourceId = p.importPdf(file);
-  const paper = p.projection?.project.sources[0];
+  const paper = p.projection?.workspace.sources[0];
   if (!paper) throw new Error('No paper');
   const mark = { ...highlight, sourceId };
   p.highlight(paper, mark);
@@ -599,8 +599,8 @@ test('dismissing a pending annotation does not modify or retain its destination'
 
 test('rejected sync frames preserve queued edits, the active note and manifest', async () => {
   const { device } = memory();
-  const replica = new Project(ref, session, device);
-  const desktop = MetaCrdtDoc.bootstrap(project, []);
+  const replica = new Workspace(ref, session, device);
+  const desktop = MetaCrdtDoc.bootstrap(workspace, []);
   await replica.storage.saveDocument(ref.id, desktop.docId, {
     seq: 1,
     historyGeneration: 'history',
@@ -629,7 +629,7 @@ test('rejected sync frames preserve queued edits, the active note and manifest',
   expect(() => replica.createNote(oversized)).toThrow(
     'Frame exceeds maximum size',
   );
-  // The caller handles the exception without a duplicate project banner.
+  // The caller handles the exception without a duplicate workspace banner.
   expect(replica.error).toBe('');
   expect([...replica.notes.keys()]).toEqual([id]);
   expect(replica.noteEntries.map((entry) => entry.docId)).toEqual([id]);
@@ -650,10 +650,10 @@ test('rejected sync frames preserve queued edits, the active note and manifest',
   desktop.free();
 }, 30000);
 
-test('mobile rejects missing schema on open and fences invalid remote project versions', async () => {
+test('mobile rejects missing schema on open and fences invalid remote workspace versions', async () => {
   const { device } = memory();
-  const broken = new Project(ref, null, device);
-  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const broken = new Workspace(ref, null, device);
+  const doc = MetaCrdtDoc.bootstrap(workspace, []);
   doc.meta.delete('appSchemaVersion');
   await broken.storage.saveDocument(ref.id, doc.docId, {
     seq: 0,
@@ -664,8 +664,8 @@ test('mobile rejects missing schema on open and fences invalid remote project ve
   doc.free();
 
   const remoteMemory = memory();
-  const synced = new Project(ref, session, remoteMemory.device);
-  const valid = MetaCrdtDoc.bootstrap(project, []);
+  const synced = new Workspace(ref, session, remoteMemory.device);
+  const valid = MetaCrdtDoc.bootstrap(workspace, []);
   await synced.storage.saveDocument(ref.id, valid.docId, {
     seq: 1,
     snapshot: valid.exportSnapshot(),
@@ -679,7 +679,7 @@ test('mobile rejects missing schema on open and fences invalid remote project ve
       };
     }
   ).client;
-  valid.setProjectMeta({ version: 3 });
+  valid.setWorkspaceMeta({ version: 3 });
   client?.options.onDocument?.(valid.docId, valid.exportSnapshot());
   expect(synced.projection).toBeUndefined();
   expect(synced.writable).toBe(false);
@@ -694,7 +694,7 @@ test('mobile image import targets projected notes/assets winner and deletion acc
   const { device } = memory();
   const doc = MetaCrdtDoc.bootstrap(
     {
-      ...project,
+      ...workspace,
       sources: [
         source('a', {
           attachments: [
@@ -750,7 +750,7 @@ test('mobile image import targets projected notes/assets winner and deletion acc
     notesRoot.id,
   );
 
-  const replica = new Project(ref, null, device);
+  const replica = new Workspace(ref, null, device);
   await replica.storage.saveDocument(ref.id, doc.docId, {
     seq: 0,
     snapshot: doc.exportSnapshot(),
@@ -765,12 +765,12 @@ test('mobile image import targets projected notes/assets winner and deletion acc
   expect(imgPath).toMatch(/^notes\/assets\/[^/]+\.png$/);
   expect(replica.noteImages.get(imgPath)).toBe('b'.repeat(64));
 
-  const persisted = replica.projection?.project.sources[0];
+  const persisted = replica.projection?.workspace.sources[0];
   if (!persisted) throw new Error('Missing source');
   expect(persisted.highlights).toHaveLength(1);
   // Deleting a persisted annotation whose attachment was detached must succeed.
   replica.highlight(persisted, persisted.highlights[0], true);
-  expect(replica.projection?.project.sources[0].highlights).toHaveLength(0);
+  expect(replica.projection?.workspace.sources[0].highlights).toHaveLength(0);
 
   await until(() => !replica.saving);
   replica.close();
@@ -778,7 +778,7 @@ test('mobile image import targets projected notes/assets winner and deletion acc
 
   // Mixed-case notes/Assets folder must fail explicitly instead of returning a broken image path.
   const mixedMemory = memory();
-  const mixedDoc = MetaCrdtDoc.bootstrap(project, [
+  const mixedDoc = MetaCrdtDoc.bootstrap(workspace, [
     { path: 'notes', kind: 'folder', docId: 'notes-root' },
   ]);
   const mixedNotes = mixedDoc.manifest
@@ -789,7 +789,7 @@ test('mobile image import targets projected notes/assets winner and deletion acc
     { docId: 'a-upper', kind: 'folder', name: 'Assets' },
     mixedNotes.id,
   );
-  const mixedReplica = new Project(ref, null, mixedMemory.device);
+  const mixedReplica = new Workspace(ref, null, mixedMemory.device);
   await mixedReplica.storage.saveDocument(ref.id, mixedDoc.docId, {
     seq: 0,
     snapshot: mixedDoc.exportSnapshot(),

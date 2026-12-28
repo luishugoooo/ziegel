@@ -28,7 +28,7 @@ export function mountCollabMirror(options: SessionOptions) {
   let updating = Promise.resolve();
   let stopped = false;
   let generation = 0;
-  let current: { path: string; project: string | undefined } | undefined;
+  let current: { path: string; workspace: string | undefined } | undefined;
   let readOnly = false;
   let name = '';
   let cleanup: (() => void) | undefined;
@@ -47,18 +47,21 @@ export function mountCollabMirror(options: SessionOptions) {
       return mirror;
     },
     update(path: string, status: SyncStatus, username?: string) {
-      const project = status.remoteProjectId;
+      const workspace = status.remoteWorkspaceId;
       readOnly = isReadOnly(status);
       name = username ?? '';
-      if (current?.project === project && (current?.path === path || mirror)) {
+      if (
+        current?.workspace === workspace &&
+        (current?.path === path || mirror)
+      ) {
         // Renames preserve the synced document ID and the existing mirror subscription.
-        current = { path, project };
+        current = { path, workspace };
         if (mirror && view.state.readOnly !== readOnly)
           mirror.setReadOnly(readOnly);
         if (name) mirror?.setUserName(name);
         return;
       }
-      current = { path, project };
+      current = { path, workspace };
       const request = ++generation;
       const active = () => !stopped && request === generation;
       updating = updating
@@ -67,7 +70,7 @@ export function mountCollabMirror(options: SessionOptions) {
           const wasMirrored = Boolean(mirror);
           cleanup?.();
           cleanup = undefined;
-          if (!project && !wasMirrored) {
+          if (!workspace && !wasMirrored) {
             view.dispatch({
               effects: compartment.reconfigure(
                 EditorState.readOnly.of(readOnly),
@@ -87,7 +90,7 @@ export function mountCollabMirror(options: SessionOptions) {
           view.dispatch({
             effects: compartment.reconfigure(EditorState.readOnly.of(true)),
           });
-          if (!project) {
+          if (!workspace) {
             view.dispatch({ effects: compartment.reconfigure([]) });
             return;
           }

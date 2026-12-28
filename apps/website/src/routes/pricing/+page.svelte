@@ -162,11 +162,11 @@
       <dd class="text-lg font-semibold tracking-[-0.02em] text-foreground tabular-nums">25 GB</dd>
     </div>
     <div class="flex flex-col-reverse">
-      <dt class="mt-0.5 text-xs text-muted-foreground">Collaborators per project</dt>
+      <dt class="mt-0.5 text-xs text-muted-foreground">Collaborators per workspace</dt>
       <dd class="text-lg font-semibold tracking-[-0.02em] text-foreground tabular-nums">50</dd>
     </div>
     <div class="flex flex-col-reverse">
-      <dt class="mt-0.5 text-xs text-muted-foreground">Projects</dt>
+      <dt class="mt-0.5 text-xs text-muted-foreground">Workspaces</dt>
       <dd class="text-lg font-semibold tracking-[-0.02em] text-foreground">Unlimited</dd>
     </div>
   </dl>
@@ -174,11 +174,11 @@
   <ul class="mt-6 space-y-3.5 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
     <li>
       <span class="font-sans text-sm font-medium text-foreground">Multi-device sync.</span>
-      Keep your projects up to date automatically across all of your devices.
+      Keep your workspaces up to date automatically across all of your devices.
     </li>
     <li>
       <span class="font-sans text-sm font-medium text-foreground">Live collaboration.</span>
-      Invite others to work on your projects. Guest collaborators do not need an active plan.
+      Invite others to work on your workspaces. Guest collaborators do not need an active plan.
     </li>
     <li>
       <span class="font-sans text-sm font-medium text-foreground">Editing history.</span>

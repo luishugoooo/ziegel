@@ -31,12 +31,12 @@ export const device = new Proxy({} as Device, {
       }),
 });
 export async function readBlob(
-  project: string,
+  workspace: string,
   hash: string,
   signal: AbortSignal,
   kind: BlobKind,
 ) {
-  const size = await device.ensure(project, hash, kind);
+  const size = await device.ensure(workspace, hash, kind);
   signal.throwIfAborted();
   const data = new Uint8Array(size);
   for (let offset = 0; offset < size; ) {

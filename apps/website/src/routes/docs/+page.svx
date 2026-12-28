@@ -1,6 +1,6 @@
 # Getting started
 
-Open a project (or create one from the project menu with *New project*) and pick a PDF you want to cite. We’ll follow a fictional study on night trains to see how a single finding makes its way from a PDF into a paper.
+Open a workspace (or create one from the workspace menu with *New workspace*) and pick a PDF you want to cite. We’ll follow a fictional study on night trains to see how a single finding makes its way from a PDF into a paper.
 
 ## 1. Find a passage worth keeping
 

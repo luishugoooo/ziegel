@@ -64,7 +64,7 @@
   let scoped = $state<string | undefined>();
   let selectedSource = $derived(
     scoped
-      ? (workbench.project.sourcesById.get(scoped) ??
+      ? (workbench.workspace.sourcesById.get(scoped) ??
         sources.find((candidate) => candidate.id === scoped))
       : undefined,
   );
@@ -126,13 +126,13 @@
     new Map(pool.map((candidate) => [candidate.id, referenceAuthors(candidate)])),
   );
 
-  // Parse linked comments once per project update, not on each keystroke.
+  // Parse linked comments once per workspace update, not on each keystroke.
   const renderedComments = $derived.by(() => {
     const comments = new Map<string, string>();
     for (const candidate of pool) {
       for (const { id, annotation } of candidate.highlights) {
         if (!annotation || !(annotation.includes('@') || annotation.includes('[['))) continue;
-        comments.set(id, annotationText(annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey));
+        comments.set(id, annotationText(annotation, workbench.workspace.noteLinks, workbench.workspace.sourcesByCitekey));
       }
     }
     return comments;

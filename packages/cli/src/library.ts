@@ -7,9 +7,6 @@ import {
   generateCitekey,
   isValidCitekey,
   optionalSourceTextFields,
-  PROJECT_AGENTS_MD,
-  PROJECT_FORMAT_VERSION,
-  type ProjectData,
   parseBibtex,
   parseCslJson,
   parseRis,
@@ -21,9 +18,12 @@ import {
   type SourceType,
   sourceTypeLabels,
   stripUndefined,
+  WORKSPACE_AGENTS_MD,
+  WORKSPACE_FORMAT_VERSION,
+  type WorkspaceData,
 } from '@ziegel/shared/cli';
 import { hasPdfMagic } from '@ziegel/shared/identifiers';
-import { fileInfo, projectPath } from '@ziegel/shared/project-files';
+import { fileInfo, workspacePath } from '@ziegel/shared/workspace-files';
 import {
   booleanFlag,
   type FlagSchema,
@@ -35,7 +35,6 @@ import {
   stringListFlag,
 } from './args';
 import { readPdfLabels } from './pdf';
-import { acquireProjectLock, saveChanges, sortedUnique } from './project-fs';
 import { resolveCollection, resolveSource } from './resolve';
 import {
   CliError,
@@ -43,7 +42,12 @@ import {
   type CliSourceUpdateFields,
   type GlobalOptions,
 } from './types';
-import type { ProjectWorkspace } from './workspace';
+import type { Workspace } from './workspace';
+import {
+  acquireWorkspaceLock,
+  saveChanges,
+  sortedUnique,
+} from './workspace-fs';
 
 export function emit(
   io: CliIo,
@@ -61,34 +65,34 @@ export async function runCreateCommand(
   io: CliIo,
 ) {
   const parsed = parseCommandArgs(args, { name: { type: 'string' } });
-  if (parsed.positionals.length !== 1 || globals.project)
+  if (parsed.positionals.length !== 1 || globals.workspace)
     throw new CliError('Usage: ziegel create <directory> [--name <name>]', 2);
   const path = resolve(io.cwd, parsed.positionals[0]);
   const name = (stringFlag(parsed, 'name') ?? basename(path)).trim();
-  if (!name) throw new CliError('Provide a project name.', 2);
+  if (!name) throw new CliError('Provide a workspace name.', 2);
   await mkdir(path, { recursive: true });
   const root = await realpath(path);
-  const agents = await projectPath(root, 'AGENTS.md');
-  const bibliography = await projectPath(root, 'references.bib');
+  const agents = await workspacePath(root, 'AGENTS.md');
+  const bibliography = await workspacePath(root, 'references.bib');
   if (await fileInfo(bibliography))
-    throw new CliError('Already exists: references.bib', 1, 'PROJECT_EXISTS');
+    throw new CliError('Already exists: references.bib', 1, 'WORKSPACE_EXISTS');
   await mkdir(
-    await projectPath(root, '.ziegel', undefined, { directory: true }),
+    await workspacePath(root, '.ziegel', undefined, { directory: true }),
     { recursive: true },
   );
-  const releaseLock = await acquireProjectLock(root);
+  const releaseLock = await acquireWorkspaceLock(root);
   try {
-    for (const file of ['.ziegel/project.json', 'references.bib'])
-      if (await fileInfo(await projectPath(root, file)))
-        throw new CliError(`Already exists: ${file}`, 1, 'PROJECT_EXISTS');
+    for (const file of ['.ziegel/workspace.json', 'references.bib'])
+      if (await fileInfo(await workspacePath(root, file)))
+        throw new CliError(`Already exists: ${file}`, 1, 'WORKSPACE_EXISTS');
     const now = new Date().toISOString();
-    const data: ProjectData = {
+    const data: WorkspaceData = {
       meta: {
         id: randomUUID(),
         name,
         createdAt: now,
         updatedAt: now,
-        version: PROJECT_FORMAT_VERSION,
+        version: WORKSPACE_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],
@@ -97,21 +101,21 @@ export async function runCreateCommand(
     };
     for (const dir of ['.ziegel/sources', 'sources', 'notes', 'typst'])
       await mkdir(
-        await projectPath(root, dir, undefined, { directory: true }),
+        await workspacePath(root, dir, undefined, { directory: true }),
         {
           recursive: true,
         },
       );
     await saveChanges(root, data, { metadata: true, bibliography: true });
     try {
-      await writeFile(agents, PROJECT_AGENTS_MD, { flag: 'wx' });
+      await writeFile(agents, WORKSPACE_AGENTS_MD, { flag: 'wx' });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     emit(
       io,
       globals,
-      { project: { ...data.meta, path: root } },
+      { workspace: { ...data.meta, path: root } },
       () => `Created ${name} at ${root}`,
     );
   } finally {
@@ -231,7 +235,7 @@ export async function addSources(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ) {
   const parsed = parseCommandArgs(args, {
     ...(action === 'add'
@@ -354,7 +358,7 @@ export async function manageSource(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ) {
   const parsed = parseCommandArgs(
     args,
@@ -414,7 +418,7 @@ export async function runTagsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ) {
   const parsed = parseCommandArgs(args, {});
   const { data } = await workspace.load(false);
@@ -463,7 +467,7 @@ export async function runCiteCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
-  workspace: ProjectWorkspace,
+  workspace: Workspace,
 ) {
   const parsed = parseCommandArgs(args, {
     page: { type: 'string', short: 'p' },
@@ -494,7 +498,7 @@ export async function runCiteCommand(
     markdown: `[${key}${label ? `, p. ${label}` : ''}]`,
     typst: key + (label ? `[p. ${label}]` : ''),
     link: buildSourceLink(source.id, {
-      projectId: data.meta.id,
+      workspaceId: data.meta.id,
       page,
       highlightId: id,
       attachmentSha256:

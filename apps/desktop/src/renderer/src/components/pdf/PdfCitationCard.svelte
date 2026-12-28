@@ -29,7 +29,7 @@
   {/if}
   {#if matched}
     {const primary = $derived(matched.attachments[0])}
-    <span class="ml-auto text-2xs text-muted-foreground">In project</span>
+    <span class="ml-auto text-2xs text-muted-foreground">In workspace</span>
     <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{primary && onOpenSourceReader ? `Open ${attachmentLabel(primary.kind)}` : 'Open source'}</button>
     {#if primary?.path && onOpenSourceReader}
       <button type="button" class={icon} title="Inspect" aria-label="Inspect" onclick={() => { onOpenSourceInspector(matched.id); onClose(); }}><ArrowUpRight size={14} /></button>
@@ -37,7 +37,7 @@
   {:else if references.canAdd}
     <button type="button" class="{paneButton} ml-auto flex items-center gap-1 bg-muted font-medium" disabled={references.isAdding(bib)} onclick={() => references.add(bib)}>
       {#if references.isAdding(bib)}<LoaderCircle size={12} class="animate-spin" />{/if}
-      Add to project
+      Add to workspace
     </button>
   {/if}
 </div>

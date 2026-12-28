@@ -8,31 +8,31 @@
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
 
   let {
-    openProject,
+    openWorkspace,
     importFromZotero,
-  }: { openProject: () => void; importFromZotero: () => void } = $props();
+  }: { openWorkspace: () => void; importFromZotero: () => void } = $props();
   let creating = $state(false);
   let name = $state('');
-  let syncNewProject = $state(true);
+  let syncNewWorkspace = $state(true);
   let nameInput = $state<HTMLInputElement | null>(null);
   let syncSignedIn = $derived(Boolean(workbench.syncAccount?.user));
 
-  function createProject(customFolder = false) {
+  function createWorkspace(customFolder = false) {
     const value = name.trim();
-    if (!value || workbench.project.loading) return;
+    if (!value || workbench.workspace.loading) return;
     const options = {
       ...(customFolder ? { customFolder: true } : {}),
-      ...(syncSignedIn ? { sync: syncNewProject } : {}),
+      ...(syncSignedIn ? { sync: syncNewWorkspace } : {}),
     };
-    void workbench.project.changeProject(() =>
+    void workbench.workspace.changeWorkspace(() =>
       Object.keys(options).length
-        ? window.ziegel.projects.create(value, options)
-        : window.ziegel.projects.create(value));
+        ? window.ziegel.workspaces.create(value, options)
+        : window.ziegel.workspaces.create(value));
   }
 
   async function startCreate() {
     creating = true;
-    syncNewProject = true;
+    syncNewWorkspace = true;
     await tick();
     nameInput?.focus();
   }
@@ -45,38 +45,38 @@
     </h1>
     <div class="grid gap-2">
       {#if creating}
-        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); createProject(); }}>
-          <Input aria-label="Project name" placeholder="Project name" bind:ref={nameInput} bind:value={name} required onkeydown={(event) => { if (event.key === 'Escape') creating = false; }} />
-          <Button type="submit" variant="default" disabled={workbench.project.loading || !name.trim()}>Create</Button>
-          <Button size="icon" aria-label="Cancel new project" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
+        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); createWorkspace(); }}>
+          <Input aria-label="Workspace name" placeholder="Workspace name" bind:ref={nameInput} bind:value={name} required onkeydown={(event) => { if (event.key === 'Escape') creating = false; }} />
+          <Button type="submit" variant="default" disabled={workbench.workspace.loading || !name.trim()}>Create</Button>
+          <Button size="icon" aria-label="Cancel new workspace" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
         </form>
         {#if syncSignedIn}
           <div class="px-0.5 text-xs text-muted-foreground">
-            <Checkbox label="Sync project" bind:checked={syncNewProject} disabled={workbench.project.loading} />
+            <Checkbox label="Sync workspace" bind:checked={syncNewWorkspace} disabled={workbench.workspace.loading} />
           </div>
         {/if}
-        <Button variant="outline" class="justify-start" disabled={workbench.project.loading || !name.trim()} onclick={() => createProject(true)}>Choose custom folder…</Button>
+        <Button variant="outline" class="justify-start" disabled={workbench.workspace.loading || !name.trim()} onclick={() => createWorkspace(true)}>Choose custom folder…</Button>
       {:else}
-        <Button variant="default" disabled={workbench.project.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new project</Button>
+        <Button variant="default" disabled={workbench.workspace.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new workspace</Button>
       {/if}
-      <Button variant="outline" disabled={workbench.project.loading} class="justify-start" onclick={openProject}><FolderOpen size={14} strokeWidth={1.75} /> Open existing project</Button>
-      <Button variant="outline" disabled={workbench.project.loading} class="justify-start" onclick={importFromZotero}><BookDown size={14} strokeWidth={1.75} /> Import from Zotero…</Button>
-      {#if workbench.project.error}<div role="alert" class="text-xs text-destructive">{workbench.project.error}</div>{/if}
+      <Button variant="outline" disabled={workbench.workspace.loading} class="justify-start" onclick={openWorkspace}><FolderOpen size={14} strokeWidth={1.75} /> Open existing workspace</Button>
+      <Button variant="outline" disabled={workbench.workspace.loading} class="justify-start" onclick={importFromZotero}><BookDown size={14} strokeWidth={1.75} /> Import from Zotero…</Button>
+      {#if workbench.workspace.error}<div role="alert" class="text-xs text-destructive">{workbench.workspace.error}</div>{/if}
     </div>
-    {#if workbench.project.recentProjects.length}
-      <section class="grid gap-1" aria-label="Recent projects">
-        <h2 class="text-xs font-semibold text-muted-foreground">Recent projects</h2>
+    {#if workbench.workspace.recentWorkspaces.length}
+      <section class="grid gap-1" aria-label="Recent workspaces">
+        <h2 class="text-xs font-semibold text-muted-foreground">Recent workspaces</h2>
         <ul>
-          {#each workbench.project.recentProjects as entry (entry.id)}
+          {#each workbench.workspace.recentWorkspaces as entry (entry.id)}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
-              <button title={entry.path} disabled={workbench.project.loading} onclick={() => void workbench.project.changeProject(() => window.ziegel.projects.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
+              <button title={entry.path} disabled={workbench.workspace.loading} onclick={() => void workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
                 <FolderOpen size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                 <span class="truncate">{entry.name}</span>
               </button>
-              <Button size="compact" title={entry.managed ? 'Move to Trash' : 'Forget recent project'} aria-label={entry.managed ? `Move ${entry.name} to Trash` : `Forget ${entry.name}`} disabled={workbench.project.loading} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.project.run(async () => {
-                if (entry.managed) await window.ziegel.projects.delete(entry.id);
-                else await window.ziegel.projects.forget(entry.id);
-                await workbench.project.refreshRecents();
+              <Button size="compact" title={entry.managed ? 'Move to Trash' : 'Forget recent workspace'} aria-label={entry.managed ? `Move ${entry.name} to Trash` : `Forget ${entry.name}`} disabled={workbench.workspace.loading} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.workspace.run(async () => {
+                if (entry.managed) await window.ziegel.workspaces.delete(entry.id);
+                else await window.ziegel.workspaces.forget(entry.id);
+                await workbench.workspace.refreshRecents();
               })}>
                 {#if entry.managed}<Trash2 size={12} strokeWidth={1.75} />{:else}<X size={12} strokeWidth={1.75} />{/if}
               </Button>
@@ -85,24 +85,24 @@
         </ul>
       </section>
     {/if}
-    {#if workbench.remoteProjects.length}
-      <section class="grid gap-1" aria-label="Synced projects">
-        <h2 class="text-xs font-semibold text-muted-foreground">Synced projects</h2>
+    {#if workbench.remoteWorkspaces.length}
+      <section class="grid gap-1" aria-label="Synced workspaces">
+        <h2 class="text-xs font-semibold text-muted-foreground">Synced workspaces</h2>
         <ul>
-          {#each workbench.remoteProjects as entry (entry.id)}
-            {const opening = $derived(workbench.openingRemoteProjectId === entry.id)}
+          {#each workbench.remoteWorkspaces as entry (entry.id)}
+            {const opening = $derived(workbench.openingRemoteWorkspaceId === entry.id)}
             {const billingPaused = $derived(entry.syncAvailability === 'billing_paused')}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
               <button
                 title={billingPaused
                   ? entry.role === 'owner'
-                    ? 'Restore billing to open this project'
-                    : 'Sync is paused until the project owner restores billing'
+                    ? 'Restore billing to open this workspace'
+                    : 'Sync is paused until the workspace owner restores billing'
                   : entry.role !== 'owner'
                     ? `${entry.name} (${entry.role})`
                     : entry.name}
-                disabled={workbench.project.loading || billingPaused}
-                onclick={() => void workbench.openRemoteProject(entry.id)}
+                disabled={workbench.workspace.loading || billingPaused}
+                onclick={() => void workbench.openRemoteWorkspace(entry.id)}
                 class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {#if opening}
@@ -118,11 +118,11 @@
               {#if entry.role === 'owner'}
                 <Button
                   size="compact"
-                  title="Delete synced project"
+                  title="Delete synced workspace"
                   aria-label="Delete {entry.name} from sync server"
-                  disabled={workbench.project.loading}
+                  disabled={workbench.workspace.loading}
                   class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
-                  onclick={() => void workbench.deleteRemoteProject(entry.id, entry.name)}
+                  onclick={() => void workbench.deleteRemoteWorkspace(entry.id, entry.name)}
                 >
                   <Trash2 size={12} strokeWidth={1.75} />
                 </Button>

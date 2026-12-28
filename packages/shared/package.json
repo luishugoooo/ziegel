@@ -10,7 +10,7 @@
     "./core": "./src/core.ts",
     "./identifiers": "./src/identifiers.ts",
     "./paths": "./src/paths.ts",
-    "./project-files": "./src/project-files.ts",
+    "./workspace-files": "./src/workspace-files.ts",
     "./ziegel-links": "./src/ziegel-links.ts",
     "./page-metadata": "./src/page-metadata.ts",
     "./html-metadata": "./src/html-metadata.ts",
