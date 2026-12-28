@@ -11,6 +11,8 @@ interface LocalSyncLifecycle {
   activated?: (session: LocalSyncSession) => void | Promise<void>;
   closed?: () => void | Promise<void>;
   renamed?: (name: string) => void;
+  beforeOpen?: (workspacePath: string) => void | Promise<void>;
+  inactiveCommitted?: (workspaceId: string, workspacePath: string) => void;
   ensureAttachmentAvailable?: WorkspaceMutationObserver['ensureAttachmentAvailable'];
   getAuthor?: () => Promise<FileRevisionAuthor | undefined>;
 }
@@ -26,6 +28,7 @@ export function installLocalSync(
     await opening?.close();
     await opening?.storage.close();
     opening = undefined;
+    await lifecycle.beforeOpen?.(workspacePath);
     const storage = new DiskSyncStorage(workspacePath);
     let session: LocalSyncSession | undefined;
     try {
@@ -56,6 +59,25 @@ export function installLocalSync(
       if (active?.workspaceId === id && active.storage.root === path)
         active.assertWritable();
     },
+    assertInactiveWritable: async (id, path) => {
+      if (active?.workspaceId === id && active.storage.root === path) {
+        active.assertWritable();
+        return;
+      }
+      const config = await new DiskSyncStorage(path)
+        .peekConfig()
+        .catch(() => undefined);
+      if (!config) return;
+      if (config.updateRequired) {
+        throw new Error('Workspace is read-only until Ziegel is updated.');
+      }
+      if (config.role === 'viewer') {
+        throw new Error('This synced workspace is read-only.');
+      }
+      if (config.paused) {
+        throw new Error('Sync is paused for this workspace.');
+      }
+    },
     commit: async (command, data) => {
       if (
         active?.workspaceId === command.workspaceId &&
@@ -73,7 +95,9 @@ export function installLocalSync(
         }
         return true;
       }
+      await lifecycle.beforeOpen?.(command.workspacePath);
       const storage = new DiskSyncStorage(command.workspacePath);
+      let committed = false;
       try {
         const config = await storage.loadConfig();
         if (!config) return false;
@@ -85,12 +109,23 @@ export function installLocalSync(
         );
         try {
           await session.commitCommand(command, data);
+          committed = true;
           return true;
         } finally {
           await session.close();
         }
       } finally {
         await storage.close();
+        if (committed) {
+          try {
+            lifecycle.inactiveCommitted?.(
+              command.workspaceId,
+              command.workspacePath,
+            );
+          } catch (error) {
+            console.warn('Ziegel sync inactive flush trigger:', error);
+          }
+        }
       }
     },
     onWorkspaceOpening: async ({ workspacePath, currentData }) => {

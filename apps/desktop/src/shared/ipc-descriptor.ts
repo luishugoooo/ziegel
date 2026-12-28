@@ -54,6 +54,8 @@ export const ipcDescriptor = {
       search: 'ziegel:workspaces:search',
       create: 'ziegel:workspaces:create',
       listSources: 'ziegel:workspaces:listSources',
+      listCollections: 'ziegel:workspaces:listCollections',
+      copyToWorkspace: 'ziegel:workspaces:copyToWorkspace',
       getStartupBehavior: 'ziegel:workspaces:getStartupBehavior',
       setStartupBehavior: 'ziegel:workspaces:setStartupBehavior',
       getWorkspacesDir: 'ziegel:workspaces:getWorkspacesDir',

@@ -51,8 +51,29 @@ export type NoteDestination =
       png: Uint8Array;
     };
 
+export type CopyToWorkspaceRequest =
+  | {
+      kind: 'sources';
+      sourceIds?: string[];
+      collectionIds?: string[];
+      label?: string;
+    }
+  | {
+      kind: 'notes';
+      notePaths?: string[];
+      noteCollectionIds?: string[];
+      label?: string;
+    }
+  | {
+      kind: 'typst';
+      path: string;
+      isFolder: boolean;
+      label?: string;
+    };
+
 class Modals {
   noteDestination = $state.raw<NoteDestination>();
+  copyToWorkspace = $state.raw<CopyToWorkspaceRequest>();
   surface = $state<Surface | null>(null);
   request = $state.raw<Prompt>();
   addMode = $state<AddMode>('identifier');
@@ -97,6 +118,7 @@ class Modals {
       this.surface ||
         this.request ||
         this.noteDestination ||
+        this.copyToWorkspace ||
         document.querySelector('[role="dialog"][data-state="open"]'),
     );
   }
@@ -243,6 +265,10 @@ export function openAddSource(mode: AddMode, collection = '') {
   modals.addMode = mode;
   modals.sourceCollection = collection;
   modals.show('source');
+}
+
+export function openCopyToWorkspace(request: CopyToWorkspaceRequest) {
+  modals.copyToWorkspace = request;
 }
 
 export function openZoteroImport(mode?: ZoteroImportMode) {

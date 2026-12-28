@@ -6,7 +6,12 @@ import {
 } from '@ziegel/shared';
 import { startNativeFileDrag } from './native-drag';
 import { extractAttachmentPaths, hasAttachmentFiles } from './pdf-drop';
-import { deleteSource, mergeSource, modals } from './stores/modals.svelte';
+import {
+  deleteSource,
+  mergeSource,
+  modals,
+  openCopyToWorkspace,
+} from './stores/modals.svelte';
 import { errorMessage, workbench } from './stores/workbench.svelte';
 
 interface SourceAction {
@@ -59,6 +64,15 @@ export function sourceContextActions(
     {
       label: 'Create note from source…',
       action: () => modals.createNoteFromSource(source.id),
+    },
+    {
+      label: 'Copy to workspace…',
+      action: () =>
+        openCopyToWorkspace({
+          kind: 'sources',
+          sourceIds: [source.id],
+          label: source.title,
+        }),
     },
   ];
   if (sources.canMarkSourceRead) {

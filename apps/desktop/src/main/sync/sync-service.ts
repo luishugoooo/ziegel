@@ -71,6 +71,7 @@ interface SyncServiceOptions {
   openExternal: (url: string) => Promise<void>;
   appVersion: string;
   endpointOverride?: string;
+  inactiveFlushTimeoutMs?: number;
   onAccount?: (account: SyncAccount) => void;
   onStatus?: (status: SyncStatus) => void;
   onLocalEvent?: (event: LocalSyncEvent) => void;
@@ -114,6 +115,7 @@ const BILLING_RETURN_MAX_ATTEMPTS = 6;
 const BILLING_RETURN_RETRY_MS = 800;
 const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const SESSION_REFRESH_LEAD_MS = 29 * 24 * 60 * 60 * 1000;
+const DEFAULT_INACTIVE_FLUSH_TIMEOUT_MS = 15_000;
 
 type DocumentListener = (
   docId: string,
@@ -128,6 +130,10 @@ export class SyncService {
   private readonly mirrors = new Set<DocumentListener>();
   private active?: ActiveLink;
   private staging?: AbortController;
+  private readonly inactiveFlushes = new Map<
+    string,
+    { abort: AbortController; promise: Promise<boolean>; rerun: boolean }
+  >();
   private handoff?: { endpoint: string; verifier: string; expiresAt: string };
   private cachedAccountState?: {
     endpointUrl: string;
@@ -197,6 +203,10 @@ export class SyncService {
                 http.patchWorkspace(link.config.remoteWorkspaceId, name),
               )
               .catch(() => {});
+        },
+        beforeOpen: (workspacePath) => this.cancelInactiveFlush(workspacePath),
+        inactiveCommitted: (_workspaceId, workspacePath) => {
+          void this.flushInactiveWorkspace(workspacePath).catch(() => {});
         },
         ensureAttachmentAvailable: async (path, attachmentPath) => {
           const link = this.active;
@@ -1007,11 +1017,194 @@ export class SyncService {
     return true;
   }
 
+  async flushInactiveWorkspace(workspacePath: string): Promise<boolean> {
+    if (this.disposed || this.pausedTransport) return false;
+    if (this.active?.session.storage.root === workspacePath) return false;
+    const existing = this.inactiveFlushes.get(workspacePath);
+    if (existing) {
+      existing.rerun = true;
+      return existing.promise;
+    }
+
+    const abort = new AbortController();
+    const entry = {
+      abort,
+      rerun: false,
+      promise: Promise.resolve(false),
+    };
+    const task = this.runInactiveFlush(workspacePath, abort).finally(() => {
+      if (this.inactiveFlushes.get(workspacePath) === entry) {
+        this.inactiveFlushes.delete(workspacePath);
+      }
+      if (
+        entry.rerun &&
+        !this.disposed &&
+        !this.pausedTransport &&
+        this.active?.session.storage.root !== workspacePath
+      ) {
+        void this.flushInactiveWorkspace(workspacePath).catch(() => {});
+      }
+    });
+    entry.promise = task;
+    this.inactiveFlushes.set(workspacePath, entry);
+    return task;
+  }
+
+  async waitForInactiveFlushes(): Promise<void> {
+    while (this.inactiveFlushes.size > 0) {
+      await Promise.allSettled(
+        [...this.inactiveFlushes.values()].map((entry) => entry.promise),
+      );
+    }
+  }
+
+  private async cancelInactiveFlush(workspacePath: string): Promise<void> {
+    while (true) {
+      const entry = this.inactiveFlushes.get(workspacePath);
+      if (!entry) return;
+      entry.rerun = false;
+      entry.abort.abort();
+      await entry.promise.catch(() => {});
+    }
+  }
+
+  private async runInactiveFlush(
+    workspacePath: string,
+    abort: AbortController,
+  ): Promise<boolean> {
+    const timeoutMs =
+      this.options.inactiveFlushTimeoutMs ?? DEFAULT_INACTIVE_FLUSH_TIMEOUT_MS;
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    timer.unref();
+    const storage = new DiskSyncStorage(workspacePath);
+    let session: LocalSyncSession | undefined;
+    let client: SyncClient | undefined;
+    let blobs: WorkspaceBlobs | undefined;
+    let flushed = false;
+    try {
+      const config = await storage.loadConfig();
+      if (
+        !config ||
+        config.paused ||
+        config.updateRequired ||
+        config.role === 'viewer'
+      ) {
+        return false;
+      }
+      const http = await this.accountHttp(config.endpointUrl).catch(
+        () => undefined,
+      );
+      if (!http || abort.signal.aborted) return false;
+      const pending = await storage.listOutbox(config.remoteWorkspaceId, true);
+      if (!pending.length || abort.signal.aborted) return false;
+
+      session = await LocalSyncSession.open(
+        storage,
+        config,
+        () => {},
+        () => this.getHighlightAuthor(),
+      );
+      if (!session.canPush || abort.signal.aborted) return false;
+      const activeSession = session;
+      const activeBlobs = new WorkspaceBlobs(
+        storage,
+        config.remoteWorkspaceId,
+        new HttpBlobTransferAdapter(http),
+        abort.signal,
+      );
+      blobs = activeBlobs;
+
+      let settled = false;
+      let isReady = false;
+      let resolveDone!: (value: boolean) => void;
+      const done = new Promise<boolean>((resolve) => {
+        resolveDone = (value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+      });
+      const onAbort = () => resolveDone(false);
+      abort.signal.addEventListener('abort', onAbort, { once: true });
+
+      const checkDrained = async () => {
+        if (settled || abort.signal.aborted || !isReady) return;
+        const remaining = await storage
+          .listOutbox(config.remoteWorkspaceId, true)
+          .catch(() => undefined);
+        if (remaining && remaining.length === 0) resolveDone(true);
+      };
+
+      try {
+        client = this.makeClient(storage, config, http, {
+          canSend: () =>
+            !abort.signal.aborted &&
+            !this.disposed &&
+            !this.pausedTransport &&
+            activeSession.canPush,
+          prepareSend: async (entry, signal, generation) => {
+            await activeBlobs.upload(entry.blobIds ?? [], signal, generation);
+          },
+          replica: {
+            loadCursor: (docId) => storage.loadCursor(docId),
+            commit: (docId, frame, signal) =>
+              abortable(
+                activeSession.commitRemote(docId, frame.payload, frame),
+                signal,
+              ),
+            onReady: () => {},
+          },
+          onPendingWork: (count) => {
+            if (count === 0) void checkDrained();
+          },
+          onState: (state) => {
+            if (state.status === 'ready') {
+              isReady = true;
+              void checkDrained();
+            } else if (
+              state.status === 'backoff' ||
+              state.status === 'revoked' ||
+              state.status === 'billing-paused' ||
+              state.status === 'fenced-update-required' ||
+              state.status === 'failed'
+            ) {
+              resolveDone(false);
+            }
+          },
+          onError: () => resolveDone(false),
+          onTicketDenied: () => resolveDone(false),
+        });
+        client.start();
+        flushed = await done;
+        return flushed;
+      } finally {
+        abort.signal.removeEventListener('abort', onAbort);
+      }
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      abort.abort();
+      client?.stop();
+      await Promise.allSettled([client?.drain(), blobs?.drain()]);
+      if (flushed && session && !this.disposed) {
+        await session.workspaceCachedBlobs().catch(() => {});
+      }
+      await session?.close().catch(() => {});
+      await storage.close().catch(() => {});
+    }
+  }
+
   async dispose() {
     this.disposed = true;
     this.stopBillingPoll();
     this.stopSessionRefresh();
     this.staging?.abort();
+    for (const entry of this.inactiveFlushes.values()) {
+      entry.rerun = false;
+      entry.abort.abort();
+    }
+    await this.waitForInactiveFlushes();
     const link = this.active;
     this.active = undefined;
     if (link) await this.stop(link);

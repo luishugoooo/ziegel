@@ -15,6 +15,10 @@ import type { BrowserWindow, Dialog, Shell } from 'electron';
 import type {
   AppInfo,
   BulkImportDuplicatePolicy,
+  CopyCollectionPlacement,
+  CopyDestination,
+  CopyToWorkspaceInput,
+  CopyToWorkspaceSelection,
   ImportAttachmentOptions,
   NativeDragTarget,
   NoscoAvailability,
@@ -289,6 +293,96 @@ function sanitizeReferenceFileImportRequest(
       'Invalid duplicate policy.',
     ),
   };
+}
+
+function optStringArray(value: unknown, label: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array.`);
+  return value.map((item) => {
+    if (typeof item !== 'string' || !item.trim()) {
+      throw new Error(`${label} must contain non-empty strings.`);
+    }
+    return item;
+  });
+}
+
+function sanitizeCopyPlacement(
+  raw: unknown,
+): CopyCollectionPlacement | undefined {
+  if (raw === undefined) return undefined;
+  const obj = requireObject(raw, 'Invalid collection placement.');
+  if (obj.mode === 'recreate' || obj.mode === 'root') {
+    return { mode: obj.mode };
+  }
+  if (obj.mode === 'target') {
+    const collectionId = optNonEmptyStr(obj.collectionId, 'collectionId');
+    if (!collectionId) throw new Error('Target collection is required.');
+    return { mode: 'target', collectionId };
+  }
+  throw new Error('Invalid collection placement mode.');
+}
+
+function sanitizeCopyToWorkspaceInput(raw: unknown): CopyToWorkspaceInput {
+  const input = requireObject(raw, 'Invalid copy request.');
+  const rawDest = requireObject(input.destination, 'Destination is required.');
+  let destination: CopyDestination;
+  if (rawDest.kind === 'existing') {
+    const workspaceId = optNonEmptyStr(rawDest.workspaceId, 'workspaceId');
+    if (!workspaceId) throw new Error('Destination workspace is required.');
+    destination = { kind: 'existing', workspaceId };
+  } else if (rawDest.kind === 'new') {
+    const name = optNonEmptyStr(rawDest.name, 'workspace name', 200);
+    if (!name) throw new Error('Workspace name is required.');
+    destination = { kind: 'new', name };
+  } else {
+    throw new Error('Invalid copy destination.');
+  }
+
+  const rawSel = requireObject(input.selection, 'Selection is required.');
+  let selection: CopyToWorkspaceSelection;
+  if (rawSel.kind === 'sources') {
+    selection = {
+      kind: 'sources',
+      sourceIds: optStringArray(rawSel.sourceIds, 'sourceIds'),
+      collectionIds: optStringArray(rawSel.collectionIds, 'collectionIds'),
+      collectionPlacement: sanitizeCopyPlacement(rawSel.collectionPlacement),
+      includeHighlights: optBool(rawSel.includeHighlights, 'includeHighlights'),
+    };
+  } else if (rawSel.kind === 'notes') {
+    selection = {
+      kind: 'notes',
+      notePaths: optStringArray(rawSel.notePaths, 'notePaths'),
+      noteCollectionIds: optStringArray(
+        rawSel.noteCollectionIds,
+        'noteCollectionIds',
+      ),
+      collectionPlacement: sanitizeCopyPlacement(rawSel.collectionPlacement),
+      includeCitedSources: optBool(
+        rawSel.includeCitedSources,
+        'includeCitedSources',
+      ),
+      includeAllSourceHighlights: optBool(
+        rawSel.includeAllSourceHighlights,
+        'includeAllSourceHighlights',
+      ),
+    };
+  } else if (rawSel.kind === 'typst') {
+    const path = optNonEmptyStr(rawSel.path, 'Typst path');
+    if (!path) throw new Error('Typst path is required.');
+    selection = {
+      kind: 'typst',
+      path,
+      includeCitedSources: optBool(
+        rawSel.includeCitedSources,
+        'includeCitedSources',
+      ),
+      includeHighlights: optBool(rawSel.includeHighlights, 'includeHighlights'),
+    };
+  } else {
+    throw new Error('Invalid copy selection.');
+  }
+
+  return { destination, selection };
 }
 
 export function titleBarColors(dark: boolean) {
@@ -682,6 +776,9 @@ export function createAppHandlers({
         );
       },
       listSources: (id) => workspaces.listWorkspaceSources(id),
+      listCollections: (id) => workspaces.listWorkspaceCollections(id),
+      copyToWorkspace: (input) =>
+        workspaces.copyToWorkspace(sanitizeCopyToWorkspaceInput(input)),
       async open() {
         const result = await dialog.showOpenDialog({
           title: 'Open a Ziegel workspace folder',
