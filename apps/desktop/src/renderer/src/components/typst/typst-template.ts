@@ -22,7 +22,7 @@ export type PaperSize = 'a4' | 'us-letter';
 
 export type MarginPreset = '2.5cm' | '1in' | '2cm' | '3cm';
 
-export type FontFamily = 'default' | 'new-computer-modern';
+export type FontFamily = 'new-computer-modern' | 'libertinus-serif';
 
 export type FontSize = '10pt' | '11pt' | '12pt';
 
@@ -151,8 +151,8 @@ export const MARGIN_OPTIONS: SelectOption<MarginPreset>[] = [
 ];
 
 export const FONT_OPTIONS: SelectOption<FontFamily>[] = [
-  { value: 'default', label: 'Libertinus Serif (Default)' },
-  { value: 'new-computer-modern', label: 'New Computer Modern' },
+  { value: 'new-computer-modern', label: 'New Computer Modern (Default)' },
+  { value: 'libertinus-serif', label: 'Libertinus Serif' },
 ];
 
 export const FONT_SIZE_OPTIONS: SelectOption<FontSize>[] = [
@@ -220,7 +220,7 @@ const BASE_PRESET: PresetSettings = {
   citationStyle: 'apa',
   paperSize: 'a4',
   margin: '2.5cm',
-  font: 'default',
+  font: 'new-computer-modern',
   fontSize: '11pt',
   lineSpacing: '1.5',
   justify: true,
