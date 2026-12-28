@@ -1943,3 +1943,76 @@ test('closing a local sync session releases its loaded documents exactly once', 
     freeText.mockRestore();
   }
 });
+
+test('bulk bootstrap and one watcher batch enforce live source and highlight uniqueness', async () => {
+  const template = await manager.addSource({ title: 'Template' });
+  await manager.closeProject();
+  const path = (id: string) => `.ziegel/sources/${id}.json`;
+  const write = (id: string, withHighlight = false) =>
+    writeFile(
+      join(root, path(id)),
+      JSON.stringify({
+        ...template,
+        id,
+        citekey: id,
+        title: id,
+        highlights: withHighlight
+          ? [
+              {
+                id: 'shared',
+                sourceId: id,
+                attachmentSha256: 'a'.repeat(64),
+                anchor: {
+                  kind: 'pdf',
+                  page: 1,
+                  rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+                },
+                text: 'Quote',
+                color: 'amber',
+                author: { id: 'ada', name: 'Ada' },
+                createdAt: template.createdAt,
+                updatedAt: template.updatedAt,
+              },
+            ]
+          : [],
+      }),
+    );
+  await Promise.all(
+    Array.from({ length: 64 }, (_, i) => write(`bulk${i}`, i === 0)),
+  );
+  const projection = spyOn(LocalSyncSession.prototype, 'getProjection');
+  const session = await LocalSyncSession.bootstrapFromDisk(
+    storage,
+    { ...config },
+    (event) => events.push(event),
+  );
+  try {
+    expect(projection.mock.calls.length).toBeLessThan(10);
+    expect(session.getProjection().project.sources).toHaveLength(65);
+    await rm(join(root, path('bulk0')));
+    await write('BULK0', true);
+    await write('conflict', true);
+    await write('CONFLICT');
+    await write('BULK1');
+    const batch = ['BULK0', 'conflict', 'CONFLICT', 'BULK1', 'bulk0'].map(path);
+    await Reflect.get(session, 'ingestExternal').call(session, new Set(batch));
+    const sources = session.getProjection().project.sources;
+    expect(sources).toHaveLength(66);
+    expect(sources.find((s) => s.id === 'BULK0')?.highlights[0]?.id).toBe(
+      'shared',
+    );
+    expect(sources.some((s) => s.id === 'CONFLICT')).toBe(true);
+    const warnings = events.flatMap((event) =>
+      event.type === 'warning' ? [event.warning.reason] : [],
+    );
+    expect(warnings).toContainEqual(
+      expect.stringContaining('Duplicate source ID: BULK1'),
+    );
+    expect(warnings).toContainEqual(
+      expect.stringContaining('Duplicate highlight ID: shared'),
+    );
+  } finally {
+    projection.mockRestore();
+    await session.close();
+  }
+});
