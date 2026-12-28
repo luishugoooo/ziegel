@@ -15,7 +15,6 @@ import type {
   CopySourcesFromProjectResult,
   SkippedCopySource,
 } from '../../shared/ipc';
-import { copySourceEmbeddingShard } from '../embedding-cache';
 import { type FileChange, fileInfo, projectPath } from '../project-files';
 import { stageAttachment } from './attachment-store';
 import {
@@ -230,14 +229,6 @@ export function copySourcesFromProject(
         }
         setSourceAttachments(source, copiedAttachments);
 
-        const primary = source.attachments[0];
-        await copySourceEmbeddingShard(
-          fromProject.path,
-          destination.path,
-          original.id,
-          primary?.kind === 'pdf' ? primary.sha256 : undefined,
-          source.id,
-        ).catch(() => false);
         if (includeHighlights) {
           source.highlights = original.highlights.map((highlight) => {
             const id = randomUUID();

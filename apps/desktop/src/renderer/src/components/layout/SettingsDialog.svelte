@@ -3,12 +3,11 @@
   import { untrack } from 'svelte';
   import type {
     AppInfo,
-    EmbeddingsAvailability,
     NoscoAvailability,
     NoscoSettings,
     ProjectsDirInfo,
     StartupBehavior,
-    ToolchainProgressEvent,
+    NoscoInstallProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
   import { languageNames, PROOFREADER_LANGUAGES } from '../../../../shared/proofreading';
@@ -20,7 +19,7 @@
     type ThemeMode,
   } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import { formatToolchainProgress } from '../../lib/toolchain-progress';
+  import { formatNoscoInstallProgress } from '../../lib/nosco-install-progress';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -118,13 +117,8 @@
   let locationsOpen = $state(false);
   let checkingPdf = $state(false);
   let installingNosco = $state(false);
-  let noscoProgress = $state<ToolchainProgressEvent | null>(null);
+  let noscoProgress = $state<NoscoInstallProgressEvent | null>(null);
   let pdfError = $state('');
-  let embeddings = $state<EmbeddingsAvailability | null>(null);
-  let embeddingsBusy = $state(false);
-  let installingEmbeddings = $state(false);
-  let embeddingsProgress = $state<ToolchainProgressEvent | null>(null);
-  let embeddingsError = $state('');
   let copyingToken = $state(false);
   let dictionaryOpen = $state(false);
   let spellcheckBusy = $state(false);
@@ -140,103 +134,11 @@
     tabs.find((tab) => tab.id === activeTab)?.label ?? 'Settings',
   );
 
-  function formatDownloadSize(bytes?: number) {
-    if (!bytes || bytes <= 0) return '~333 MB';
-    return `~${Math.round(bytes / 1_000_000)} MB`;
-  }
-
   function formatPlatform(platform?: string) {
     if (platform === 'darwin') return 'macOS';
     if (platform === 'win32') return 'Windows';
     if (platform === 'linux') return 'Linux';
     return platform ?? '';
-  }
-
-  let embeddingsStatus = $derived.by(() => {
-    if (installingEmbeddings) {
-      return formatToolchainProgress(embeddingsProgress, 'Installing…');
-    }
-    if (!embeddings) return 'Checking…';
-    if (!embeddings.installed) {
-      if (!embeddings.hardware.supported || !embeddings.hardware.meetsFloor) {
-        return `Unavailable · ${embeddings.hardware.reasons[0] ?? 'Unsupported device'}`;
-      }
-      return formatDownloadSize(embeddings.hardware.downloadBytes);
-    }
-    if (embeddings.error) return embeddings.error;
-    if (!embeddings.enabled) return 'Paused';
-    if (embeddings.indexing.state === 'indexing') {
-      return `Indexing ${embeddings.indexing.indexedSources}/${embeddings.indexing.totalSources}…`;
-    }
-    if (embeddings.indexing.state === 'error') {
-      return embeddings.indexing.error ?? 'Indexing failed';
-    }
-    return [
-      'Enabled',
-      embeddings.backend?.toUpperCase(),
-      embeddings.indexing.totalSources > 0
-        ? `${embeddings.indexing.indexedSources}/${embeddings.indexing.totalSources} indexed`
-        : undefined,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-  });
-
-  async function updateEmbeddings(
-    action: () => Promise<EmbeddingsAvailability>,
-  ) {
-    if (embeddingsBusy || installingEmbeddings) return;
-    embeddingsBusy = true;
-    embeddingsError = '';
-    try {
-      embeddings = await action();
-    } catch (error) {
-      embeddingsError = errorMessage(error);
-    } finally {
-      embeddingsBusy = false;
-    }
-  }
-
-  function checkEmbeddings() {
-    return updateEmbeddings(() => window.ziegel.semantic.checkEmbeddings());
-  }
-
-  async function installEmbeddings() {
-    if (installingEmbeddings || embeddingsBusy) return;
-    installingEmbeddings = true;
-    embeddingsProgress = null;
-    embeddingsError = '';
-    try {
-      embeddings = await window.ziegel.toolchains.install('embeddings');
-      if (!embeddings.available && embeddings.error) {
-        embeddingsError = embeddings.error;
-      }
-    } catch (error) {
-      embeddingsError = errorMessage(error);
-    } finally {
-      installingEmbeddings = false;
-      embeddingsProgress = null;
-    }
-  }
-
-  function toggleEmbeddings(enabled: boolean) {
-    return updateEmbeddings(() =>
-      window.ziegel.semantic.setEmbeddingsEnabled(enabled),
-    );
-  }
-
-  function reindexEmbeddings() {
-    return updateEmbeddings(async () => {
-      await window.ziegel.semantic.reindexEmbeddings();
-      return window.ziegel.semantic.checkEmbeddings();
-    });
-  }
-
-  function uninstallEmbeddings() {
-    return updateEmbeddings(async () => {
-      await window.ziegel.toolchains.uninstall('embeddings');
-      return window.ziegel.semantic.checkEmbeddings();
-    });
   }
 
   async function updateSpellcheck(action: () => Promise<void>) {
@@ -271,7 +173,7 @@
     if (checkingPdf || installingNosco) return;
     checkingPdf = true;
     pdfError = '';
-    const api = window.ziegel.semantic;
+    const api = window.ziegel.nosco;
     try {
       if (action === 'check') {
         [noscoSettings, availability] = await Promise.all([
@@ -319,8 +221,8 @@
     noscoProgress = null;
     pdfError = '';
     try {
-      availability = await window.ziegel.toolchains.install('nosco');
-      noscoSettings = await window.ziegel.semantic.getSettings();
+      availability = await window.ziegel.nosco.install();
+      noscoSettings = await window.ziegel.nosco.getSettings();
       if (availability.available) locationsOpen = false;
     } catch (error) {
       pdfError = errorMessage(error);
@@ -335,10 +237,10 @@
     checkingPdf = true;
     pdfError = '';
     try {
-      await window.ziegel.toolchains.uninstall('nosco');
+      await window.ziegel.nosco.uninstall();
       [noscoSettings, availability] = await Promise.all([
-        window.ziegel.semantic.getSettings(),
-        window.ziegel.semantic.checkAvailability(),
+        window.ziegel.nosco.getSettings(),
+        window.ziegel.nosco.checkAvailability(),
       ]);
     } catch (error) {
       pdfError = errorMessage(error);
@@ -349,15 +251,9 @@
 
   $effect(() => {
     if (!open) return;
-    const stopProgress = window.ziegel?.toolchains.onProgress((event) => {
-      if (event.tool === 'nosco') noscoProgress = event;
-      else if (event.tool === 'embeddings') embeddingsProgress = event;
+    const stopProgress = window.ziegel?.events.onNoscoInstallProgress((event) => {
+      noscoProgress = event;
     });
-    const stopEmbeddings = window.ziegel?.events.onEmbeddingsStatusUpdated(
-      (status) => {
-        embeddings = status;
-      },
-    );
     const stopNosco = window.ziegel?.events.onNoscoAvailabilityUpdated(
       (status) => {
         availability = status;
@@ -365,7 +261,6 @@
     );
     untrack(() => {
       void updatePdfEngine('check');
-      void checkEmbeddings();
       void updateProjectsDir('load');
       void updateStartupBehavior();
       checkConnector();
@@ -373,7 +268,6 @@
     });
     return () => {
       stopProgress?.();
-      stopEmbeddings?.();
       stopNosco?.();
     };
   });
@@ -606,7 +500,7 @@
                 <div class="flex items-center gap-1.5">
                   <span class="text-xs tabular-nums text-muted-foreground" role="status">
                     {installingNosco
-                      ? formatToolchainProgress(noscoProgress, 'Installing Nosco…')
+                      ? formatNoscoInstallProgress(noscoProgress)
                       : checkingPdf
                         ? 'Checking…'
                         : availability?.available
@@ -694,68 +588,6 @@
               {#if pdfError}
                 <p role="alert" class="wrap-break-word text-xs text-destructive">
                   {pdfError}
-                </p>
-              {/if}
-
-              <div class="flex items-center justify-between gap-2 pt-1">
-                <span>Semantic search</span>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-xs tabular-nums text-muted-foreground" role="status">
-                    {embeddingsStatus}
-                  </span>
-                  {#if !installingEmbeddings && embeddings && !embeddings.installed && embeddings.hardware.supported && embeddings.hardware.meetsFloor}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={embeddingsBusy}
-                      onclick={() => void installEmbeddings()}
-                    >
-                      Install
-                    </Button>
-                  {:else if !installingEmbeddings && embeddings?.installed}
-                    <Button
-                      size="sm"
-                      variant={embeddings.enabled ? 'ghost' : 'outline'}
-                      disabled={embeddingsBusy}
-                      onclick={() => void toggleEmbeddings(!embeddings?.enabled)}
-                    >
-                      {embeddings.enabled ? 'Disable' : 'Enable'}
-                    </Button>
-                  {/if}
-                </div>
-              </div>
-              {#if embeddings?.installed}
-                <details class="text-xs text-muted-foreground">
-                  <summary class="w-fit cursor-pointer rounded-sm">Details</summary>
-                  <div class="mt-2 flex items-center justify-between gap-2 pl-3">
-                    <span class="min-w-0 truncate font-mono text-2xs">
-                      {[embeddings.modelId, embeddings.runtimeVersion]
-                        .filter(Boolean)
-                        .join(' · ') || 'EmbeddingGemma 2'}
-                    </span>
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        disabled={embeddingsBusy || installingEmbeddings || !embeddings.enabled}
-                        onclick={() => void reindexEmbeddings()}
-                      >
-                        Reindex
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={embeddingsBusy || installingEmbeddings}
-                        aria-label="Remove semantic search"
-                        onclick={() => void uninstallEmbeddings()}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  </div>
-                </details>
-              {/if}
-              {#if embeddingsError}
-                <p role="alert" class="wrap-break-word text-xs text-destructive">
-                  {embeddingsError}
                 </p>
               {/if}
             </section>

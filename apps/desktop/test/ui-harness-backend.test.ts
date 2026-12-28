@@ -235,7 +235,7 @@ test('runs real project commands across HTTP and delivers revisioned events over
     for (const highlight of vance?.highlights ?? []) {
       expect(highlight.attachmentSha256).toBe(vance?.attachments[0]?.sha256);
     }
-    expect(await api.semantic.getIndex('src-vance-2025')).toMatchObject({
+    expect(await api.nosco.getIndex('src-vance-2025')).toMatchObject({
       engine: 'nosco',
     });
 

@@ -31,11 +31,6 @@ const ziegel: ZiegelApi = {
     getPath: (file) => webUtils.getPathForFile(file),
     canStartDrag: true,
   },
-  toolchains: {
-    ...requests.toolchains,
-    onProgress: (listener) =>
-      subscribe(ipcDescriptor.toolchainProgress, listener),
-  },
   events: {
     ...bindEvents(subscribe),
     onWindowSaveRequest: (flush, cancel) => {

@@ -88,6 +88,32 @@ describe('ui-harness fixtures and browser API', () => {
     }
   });
 
+  test('project search returns PDF locations and respects the selected zone', async () => {
+    const { api } = await connectHarness({ scenario: 'pdf', latencyMs: 0 });
+    expect(
+      await api.projects.search('configurations', ['caption']),
+    ).toMatchObject([
+      {
+        sourceId: 'src-vance-2025',
+        zone: 'caption',
+        page: 2,
+        bboxes: [{ page: 2, x: 64, y: 145, width: 420, height: 68 }],
+      },
+    ]);
+    expect(await api.projects.search('configurations', ['body'])).toEqual([]);
+  });
+
+  test('setup can install and remove managed Nosco', async () => {
+    const { api } = await connectHarness({ scenario: 'setup', latencyMs: 0 });
+    expect((await api.nosco.checkAvailability()).available).toBe(false);
+    expect(await api.nosco.install()).toMatchObject({
+      available: true,
+      source: 'managed',
+    });
+    await api.nosco.uninstall();
+    expect((await api.nosco.checkAvailability()).available).toBe(false);
+  });
+
   test('in-memory PDF fixtures have valid PDF 1.4 header, xref, and EOF', () => {
     const decoder = new TextDecoder();
     for (const bytes of [SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY]) {
@@ -282,35 +308,4 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
   );
   await controller.loadScenario('empty');
   expect(controller.getState().snapshot?.project.sources).toEqual([]);
-});
-
-test('harness supports optional embeddings install, toggle, vector search, and uninstall', async () => {
-  const { api } = await connectHarness({ scenario: 'default', latencyMs: 0 });
-  const before = await api.semantic.checkEmbeddings();
-  expect(before.installed).toBe(false);
-  expect(
-    await api.semantic.searchVectors({ requestId: 'r0', query: 'attention' }),
-  ).toEqual([]);
-
-  const installed = await api.toolchains.install('embeddings');
-  expect(installed.installed).toBe(true);
-  expect(installed.enabled).toBe(true);
-  expect(installed.available).toBe(true);
-
-  const paused = await api.semantic.setEmbeddingsEnabled(false);
-  expect(paused.enabled).toBe(false);
-  expect(
-    await api.semantic.searchVectors({ requestId: 'r1', query: 'attention' }),
-  ).toEqual([]);
-
-  await api.semantic.setEmbeddingsEnabled(true);
-  await api.semantic.cancelVectorSearch('r2');
-  expect(
-    await api.semantic.searchVectors({ requestId: 'r2', query: 'attention' }),
-  ).toEqual([]);
-
-  await api.toolchains.uninstall('embeddings');
-  const after = await api.semantic.checkEmbeddings();
-  expect(after.installed).toBe(false);
-  expect(after.enabled).toBe(false);
 });

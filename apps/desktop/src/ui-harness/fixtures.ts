@@ -421,8 +421,8 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    start: 187,
-                    end: 190,
+                    start: 180,
+                    end: 183,
                     target_ids: ['b0'],
                     target_groups: [['b0']],
                     target_match: 'single',
@@ -430,8 +430,8 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
                   {
                     kind: 'Bibr',
                     text: '[3, 4]',
-                    start: 214,
-                    end: 220,
+                    start: 207,
+                    end: 213,
                     target_ids: ['b2', 'b3'],
                     target_groups: [['b2'], ['b3']],
                     target_match: 'multiple',

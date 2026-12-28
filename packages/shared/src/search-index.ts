@@ -1,17 +1,158 @@
 import { scanHighlightEmbeds } from './highlights-markdown.js';
-import type { SemanticPdfIndex } from './nosco-contract.js';
-import {
-  abstractSearchChunk,
-  noteSearchChunk,
-  type SemanticSearchChunk,
-  type SemanticSearchHit,
-  type SemanticSearchNote,
-  visitHighlightSearchChunks,
-  visitPdfSearchChunks,
-} from './reader-semantics.js';
+import type {
+  NoscoBBox,
+  NoscoDocument,
+  SemanticPdfIndex,
+} from './nosco-contract.js';
+import { paragraphs, rootSections } from './reader-semantics.js';
 import type { SourceItem } from './types.js';
 
-export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
+export interface SearchHit {
+  attachmentSha256?: string;
+  id: string;
+  sourceId?: string;
+  notePath?: string;
+  highlightId?: string;
+  zone: 'abstract' | 'body' | 'caption' | 'reference' | 'highlight' | 'note';
+  title: string;
+  section?: string;
+  page?: number;
+  bboxes?: NoscoBBox[];
+  snippet: string;
+  score: number;
+}
+
+function validBBoxes(bboxes?: NoscoBBox[]): NoscoBBox[] | undefined {
+  const valid = bboxes?.filter(
+    (box) =>
+      Number.isFinite(box.page) &&
+      box.page >= 1 &&
+      Number.isFinite(box.x) &&
+      Number.isFinite(box.y) &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height) &&
+      box.width > 0 &&
+      box.height > 0,
+  );
+  return valid?.length ? valid : undefined;
+}
+
+export function visitPdfSearchChunks(
+  source: SourceItem,
+  doc: NoscoDocument,
+  search: VisitSearchChunk,
+): void {
+  const base = { sourceId: source.id, title: source.title };
+  let index = 0;
+  for (const { paragraph, section } of paragraphs(rootSections(doc))) {
+    const bboxes = validBBoxes(paragraph.bboxes);
+    search(
+      {
+        ...base,
+        id: `${source.id}:body:${index++}`,
+        zone: 'body',
+        section,
+        page: paragraph.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
+      },
+      paragraph.text,
+    );
+  }
+  [...(doc.figures ?? []), ...(doc.tables ?? [])].forEach((caption, index) => {
+    const bboxes = validBBoxes(caption.bboxes);
+    search(
+      {
+        ...base,
+        id: `${source.id}:caption:${index}`,
+        zone: 'caption',
+        page: caption.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
+      },
+      caption.caption ?? undefined,
+    );
+  });
+  doc.references?.forEach((bib, index) => {
+    const bboxes = validBBoxes(bib.bboxes);
+    search(
+      {
+        ...base,
+        id: `${source.id}:reference:${index}`,
+        zone: 'reference',
+        section: 'References',
+        page: bib.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
+      },
+      bib.raw_citation ||
+        [
+          bib.title,
+          bib.journal,
+          bib.book_title,
+          ...(bib.authors ?? []).map(
+            (author) =>
+              author.raw_name ??
+              [author.first_name, author.last_name].filter(Boolean).join(' '),
+          ),
+        ]
+          .filter(Boolean)
+          .join(' '),
+    );
+  });
+}
+
+export function visitHighlightSearchChunks(
+  source: SourceItem,
+  search: VisitSearchChunk,
+): void {
+  const base = { sourceId: source.id, title: source.title };
+  for (const highlight of source.highlights) {
+    search(
+      {
+        ...base,
+        id: `${source.id}:highlight:${highlight.id}`,
+        highlightId: highlight.id,
+        zone: 'highlight',
+        section: highlight.section,
+        page:
+          highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined,
+      },
+      [highlight.text, highlight.annotation].filter(Boolean).join(' '),
+    );
+  }
+}
+
+export function abstractSearchChunk(
+  source: Pick<SourceItem, 'id' | 'title'>,
+  page?: number,
+): SearchChunk {
+  return {
+    sourceId: source.id,
+    title: source.title,
+    id: `${source.id}:abstract`,
+    zone: 'abstract',
+    page,
+  };
+}
+
+export interface SearchNote {
+  path: string;
+  title: string;
+  content: string;
+}
+
+export function noteSearchChunk(note: SearchNote): SearchChunk {
+  return {
+    id: `note:${note.path}`,
+    notePath: note.path,
+    title: note.title,
+    zone: 'note',
+  };
+}
+
+type VisitSearchChunk = (hit: SearchChunk, content?: string) => void;
+
+export type SearchChunk = Omit<SearchHit, 'snippet' | 'score'>;
+
+export const zoneWeights: Record<SearchHit['zone'], number> = {
   abstract: 1.4,
   body: 1.25,
   caption: 1.15,
@@ -30,21 +171,17 @@ export function searchTokens(text: string) {
   );
 }
 
-export function centeredSnippet(
-  text: string,
-  index: number,
-  length: number,
-): string {
-  const size = 160;
-  if (text.length <= size) return text;
+const SNIPPET_SIZE = 160;
+
+function centeredSnippet(text: string, index: number, length: number): string {
   const start = Math.max(
     0,
     Math.min(
-      text.length - size,
-      index - Math.floor((size - Math.min(length, size)) / 2),
+      text.length - SNIPPET_SIZE,
+      index - Math.floor((SNIPPET_SIZE - Math.min(length, SNIPPET_SIZE)) / 2),
     ),
   );
-  const end = start + size;
+  const end = start + SNIPPET_SIZE;
   return `${start ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
 }
 
@@ -62,101 +199,46 @@ export function normalizeSearchLimit(limit?: number): number {
   return Number.isFinite(limit) ? Math.trunc(limit) : Number.MAX_SAFE_INTEGER;
 }
 
-export function hasSearchPhrase(
-  text: string,
+function phraseIndex(
+  tokens: ReturnType<typeof searchTokens>,
   words: readonly string[],
-): boolean {
-  if (words.length <= 1) return false;
-  const tokens = searchTokens(text);
-  for (let i = 0; i <= tokens.length - words.length; i++) {
-    if (tokens[i].word !== words[0]) continue;
-    let matched = true;
-    for (let j = 1; j < words.length; j++) {
-      if (tokens[i + j].word !== words[j]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return true;
-  }
-  return false;
+): number {
+  if (words.length <= 1) return -1;
+  return tokens.findIndex(
+    ({ word }, index) =>
+      word === words[0] &&
+      words.every((part, offset) => tokens[index + offset]?.word === part),
+  );
 }
 
-export function scoreSemanticSearchChunk(
-  hit: SemanticSearchChunk,
+export function searchSnippet(
   text: string,
-  words: string[],
-  terms: ReadonlySet<string>,
-  termWeights?: ReadonlyMap<string, number>,
-  totalWeight?: number,
-): SemanticSearchHit | undefined {
+  words: readonly string[],
+  termWeights: ReadonlyMap<string, number>,
+): string {
+  if (text.length <= SNIPPET_SIZE) return text;
   const tokens = searchTokens(text);
-  const matched = tokens.filter(({ word }) => terms.has(word));
-  if (!matched.length) return undefined;
-  const matchedTerms = new Set(matched.map(({ word }) => word));
-  const allTermsMatched = matchedTerms.size === terms.size;
-  const phrase =
-    words.length > 1 && allTermsMatched
-      ? tokens.findIndex(
-          ({ word }, index) =>
-            word === words[0] &&
-            words.every(
-              (part, offset) => tokens[index + offset]?.word === part,
-            ),
-        )
-      : -1;
-  let coverage: number;
-  if (allTermsMatched) {
-    coverage = 1;
-  } else if (termWeights) {
-    // Accumulate in termWeights insertion order so scores are independent of document word order.
-    let matchedWeight = 0;
-    let denom = totalWeight ?? 0;
-    const computeDenom = denom <= 0;
-    for (const [word, weight] of termWeights) {
-      if (computeDenom && terms.has(word)) denom += weight;
-      if (matchedTerms.has(word)) matchedWeight += weight;
-    }
-    for (const word of terms) {
-      if (termWeights.has(word)) continue;
-      if (computeDenom) denom += 1;
-      if (matchedTerms.has(word)) matchedWeight += 1;
-    }
-    coverage = denom > 0 ? matchedWeight / denom : 0;
-  } else {
-    coverage = matchedTerms.size / terms.size;
-  }
-  const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
-  let anchor = matched[0];
-  let end = anchor;
+  if (!tokens.length) return centeredSnippet(text, 0, 0);
+  const phrase = phraseIndex(tokens, words);
   if (phrase >= 0) {
-    anchor = tokens[phrase];
-    end = tokens[phrase + words.length - 1];
-  } else if (termWeights) {
-    let bestWeight = termWeights.get(anchor.word) ?? 1;
-    for (let i = 1; i < matched.length; i++) {
-      const weight = termWeights.get(matched[i].word) ?? 1;
-      if (weight > bestWeight) {
-        bestWeight = weight;
-        anchor = matched[i];
-      }
-    }
-    end = anchor;
+    const start = tokens[phrase].index;
+    const end = tokens[phrase + words.length - 1];
+    return centeredSnippet(text, start, end.index + end.length - start);
   }
-  return {
-    ...hit,
-    score,
-    fullCoverage: allTermsMatched,
-    snippet: centeredSnippet(
-      text,
-      anchor.index,
-      end.index + end.length - anchor.index,
-    ),
-  };
+  let anchor = tokens[0];
+  let bestWeight = 0;
+  for (const token of tokens) {
+    const weight = termWeights.get(token.word) ?? 0;
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      anchor = token;
+    }
+  }
+  return centeredSnippet(text, anchor.index, anchor.length);
 }
 
 interface IndexedChunk {
-  hit: SemanticSearchChunk;
+  hit: SearchChunk;
   text: string;
   words: string[];
   unitOrder: number;
@@ -221,7 +303,7 @@ interface NoteChunks {
   embeds: Map<string, number | undefined>;
 }
 
-export class SemanticSearchIndex {
+export class ProjectSearchIndex {
   private readonly sources = new Map<string, SourceChunks>();
   private readonly notes = new Map<string, NoteChunks>();
   private readonly uses = new Map<string, Set<string>>();
@@ -244,7 +326,7 @@ export class SemanticSearchIndex {
   }
 
   private addChunk(
-    hit: SemanticSearchChunk,
+    hit: SearchChunk,
     content: string | undefined,
     unitOrder: number,
     zoneOrder: number,
@@ -399,7 +481,7 @@ export class SemanticSearchIndex {
     this.sources.delete(sourceId);
   }
 
-  setNote(note: SemanticSearchNote): void {
+  setNote(note: SearchNote): void {
     const order = this.notes.get(note.path)?.order ?? this.nextUnit++;
     this.removeNote(note.path);
     const chunks: NoteChunks = { order, title: note.title, embeds: new Map() };
@@ -449,8 +531,8 @@ export class SemanticSearchIndex {
 
   search(
     query: string,
-    options?: { zones?: SemanticSearchHit['zone'][]; limit?: number },
-  ): SemanticSearchHit[] {
+    options?: { zones?: SearchHit['zone'][]; limit?: number },
+  ): SearchHit[] {
     const limit = normalizeSearchLimit(options?.limit);
     if (limit === 0 || this.chunks.size === 0) return [];
     const words = searchTokens(query).map(({ word }) => word);
@@ -462,7 +544,7 @@ export class SemanticSearchIndex {
     let maxZoneWeight = 0;
     for (const [zone, weight] of Object.entries(zoneWeights)) {
       if (
-        (!zones || zones.has(zone as SemanticSearchHit['zone'])) &&
+        (!zones || zones.has(zone as SearchHit['zone'])) &&
         weight > maxZoneWeight
       ) {
         maxZoneWeight = weight;
@@ -471,8 +553,7 @@ export class SemanticSearchIndex {
     if (maxZoneWeight <= 0) return [];
 
     const totalChunks = this.chunks.size;
-    // Order terms deterministically by (df ASC, word ASC) so posting accumulation and
-    // scoreSemanticSearchChunk sum IDF weights in the exact same floating-point order.
+    // Sum weights in a stable order so ties are independent of document word order.
     const orderedTerms = [...terms]
       .map((word) => {
         const ids = this.postings.get(word);
@@ -482,7 +563,6 @@ export class SemanticSearchIndex {
 
     const termWeights = new Map<string, number>();
     const termPostings: Array<{
-      word: string;
       weight: number;
       ids: Set<number>;
     }> = [];
@@ -492,7 +572,7 @@ export class SemanticSearchIndex {
       termWeights.set(word, weight);
       totalWeight += weight;
       if (ids && df > 0) {
-        termPostings.push({ word, weight, ids });
+        termPostings.push({ weight, ids });
       }
     }
     if (!termPostings.length || totalWeight <= 0) return [];
@@ -556,19 +636,18 @@ export class SemanticSearchIndex {
       }
     }
 
-    const canCheckPhrase = words.length > 1 && termCount === terms.size;
     const topConfirmed: RankedCandidate[] = [];
     const phraseCandidates: RankedCandidate[] = [];
 
     for (const candidate of candidates.values()) {
       const allTermsMatched = candidate.count === terms.size;
       const coverage = allTermsMatched ? 1 : candidate.weight / totalWeight;
-      if (canCheckPhrase && allTermsMatched) {
+      if (words.length > 1 && allTermsMatched) {
         phraseCandidates.push({
           id: candidate.id,
           chunk: candidate.chunk,
           zoneWeight: candidate.zoneWeight,
-          score: candidate.zoneWeight * (coverage + 0.75),
+          score: candidate.zoneWeight * 1.75,
         });
       } else {
         insertTopK(
@@ -593,36 +672,18 @@ export class SemanticSearchIndex {
         ) {
           break;
         }
-        const confirmedScore =
-          candidate.zoneWeight *
-          (hasSearchPhrase(candidate.chunk.text, words) ? 1.75 : 1);
-        insertTopK(
-          topConfirmed,
-          {
-            id: candidate.id,
-            chunk: candidate.chunk,
-            zoneWeight: candidate.zoneWeight,
-            score: confirmedScore,
-          },
-          limit,
-        );
+        if (phraseIndex(searchTokens(candidate.chunk.text), words) < 0) {
+          candidate.score = candidate.zoneWeight;
+        }
+        insertTopK(topConfirmed, candidate, limit);
       }
     }
 
-    // Keep the scan's source, zone and document order when scores tie.
-    // Materialize snippets only for the final top-K winners.
-    const results: SemanticSearchHit[] = [];
-    for (const entry of topConfirmed) {
-      const hit = scoreSemanticSearchChunk(
-        entry.chunk.hit,
-        entry.chunk.text,
-        words,
-        terms,
-        termWeights,
-        totalWeight,
-      );
-      if (hit) results.push(hit);
-    }
-    return results;
+    // Only the final matches need snippets. Ranking already computed their scores.
+    return topConfirmed.map(({ chunk, score }) => ({
+      ...chunk.hit,
+      score,
+      snippet: searchSnippet(chunk.text, words, termWeights),
+    }));
   }
 }

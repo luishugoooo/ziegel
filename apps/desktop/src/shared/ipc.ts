@@ -10,8 +10,8 @@ import type {
   ProjectData,
   ProjectFileData,
   ProjectRegistryEntry,
+  SearchHit,
   SemanticPdfIndex,
-  SemanticSearchHit,
   SmartCollection,
   SourceHighlight,
   SourceItem,
@@ -310,7 +310,6 @@ export type StartupBehavior = 'reopen' | 'welcome';
 
 export interface AppSettings extends NoscoSettings {
   startupBehavior?: StartupBehavior;
-  embeddingsEnabled?: boolean;
   projectsDir?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
@@ -417,20 +416,17 @@ export interface NoscoAvailability {
   error?: string;
 }
 
-export type ToolchainId = 'nosco' | 'embeddings';
+export type NoscoInstallStage =
+  'downloading' | 'verifying' | 'extracting' | 'done' | 'error';
 
-export type ToolchainInstallStage =
-  'probing' | 'downloading' | 'verifying' | 'extracting' | 'done' | 'error';
-
-export interface ToolchainProgressEvent {
-  tool: ToolchainId;
-  stage: ToolchainInstallStage;
+export interface NoscoInstallProgressEvent {
+  stage: NoscoInstallStage;
   receivedBytes?: number;
   totalBytes?: number;
   message?: string;
 }
 
-export interface SemanticIndexUpdatedEvent {
+export interface PdfIndexUpdatedEvent {
   projectId: string;
   sourceId: string;
   index: SemanticPdfIndex | null;
@@ -642,6 +638,7 @@ export interface ZiegelApi {
     consumePendingDeepLinks(): Promise<SyncDeepLinkEvent[]>;
   };
   projects: {
+    search(query: string, zones?: SearchHit['zone'][]): Promise<SearchHit[]>;
     create(
       name: string,
       options?: CreateProjectOptions,
@@ -729,7 +726,9 @@ export interface ZiegelApi {
     openAttachmentExternal(id: string, hash?: string): Promise<void>;
     revealAttachment(id: string, hash?: string): Promise<void>;
   };
-  semantic: {
+  nosco: {
+    install(): Promise<NoscoAvailability>;
+    uninstall(): Promise<void>;
     checkAvailability(): Promise<NoscoAvailability>;
     getSettings(): Promise<NoscoSettings>;
     configure(settings: NoscoSettings): Promise<NoscoAvailability>;
@@ -751,17 +750,6 @@ export interface ZiegelApi {
     promoteGraphNode(
       input: PromoteGraphNodeInput,
     ): Promise<PromoteGraphNodeResult>;
-    search(
-      query: string,
-      zones?: SemanticSearchHit['zone'][],
-    ): Promise<SemanticSearchHit[]>;
-    checkEmbeddings(): Promise<EmbeddingsAvailability>;
-    setEmbeddingsEnabled(enabled: boolean): Promise<EmbeddingsAvailability>;
-    reindexEmbeddings(): Promise<void>;
-    searchVectors(
-      request: SemanticVectorSearchRequest,
-    ): Promise<SemanticVectorSearchHit[]>;
-    cancelVectorSearch(requestId: string): Promise<void>;
   };
   files: {
     getPath(file: File): string;
@@ -861,13 +849,6 @@ export interface ZiegelApi {
       previewPath?: string | string[],
     ): Promise<void>;
   };
-  toolchains: {
-    install<T extends ToolchainId>(
-      tool: T,
-    ): Promise<ToolchainInstallResultMap[T]>;
-    uninstall(tool: ToolchainId): Promise<void>;
-    onProgress(listener: (event: ToolchainProgressEvent) => void): () => void;
-  };
   setup: {
     getState(): Promise<SetupState>;
     complete(): Promise<void>;
@@ -923,8 +904,8 @@ export interface ZiegelApi {
     onSyncNotification(
       listener: (event: SyncNotificationEvent) => void,
     ): () => void;
-    onSemanticIndexUpdated(
-      listener: (event: SemanticIndexUpdatedEvent) => void,
+    onPdfIndexUpdated(
+      listener: (event: PdfIndexUpdatedEvent) => void,
     ): () => void;
     onNoscoAvailabilityUpdated(
       listener: (event: NoscoAvailability) => void,
@@ -932,8 +913,8 @@ export interface ZiegelApi {
     onCitationEnrichmentUpdated(
       listener: (event: CitationEnrichmentStatusEvent) => void,
     ): () => void;
-    onEmbeddingsStatusUpdated(
-      listener: (event: EmbeddingsAvailability) => void,
+    onNoscoInstallProgress(
+      listener: (event: NoscoInstallProgressEvent) => void,
     ): () => void;
     onSourceUpgraded(
       listener: (event: SourceUpgradedEvent) => void,
@@ -957,12 +938,8 @@ export interface ZiegelApi {
   };
 }
 
-export type ZiegelRequests = Omit<
-  ZiegelApi,
-  'events' | 'files' | 'toolchains'
-> & {
+export type ZiegelRequests = Omit<ZiegelApi, 'events' | 'files'> & {
   files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
-  toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
 };
 export const SPELLCHECK_UPDATED = 'ziegel:spellcheck-updated';
 export const IMPORT_PROGRESS = 'ziegel:import-progress';
@@ -975,12 +952,12 @@ export const SYNC_NOTIFICATION = 'ziegel:sync-notification';
 export const PROJECT_UPDATED = 'ziegel:project-updated';
 export const NOTE_UPDATED = 'ziegel:note-updated';
 
-export const SEMANTIC_INDEX_UPDATED = 'ziegel:semantic-index-updated';
+export const PDF_INDEX_UPDATED = 'ziegel:pdf-index-updated';
 export const NOSCO_AVAILABILITY_UPDATED = 'ziegel:nosco-availability-updated';
 export const CITATION_ENRICHMENT_UPDATED = 'ziegel:citation-enrichment-updated';
 export const SOURCE_UPGRADED = 'ziegel:source-upgraded';
 export const PDF_FETCH_STATUS = 'ziegel:pdf-fetch-status';
-export const TOOLCHAIN_PROGRESS = 'ziegel:toolchain-progress';
+export const NOSCO_INSTALL_PROGRESS = 'ziegel:nosco-install-progress';
 export const TYPST_DIAGNOSTICS = 'ziegel:typst-diagnostics';
 export const TYPST_SHOW_DOCUMENT = 'ziegel:typst-show-document';
 export const TYPST_PREVIEW_STATUS = 'ziegel:typst-preview-status';
@@ -989,56 +966,6 @@ declare global {
   interface Window {
     ziegel: ZiegelApi;
   }
-}
-
-export const EMBEDDINGS_STATUS_UPDATED = 'ziegel:embeddings-status-updated';
-export interface EmbeddingsHardwareCheck {
-  supported: boolean;
-  meetsFloor: boolean;
-  recommended: boolean;
-  platform: string;
-  totalMemoryBytes: number;
-  cpuCores: number;
-  hasSimd: boolean;
-  toolsDiskFreeBytes?: number;
-  projectDiskFreeBytes?: number;
-  downloadBytes?: number;
-  reasons: string[];
-}
-export interface EmbeddingsIndexStatus {
-  state: 'idle' | 'indexing' | 'error';
-  indexedSources: number;
-  totalSources: number;
-  indexedPassages: number;
-  error?: string;
-}
-export interface EmbeddingsAvailability {
-  available: boolean;
-  installed: boolean;
-  enabled: boolean;
-  binaryFound: boolean;
-  modelFound: boolean;
-  managed: boolean;
-  runtimeVersion?: string;
-  modelId?: string;
-  backend?: 'cpu' | 'metal' | 'vulkan' | 'cuda';
-  probeLatencyMs?: number;
-  hardware: EmbeddingsHardwareCheck;
-  indexing: EmbeddingsIndexStatus;
-  error?: string;
-}
-export interface SemanticVectorSearchRequest {
-  requestId: string;
-  query: string;
-  zones?: SemanticSearchHit['zone'][];
-  limit?: number;
-}
-export type SemanticVectorSearchHit = SemanticSearchHit & {
-  lexicalIds?: string[];
-};
-export interface ToolchainInstallResultMap {
-  nosco: NoscoAvailability;
-  embeddings: EmbeddingsAvailability;
 }
 
 export type BulkImportDuplicatePolicy = 'skip' | 'merge' | 'keep-both';

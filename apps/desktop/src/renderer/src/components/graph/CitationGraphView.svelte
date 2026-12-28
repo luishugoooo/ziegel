@@ -267,7 +267,7 @@
       return;
     }
     contextLoading = true;
-    void window.ziegel.semantic
+    void window.ziegel.nosco
       .getCitationContexts(citingProjectIds.slice(0, 12), target.id)
       .catch(() => ({}))
       .then((bySource) => {

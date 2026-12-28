@@ -8,10 +8,6 @@ If you remember a table of travel times but not which paper it came from, type `
 
 You can also narrow results with `abs:` for abstracts, `body:` for main text, `ref:` for references and `note:` for notes, or click those filters along the bottom of the search window.
 
-## Search by meaning
-
-When you don’t remember the exact wording, open *Settings → General* on supported computers and install *Semantic search*. The *Related in PDFs* results find passages that describe the same idea using different words.
-
 ## Jump to a file or command
 
 Press *Ctrl+P* (⌘P on Mac) to open any file by name. To run a command from project search, start with `>`, such as `>Open citation graph`.

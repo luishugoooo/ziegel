@@ -8,8 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CitationEnrichmentService } from '../main/citation-enrichment-service';
 import { createAppHandlers } from '../main/ipc-handlers';
 import { LibraryImportService } from '../main/library-import-service';
+import { ProjectIndexService } from '../main/project-index-service';
 import { ProjectManager } from '../main/project-manager';
-import { SemanticIndexService } from '../main/semantic-index-service';
 import { SettingsStore } from '../main/settings-store';
 import * as IPC from '../shared/ipc';
 import {
@@ -22,9 +22,9 @@ import {
   createFixtureFetch,
   FixtureNosco,
   fixtureLsp,
+  fixtureNoscoInstaller,
   fixtureSpellcheck,
   fixtureSync,
-  fixtureTools,
   fixtureTypst,
 } from './platform-fixtures.mts';
 import { seedWorkspace } from './seed-workspace.mts';
@@ -68,7 +68,6 @@ async function createWorkspace(
     noscoSource: 'managed',
   });
   const nosco = new FixtureNosco(settings, root, seed);
-  const tools = fixtureTools(nosco, publish);
   let projectRevision = 0;
   const background = new Set<Promise<unknown>>();
   function track<T>(operation: Promise<T>): Promise<T> {
@@ -91,22 +90,22 @@ async function createWorkspace(
     onSourceUpgraded: (event) => publish(IPC.SOURCE_UPGRADED, event),
     onPdfFetchStatus: (event) => publish(IPC.PDF_FETCH_STATUS, event),
     onPdfAttached: (projectId, sourceId) => {
-      void track(semanticIndex.indexSource(sourceId, { projectId })).catch(
+      void track(projectIndex.indexSource(sourceId, { projectId })).catch(
         console.warn,
       );
     },
     // Fixture HTTP responses never reach a real network. Avoid host DNS too.
     dnsLookup: async () => [{ address: '192.0.2.1', family: 4 }],
   });
-  const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
-    publish(IPC.SEMANTIC_INDEX_UPDATED, event),
+  const projectIndex = new ProjectIndexService(projects, nosco, (event) =>
+    publish(IPC.PDF_INDEX_UPDATED, event),
   );
   const indexInBackground = () =>
-    track(semanticIndex.indexProjectInBackground());
+    track(projectIndex.indexProjectInBackground());
   const citationEnrichment = new CitationEnrichmentService({
     projects,
     nosco,
-    semanticIndex,
+    projectIndex,
     fetchImpl,
     onStatusUpdated: (event) => publish(IPC.CITATION_ENRICHMENT_UPDATED, event),
   });
@@ -123,7 +122,6 @@ async function createWorkspace(
     settings,
     nosco,
     defaultProjectsDir: projectsDir,
-    userDataDir: registryDir,
     citationEnrichment,
     spellcheck,
     libraryImport: {
@@ -139,22 +137,19 @@ async function createWorkspace(
         return { installations: [inspection.installation], inspection };
       },
     },
-    semanticIndex: {
-      getIndex: semanticIndex.getIndex.bind(semanticIndex),
-      reindex: semanticIndex.reindex.bind(semanticIndex),
-      getCitationGraph: semanticIndex.getCitationGraph.bind(semanticIndex),
+    projectIndex: {
+      getIndex: projectIndex.getIndex.bind(projectIndex),
+      reindex: projectIndex.reindex.bind(projectIndex),
+      getCitationGraph: projectIndex.getCitationGraph.bind(projectIndex),
       getVisualCitationGraph:
-        semanticIndex.getVisualCitationGraph.bind(semanticIndex),
-      getCitationContexts:
-        semanticIndex.getCitationContexts.bind(semanticIndex),
+        projectIndex.getVisualCitationGraph.bind(projectIndex),
+      getCitationContexts: projectIndex.getCitationContexts.bind(projectIndex),
       isFullNoscoAvailable:
-        semanticIndex.isFullNoscoAvailable.bind(semanticIndex),
-      search: semanticIndex.search.bind(semanticIndex),
+        projectIndex.isFullNoscoAvailable.bind(projectIndex),
+      search: projectIndex.search.bind(projectIndex),
       indexProjectInBackground: indexInBackground,
     },
-    toolchains: tools.toolchains,
-    embeddingIndex: tools.embeddingIndex,
-    onToolchainProgress: tools.progress,
+    noscoInstaller: fixtureNoscoInstaller(nosco, publish),
     onNoscoAvailabilityUpdated: (event) =>
       publish(IPC.NOSCO_AVAILABILITY_UPDATED, event),
     connector: { status: () => projects.getConnectorStatus(version, false) },
@@ -222,7 +217,6 @@ async function createWorkspace(
         electron: 'harness',
         platform: process.platform,
       }),
-      checkEmbeddingsHardware: tools.checkEmbeddingsHardware,
     },
   });
   const handlers = requestHandlers(handlerTable);

@@ -21,9 +21,6 @@ import type {
   ReferenceFileFormat,
   ReferenceFileImportRequest,
   SyncDeepLinkEvent,
-  ToolchainId,
-  ToolchainInstallResultMap,
-  ToolchainProgressEvent,
   ZiegelRequests,
   ZoteroCollectionGranularity,
   ZoteroImportMode,
@@ -32,24 +29,22 @@ import type {
 import { requestHandlers } from '../shared/ipc-descriptor';
 import type { CitationEnrichmentService } from './citation-enrichment-service';
 import type { ConnectorServer } from './connector-server';
-import type { EmbeddingIndexService } from './embedding-index-service';
-import { checkEmbeddingsHardware } from './hardware-probe';
 import type { LibraryImportService } from './library-import-service';
 import {
   buildFallbackDragBitmap,
   createDragIconResolver,
   resolveDragFilePath,
 } from './native-drag';
+import type { NoscoInstaller } from './nosco-installer';
 import type { NoscoService } from './nosco-service';
 import { atomicWrite } from './project-files';
+import type { ProjectIndexService } from './project-index-service';
 import type { ProjectManager } from './project-manager';
-import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
 import { resolveFirstRunSetupState } from './setup-state';
 import type { SpellcheckService } from './spellcheck-service';
 import type { SyncService } from './sync/sync-service';
 import type { TinymistLspService } from './tinymist-lsp';
-import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
 
 const pdfFilters = [{ name: 'PDF documents', extensions: ['pdf'] }];
@@ -317,7 +312,6 @@ interface AppPlatform {
   startDrag(target: NativeDragTarget): Promise<void>;
   setWindowTheme(dark: boolean): void;
   getAppInfo(): AppInfo;
-  checkEmbeddingsHardware: typeof checkEmbeddingsHardware;
 }
 
 export interface AppHandlerDependencies {
@@ -325,7 +319,6 @@ export interface AppHandlerDependencies {
   projects: ProjectManager;
   settings: SettingsStore;
   defaultProjectsDir: string;
-  userDataDir: string;
   typst: Pick<TypstService, 'exportPdf'>;
   lsp: Pick<
     TinymistLspService,
@@ -348,8 +341,8 @@ export interface AppHandlerDependencies {
     NoscoService,
     'checkAvailability' | 'invalidateCapabilities' | 'refreshCapabilities'
   >;
-  semanticIndex: Pick<
-    SemanticIndexService,
+  projectIndex: Pick<
+    ProjectIndexService,
     | 'getCitationContexts'
     | 'getCitationGraph'
     | 'getIndex'
@@ -359,16 +352,9 @@ export interface AppHandlerDependencies {
     | 'reindex'
     | 'search'
   >;
-  toolchains: Pick<ToolchainManager, 'install' | 'uninstall'> &
-    Partial<Pick<ToolchainManager, 'getNoscoDownloadBytes'>>;
-  embeddingIndex: Pick<
-    EmbeddingIndexService,
-    | 'cancelVectorSearch'
-    | 'checkAvailability'
-    | 'onUninstalled'
-    | 'reindexProject'
-    | 'searchVectors'
-    | 'setEnabled'
+  noscoInstaller: Pick<
+    NoscoInstaller,
+    'install' | 'uninstall' | 'getDownloadBytes'
   >;
   citationEnrichment: Pick<
     CitationEnrichmentService,
@@ -436,7 +422,6 @@ export interface AppHandlerDependencies {
     | 'inspectZoteroPath'
     | 'runZoteroImport'
   >;
-  onToolchainProgress?: (event: ToolchainProgressEvent) => void;
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void;
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[];
 }
@@ -446,19 +431,16 @@ export function createAppHandlers({
   projects,
   settings,
   defaultProjectsDir,
-  userDataDir,
   typst,
   lsp,
   connector,
   nosco,
-  semanticIndex,
-  toolchains,
-  embeddingIndex,
+  projectIndex,
+  noscoInstaller,
   citationEnrichment,
   sync,
   spellcheck,
   libraryImport,
-  onToolchainProgress,
   onNoscoAvailabilityUpdated,
   consumePendingDeepLinks,
 }: AppHandlerDependencies): ZiegelRequests {
@@ -522,62 +504,12 @@ export function createAppHandlers({
     return results;
   };
   const startIndexing = () =>
-    void semanticIndex.indexProjectInBackground().catch(console.warn);
+    void projectIndex.indexProjectInBackground().catch(console.warn);
   const projectsDirInfo = (custom?: string) => ({
     current: custom ?? defaultProjectsDir,
     custom,
     defaultDir: defaultProjectsDir,
   });
-
-  let embeddingsInstall:
-    | Promise<ToolchainInstallResultMap['embeddings']>
-    | undefined;
-  async function installEmbeddings(): Promise<
-    ToolchainInstallResultMap['embeddings']
-  > {
-    let availability: ToolchainInstallResultMap['embeddings'];
-    try {
-      const activeLocation = await projects.getActiveProjectLocation();
-      const hardware = await platform.checkEmbeddingsHardware({
-        userDataDir,
-        projectDir: activeLocation?.path,
-      });
-      if (!hardware.supported || !hardware.meetsFloor) {
-        throw new Error(
-          hardware.reasons[0] ??
-            'Semantic search is not supported on this device.',
-        );
-      }
-      await toolchains.install('embeddings', { emitTerminal: false });
-      onToolchainProgress?.({
-        tool: 'embeddings',
-        stage: 'probing',
-        message: 'Verifying runtime…',
-      });
-      availability = await embeddingIndex.checkAvailability({
-        runProbe: true,
-      });
-      if (availability.available) {
-        availability = await embeddingIndex.setEnabled(true);
-      }
-    } catch (error) {
-      onToolchainProgress?.({
-        tool: 'embeddings',
-        stage: 'error',
-        message: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
-    const ready = availability.available && availability.enabled;
-    onToolchainProgress?.({
-      tool: 'embeddings',
-      stage: ready ? 'done' : 'error',
-      message: ready
-        ? 'Installed'
-        : (availability.error ?? 'Semantic search could not be enabled.'),
-    });
-    return availability;
-  }
 
   const handlers: ZiegelRequests = {
     sync: {
@@ -678,6 +610,7 @@ export function createAppHandlers({
       consumePendingDeepLinks: async () => consumePendingDeepLinks?.() ?? [],
     },
     projects: {
+      search: (query, zones) => projectIndex.search(query, zones),
       async create(name, options) {
         const folder = options?.customFolder
           ? (
@@ -890,7 +823,24 @@ export function createAppHandlers({
     files: {
       startDrag: platform.startDrag,
     },
-    semantic: {
+    nosco: {
+      async install() {
+        try {
+          await noscoInstaller.install();
+          await settings.update({ noscoSource: 'managed' });
+        } finally {
+          nosco.invalidateCapabilities();
+        }
+        const availability = await nosco.checkAvailability();
+        onNoscoAvailabilityUpdated?.(availability);
+        if (availability.canInspect) startIndexing();
+        return availability;
+      },
+      async uninstall() {
+        await noscoInstaller.uninstall();
+        nosco.invalidateCapabilities();
+        onNoscoAvailabilityUpdated?.(await nosco.checkAvailability());
+      },
       checkAvailability: () => {
         nosco.refreshCapabilities();
         return nosco.checkAvailability();
@@ -949,18 +899,18 @@ export function createAppHandlers({
         });
         return filePaths[0] ?? null;
       },
-      getIndex: (sourceId, hash) => semanticIndex.getIndex(sourceId, hash),
-      reindex: (sourceId) => semanticIndex.reindex(sourceId),
-      getCitationGraph: () => semanticIndex.getCitationGraph(),
+      getIndex: (sourceId, hash) => projectIndex.getIndex(sourceId, hash),
+      reindex: (sourceId) => projectIndex.reindex(sourceId),
+      getCitationGraph: () => projectIndex.getCitationGraph(),
       async getVisualCitationGraph() {
-        if (!(await semanticIndex.isFullNoscoAvailable())) return null;
+        if (!(await projectIndex.isFullNoscoAvailable())) return null;
         const cache = await citationEnrichment.readActiveCache();
-        return semanticIndex.getVisualCitationGraph(cache);
+        return projectIndex.getVisualCitationGraph(cache);
       },
       async getCitationContexts(fromSourceIds, targetNodeId) {
-        if (!(await semanticIndex.isFullNoscoAvailable())) return {};
+        if (!(await projectIndex.isFullNoscoAvailable())) return {};
         const cache = await citationEnrichment.readActiveCache();
-        return semanticIndex.getCitationContexts(
+        return projectIndex.getCitationContexts(
           fromSourceIds,
           targetNodeId,
           cache,
@@ -969,21 +919,12 @@ export function createAppHandlers({
       enrichCitationGraph: (options) => citationEnrichment.enrich(options),
       cancelCitationEnrichment: () => citationEnrichment.cancel(),
       async promoteGraphNode(input) {
-        if (!(await semanticIndex.isFullNoscoAvailable())) {
+        if (!(await projectIndex.isFullNoscoAvailable())) {
           throw new Error(
             'Citation graph requires Nosco with fulltext models installed.',
           );
         }
         return projects.promoteGraphSource(input);
-      },
-      search: (query, zones) => semanticIndex.search(query, zones),
-      checkEmbeddings: () => embeddingIndex.checkAvailability(),
-      setEmbeddingsEnabled: (enabled) =>
-        embeddingIndex.setEnabled(enabled === true),
-      reindexEmbeddings: () => embeddingIndex.reindexProject(),
-      searchVectors: (request) => embeddingIndex.searchVectors(request),
-      cancelVectorSearch: async (requestId) => {
-        embeddingIndex.cancelVectorSearch(requestId);
       },
     },
     highlights: {
@@ -1138,52 +1079,13 @@ export function createAppHandlers({
         return typst.exportPdf(projectPath, path, target.filePath);
       },
     },
-    toolchains: {
-      async install<T extends ToolchainId>(
-        tool: T,
-      ): Promise<ToolchainInstallResultMap[T]> {
-        if (tool === 'embeddings') {
-          embeddingsInstall ??= installEmbeddings().finally(() => {
-            embeddingsInstall = undefined;
-          });
-          return (await embeddingsInstall) as ToolchainInstallResultMap[T];
-        }
-        if (tool !== 'nosco')
-          throw new Error(`Unknown toolchain: ${String(tool)}`);
-        try {
-          await toolchains.install('nosco');
-          await settings.update({ noscoSource: 'managed' });
-        } finally {
-          nosco.invalidateCapabilities();
-        }
-        const availability = await nosco.checkAvailability();
-        onNoscoAvailabilityUpdated?.(availability);
-        if (availability.canInspect) {
-          startIndexing();
-        }
-        return availability as ToolchainInstallResultMap[T];
-      },
-      async uninstall(tool) {
-        if (tool === 'embeddings') {
-          await embeddingIndex.onUninstalled();
-          await toolchains.uninstall('embeddings');
-          return;
-        }
-        if (tool !== 'nosco') {
-          throw new Error(`Unknown toolchain: ${String(tool)}`);
-        }
-        await toolchains.uninstall(tool);
-        nosco.invalidateCapabilities();
-        onNoscoAvailabilityUpdated?.(await nosco.checkAvailability());
-      },
-    },
     setup: {
       getState: () =>
         resolveFirstRunSetupState(
           settings,
           () => nosco.checkAvailability(),
           (availability) =>
-            toolchains.getNoscoDownloadBytes?.({
+            noscoInstaller.getDownloadBytes({
               modelsOnly:
                 availability.source === 'managed' && availability.binaryFound,
             }),
@@ -1415,16 +1317,13 @@ export function registerIpcHandlers(
   connector: ConnectorServer,
   settings: SettingsStore,
   nosco: NoscoService,
-  semanticIndex: SemanticIndexService,
-  toolchains: ToolchainManager,
+  projectIndex: ProjectIndexService,
+  noscoInstaller: NoscoInstaller,
   defaultProjectsDir: string,
-  embeddingIndex: EmbeddingIndexService,
-  userDataDir: string,
   citationEnrichment: CitationEnrichmentService,
   sync: SyncService,
   spellcheck: SpellcheckService,
   libraryImport: LibraryImportService,
-  onToolchainProgress?: (event: ToolchainProgressEvent) => void,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
 ) {
@@ -1451,16 +1350,13 @@ export function registerIpcHandlers(
     connector,
     settings,
     nosco,
-    semanticIndex,
-    toolchains,
+    projectIndex,
+    noscoInstaller,
     defaultProjectsDir,
-    embeddingIndex,
-    userDataDir,
     citationEnrichment,
     sync,
     spellcheck,
     libraryImport,
-    onToolchainProgress,
     onNoscoAvailabilityUpdated,
     consumePendingDeepLinks,
     platform: {
@@ -1484,7 +1380,6 @@ export function registerIpcHandlers(
         electron: process.versions.electron,
         platform: process.platform,
       }),
-      checkEmbeddingsHardware,
     },
   });
 

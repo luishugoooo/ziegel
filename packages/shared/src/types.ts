@@ -386,7 +386,6 @@ export interface MetadataLookupResult {
     | 'pdf';
 }
 
-export type SemanticZone = 'abstract' | 'body' | 'caption' | 'reference';
 export type DuplicateKind = 'duplicate' | 'preprint-upgrade';
 
 export interface DuplicateMatch {

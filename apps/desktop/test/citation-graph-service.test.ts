@@ -9,8 +9,8 @@ import type {
 } from '@ziegel/shared';
 import { CitationEnrichmentService } from '../src/main/citation-enrichment-service';
 import { NoscoService } from '../src/main/nosco-service';
+import { ProjectIndexService } from '../src/main/project-index-service';
 import { ProjectManager } from '../src/main/project-manager';
-import { SemanticIndexService } from '../src/main/semantic-index-service';
 import {
   hitTestLayoutNode,
   screenToWorld,
@@ -136,15 +136,15 @@ test('strictly gates visual graph and enrichment when full Nosco models are unav
     registryDir: join(dir, 'registry'),
   });
   await projects.createProject(join(dir, 'proj'), 'Header Only');
-  const semantic = new SemanticIndexService(projects, nosco);
+  const projectIndex = new ProjectIndexService(projects, nosco);
   const enrichment = new CitationEnrichmentService({
     projects,
     nosco,
-    semanticIndex: semantic,
+    projectIndex,
   });
 
-  expect(await semantic.getVisualCitationGraph()).toBeNull();
-  expect(await semantic.getCitationContexts(['any'], 'any')).toEqual({});
+  expect(await projectIndex.getVisualCitationGraph()).toBeNull();
+  expect(await projectIndex.getCitationContexts(['any'], 'any')).toEqual({});
   await expect(enrichment.enrich()).rejects.toThrow(/fulltext models/i);
   enrichment.dispose();
   await projects.closeProject();
@@ -162,20 +162,20 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     fetchImpl: noopFetch,
   });
   const projA = await projects.createProject(join(dir, 'proj-a'), 'Project A');
-  const semantic = new SemanticIndexService(projects, nosco);
+  const projectIndex = new ProjectIndexService(projects, nosco);
   const enrichment = new CitationEnrichmentService({
     projects,
     nosco,
-    semanticIndex: semantic,
+    projectIndex,
     fetchImpl: noopFetch,
   });
 
   const imported = await projects.importAttachmentFromPath(pdfPath);
   expect(imported.status).toBe('imported');
   if (imported.status !== 'imported') throw new Error('expected imported');
-  await semantic.indexSource(imported.source.id);
+  await projectIndex.indexSource(imported.source.id);
 
-  const graph = await semantic.getVisualCitationGraph();
+  const graph = await projectIndex.getVisualCitationGraph();
   expect(graph).not.toBeNull();
   if (!graph) throw new Error('expected graph');
 
@@ -193,7 +193,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(scoped.overviewIds.has(missing.id)).toBe(true);
 
   // Lazy batched context returns exact page & paragraph bbox.
-  const contextsBySource = await semantic.getCitationContexts(
+  const contextsBySource = await projectIndex.getCitationContexts(
     [imported.source.id],
     missing.id,
   );
@@ -201,7 +201,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(contexts).toHaveLength(1);
   expect(contexts[0].page).toBe(1);
   expect(contexts[0].bboxes?.length).toBe(1);
-  expect(await semantic.getVisualCitationGraph()).toBe(graph);
+  expect(await projectIndex.getVisualCitationGraph()).toBe(graph);
 
   // Atomic promotion: double-click produces only one source.
   const first = await projects.promoteGraphSource({
@@ -247,7 +247,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   if (!extPos) throw new Error('expected external layout position');
   const seedPos = beforeLayout.nodeById.get(imported.source.id);
   if (!seedPos) throw new Error('expected seed layout position');
-  const afterGraph = await semantic.getVisualCitationGraph();
+  const afterGraph = await projectIndex.getVisualCitationGraph();
   if (!afterGraph) throw new Error('expected graph after promotion');
   expect(afterGraph).not.toBe(graph);
   const positions = new Map(
@@ -349,24 +349,24 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     fetchImpl,
   });
   const proj = await projects.createProject(join(dir, 'proj-oa'), 'OA Project');
-  const semantic = new SemanticIndexService(projects, nosco);
+  const projectIndex = new ProjectIndexService(projects, nosco);
   const enrichment = new CitationEnrichmentService({
     projects,
     nosco,
-    semanticIndex: semantic,
+    projectIndex,
     fetchImpl,
   });
 
   const imported = await projects.importAttachmentFromPath(pdfPath);
   if (imported.status !== 'imported') throw new Error('expected imported');
-  await semantic.indexSource(imported.source.id);
+  await projectIndex.indexSource(imported.source.id);
 
   const status = await enrichment.enrich();
   expect(status.state).toBe('idle');
   expect(status.enrichedAt).toBeDefined();
 
   const cache = await enrichment.readActiveCache();
-  const graph = await semantic.getVisualCitationGraph(cache);
+  const graph = await projectIndex.getVisualCitationGraph(cache);
   const derivative = graph?.nodes.find(
     (n) => n.kind === 'external' && n.openAlexId === 'W300',
   );
@@ -422,12 +422,12 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     });
   }
 
-  expect(ipcDescriptor.requests.semantic).toMatchObject({
-    getVisualCitationGraph: 'ziegel:semantic:getVisualCitationGraph',
-    getCitationContexts: 'ziegel:semantic:getCitationContexts',
-    enrichCitationGraph: 'ziegel:semantic:enrichCitationGraph',
-    cancelCitationEnrichment: 'ziegel:semantic:cancelCitationEnrichment',
-    promoteGraphNode: 'ziegel:semantic:promoteGraphNode',
+  expect(ipcDescriptor.requests.nosco).toMatchObject({
+    getVisualCitationGraph: 'ziegel:nosco:getVisualCitationGraph',
+    getCitationContexts: 'ziegel:nosco:getCitationContexts',
+    enrichCitationGraph: 'ziegel:nosco:enrichCitationGraph',
+    cancelCitationEnrichment: 'ziegel:nosco:cancelCitationEnrichment',
+    promoteGraphNode: 'ziegel:nosco:promoteGraphNode',
   });
   expect(ipcDescriptor.events).toMatchObject({
     onNoscoAvailabilityUpdated: NOSCO_AVAILABILITY_UPDATED,

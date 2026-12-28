@@ -2,7 +2,7 @@
   import { Check, Download, Loader2 } from 'lucide-svelte';
   import type {
     NoscoAvailability,
-    ToolchainProgressEvent,
+    NoscoInstallProgressEvent,
   } from '../../../../shared/ipc';
   import {
     formatApproxDownloadSize,
@@ -11,9 +11,9 @@
   } from '../../../../shared/setup';
   import { errorMessage } from '../../lib/stores/workbench.svelte';
   import {
-    formatToolchainProgress,
-    toolchainProgressPercent,
-  } from '../../lib/toolchain-progress';
+    formatNoscoInstallProgress,
+    noscoInstallProgressPercent,
+  } from '../../lib/nosco-install-progress';
   import Button from '../ui/Button.svelte';
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
 
@@ -32,7 +32,7 @@
   let noscoOverride = $state<NoscoAvailability | null>(null);
   let installing = $state(false);
   let skipping = $state(false);
-  let progress = $state<ToolchainProgressEvent | null>(null);
+  let progress = $state<NoscoInstallProgressEvent | null>(null);
   let error = $state('');
 
   $effect(() => {
@@ -49,11 +49,11 @@
     noscoReady ? undefined : formatApproxDownloadSize(noscoDownloadBytes),
   );
   let busy = $derived(installing || skipping);
-  let progressPercent = $derived(toolchainProgressPercent(progress));
+  let progressPercent = $derived(noscoInstallProgressPercent(progress));
 
   $effect(() => {
-    const stop = window.ziegel?.toolchains.onProgress((event) => {
-      if (event.tool === 'nosco') progress = event;
+    const stop = window.ziegel?.events.onNoscoInstallProgress((event) => {
+      progress = event;
     });
     return () => stop?.();
   });
@@ -66,7 +66,7 @@
     try {
       let noscoInstalled = false;
       if (!noscoReady) {
-        const nextNosco = await window.ziegel.toolchains.install('nosco');
+        const nextNosco = await window.ziegel.nosco.install();
         noscoOverride = nextNosco;
         if (needsNoscoInstall(nextNosco)) {
           error =
@@ -128,7 +128,7 @@
       {#if installing}
         <div class="grid gap-1.5">
           <div class="text-xs tabular-nums text-muted-foreground" role="status">
-            {formatToolchainProgress(progress, 'Installing Nosco…')}
+            {formatNoscoInstallProgress(progress)}
           </div>
           <div class="h-1 overflow-hidden rounded-full bg-muted">
             {#if progressPercent !== null}

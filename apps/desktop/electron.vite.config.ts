@@ -25,7 +25,6 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: 'src/main/index.ts',
-          'vector-search-worker': 'src/main/vector-search-worker.ts',
           cli: 'src/main/cli.ts',
         },
         output: { entryFileNames: '[name].js' },

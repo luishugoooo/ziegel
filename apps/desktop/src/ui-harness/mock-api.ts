@@ -4,10 +4,9 @@ import type {
   TypstDiagnostic,
 } from '@ziegel/shared';
 import type {
-  EmbeddingsAvailability,
   ImportProgressEvent,
+  NoscoInstallProgressEvent,
   ProjectSnapshot,
-  ToolchainProgressEvent,
   TypstPreviewStatusEvent,
   ZiegelApi,
 } from '../shared/ipc';
@@ -74,12 +73,8 @@ export interface ZiegelHarnessController {
     showDocument(path: string, line: number, column?: number): void;
     projectUpdated(snapshot?: ProjectSnapshot | null): void;
     noteUpdated(path: string, content: string | null): Promise<void>;
-    toolchainProgress(event: ToolchainProgressEvent): void;
-    semanticIndexUpdated(
-      sourceId: string,
-      index: SemanticPdfIndex | null,
-    ): void;
-    embeddingsStatusUpdated(status: EmbeddingsAvailability): void;
+    noscoInstallProgress(event: NoscoInstallProgressEvent): void;
+    pdfIndexUpdated(sourceId: string, index: SemanticPdfIndex | null): void;
     sourceUpgraded(source: SourceItem, provider?: string): void;
     importProgress(event: ImportProgressEvent): void;
   };
@@ -353,11 +348,6 @@ export async function createZiegelHarness(
         return key;
       },
     },
-    toolchains: {
-      ...requests.toolchains,
-      onProgress: (listener) =>
-        subscribe(ipcDescriptor.toolchainProgress, listener),
-    },
     events: bindEvents(subscribe),
   };
 
@@ -430,11 +420,10 @@ export async function createZiegelHarness(
           );
           if (next) updateState(next);
         },
-        toolchainProgress: (event) => publish(IPC.TOOLCHAIN_PROGRESS, event),
-        semanticIndexUpdated: (sourceId, index) =>
-          emitActive(IPC.SEMANTIC_INDEX_UPDATED, { sourceId, index }),
-        embeddingsStatusUpdated: (status) =>
-          publish(IPC.EMBEDDINGS_STATUS_UPDATED, status),
+        noscoInstallProgress: (event) =>
+          publish(IPC.NOSCO_INSTALL_PROGRESS, event),
+        pdfIndexUpdated: (sourceId, index) =>
+          emitActive(IPC.PDF_INDEX_UPDATED, { sourceId, index }),
         sourceUpgraded: (source, provider = 'crossref') =>
           emitActive(IPC.SOURCE_UPGRADED, { source, provider }),
         importProgress: (event) => publish(IPC.IMPORT_PROGRESS, event),

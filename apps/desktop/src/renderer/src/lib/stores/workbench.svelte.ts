@@ -35,7 +35,6 @@ export interface ReaderJumpLocation {
   fragment?: string;
   y?: number;
   bboxes?: NoscoBBox[];
-  chunkIds?: string[];
   snippet?: string;
   highlightId?: string;
 }
@@ -190,7 +189,7 @@ class Workbench {
           this.layout.handles.dispatch(id, 'updateNote', event.content);
       }
     });
-    const offIndex = api.events.onSemanticIndexUpdated((event) => {
+    const offIndex = api.events.onPdfIndexUpdated((event) => {
       if (event.projectId !== this.project.snapshot?.project.meta.id) return;
       this.semantic.indexUpdated(event.sourceId, event.index);
     });

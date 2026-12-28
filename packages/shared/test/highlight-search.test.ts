@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { SemanticSearchIndex, type SourceHighlight } from '../src/index.js';
+import { ProjectSearchIndex, type SourceHighlight } from '../src/index.js';
 import { source } from './fixtures';
 
 test('indexes embedded passages once per note, tracks edits and drops stale references', () => {
-  const index = new SemanticSearchIndex();
+  const index = new ProjectSearchIndex();
   const note = {
     path: 'notes/test.md',
     title: 'Test',

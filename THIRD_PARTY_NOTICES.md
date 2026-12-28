@@ -48,8 +48,4 @@ Ziegel also depends on open-source packages including Electron (MIT), Svelte (MI
 
 ## Optional On-Demand Downloads
 
-Users may optionally download external tools and models from Settings (not bundled in the repository or installers):
-
-- **Nosco** (`https://github.com/luishugoooo/nosco`) and its model pack
-- **llama.cpp** (`https://github.com/ggml-org/llama.cpp`, MIT)
-- **EmbeddingGemma 2** (`https://huggingface.co/ggml-org/embeddinggemma-2-GGUF`), subject to Google's Gemma Terms of Use
+Users can download [Nosco](https://github.com/luishugoooo/nosco) and its model pack from Settings. These downloads are distributed separately from the repository and installers.
