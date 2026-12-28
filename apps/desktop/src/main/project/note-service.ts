@@ -20,7 +20,11 @@ import {
 import { rewriteMarkdownCitations } from '../../shared/citation-rewrite';
 import { renameLeadingNoteHeading } from '../../shared/note-heading';
 import type { FileChange } from '../project-files';
-import { fileInfo, projectPath } from '../project-files';
+import {
+  fileInfo,
+  projectPath,
+  withRecoveredProjectFiles,
+} from '../project-files';
 import { validateImportedImage } from './attachment-store';
 import {
   mapWithConcurrency,
@@ -294,15 +298,17 @@ export class NoteService {
       if (!trimmedAddition) {
         throw new Error('Content to append cannot be empty.');
       }
-      const absolute = await projectPath(project.path, path, 'notes');
-      if (!(await fileInfo(absolute))?.isFile()) {
-        throw new Error(`File not found: ${path}`);
-      }
-      const existing = await readFile(absolute, 'utf8');
-      const separator = existing.trimEnd().length ? '\n\n' : '';
-      const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
-      await this.writeDocument(project, path, content, false);
-      return this.cached(project, path) ?? this.summary(project, path);
+      return withRecoveredProjectFiles(project.path, async () => {
+        const absolute = await projectPath(project.path, path, 'notes');
+        if (!(await fileInfo(absolute))?.isFile()) {
+          throw new Error(`File not found: ${path}`);
+        }
+        const existing = await readFile(absolute, 'utf8');
+        const separator = existing.trimEnd().length ? '\n\n' : '';
+        const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
+        await this.writeDocument(project, path, content, false);
+        return this.cached(project, path) ?? this.summary(project, path);
+      });
     });
   }
 

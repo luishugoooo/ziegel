@@ -1,5 +1,6 @@
-import { runCli } from '@ziegel/cli';
+import { installCliLockSignalHandlers, runCli } from '@ziegel/cli';
 
+installCliLockSignalHandlers();
 void runCli(process.argv.slice(2)).then(
   (code) => {
     process.exitCode = code;

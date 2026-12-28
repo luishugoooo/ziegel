@@ -136,10 +136,6 @@ export class ProjectWorkspace {
         'PROJECT_NOT_FOUND',
       );
 
-    if (writable) {
-      await assertStandaloneProjectWritable(targetRoot);
-    }
-
     const lockTimeoutMs =
       env.ZIEGEL_LOCK_TIMEOUT_MS && /^\d+$/.test(env.ZIEGEL_LOCK_TIMEOUT_MS)
         ? Number(env.ZIEGEL_LOCK_TIMEOUT_MS)
@@ -153,7 +149,10 @@ export class ProjectWorkspace {
         )
       : undefined;
     try {
-      if (writable) await recoverProjectFiles(targetRoot);
+      if (writable) {
+        await assertStandaloneProjectWritable(targetRoot);
+        await recoverProjectFiles(targetRoot);
+      }
       const data = await readProjectFromDisk(targetRoot);
       const workspace = new ProjectWorkspace(
         'standalone',
