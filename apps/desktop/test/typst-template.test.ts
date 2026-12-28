@@ -31,12 +31,15 @@ describe('typst-template generator', () => {
     expect(options.citationStyle).toBe('apa');
     expect(options.bibliography).toBe(true);
     expect(options.language).toBe('en');
+    expect(options.font).toBe('new-computer-modern');
 
     const code = generateTypstTemplate(options);
     expect(code).toContain(
       '#set page(paper: "a4", margin: 2.5cm, numbering: "1")',
     );
-    expect(code).toContain('#set text(lang: "en", size: 11pt)');
+    expect(code).toContain(
+      '#set text(font: "New Computer Modern", lang: "en", size: 11pt)',
+    );
     expect(code).toContain(
       '#set par(justify: true, leading: 1em, spacing: 1.5em)',
     );
@@ -49,7 +52,12 @@ describe('typst-template generator', () => {
     expect(code).not.toContain('#set heading(');
     expect(code).not.toContain('#set cite(');
     expect(code).not.toContain('#outline(');
-    expect(code).not.toContain('font:');
+
+    const libertinus = generateTypstTemplate(
+      createDefaultTemplateOptions({ font: 'libertinus-serif' }),
+    );
+    expect(libertinus).toContain('#set text(lang: "en", size: 11pt)');
+    expect(libertinus).not.toContain('font:');
   });
 
   test('splits layout and title formatting out of the main file by default', () => {
@@ -86,7 +94,9 @@ describe('typst-template generator', () => {
     expect(layout.content).toContain(
       'title: if title not in (none, "", []) { title },',
     );
-    expect(layout.content).toContain('#set text(lang: lang, size: 11pt)');
+    expect(layout.content).toContain(
+      '#set text(font: "New Computer Modern", lang: lang, size: 11pt)',
+    );
     expect(layout.content).toContain('show-bibliography: false,');
     expect(layout.content).toContain(
       '#show bibliography: it => if show-bibliography {',
@@ -135,7 +145,9 @@ describe('typst-template generator', () => {
       '#set document(title: "AI Ethics in Education", author: "Ada Lovelace")',
     );
     expect(code).toContain('number-align: bottom + right');
-    expect(code).toContain('#set text(lang: "de", size: 11pt)');
+    expect(code).toContain(
+      '#set text(font: "New Computer Modern", lang: "de", size: 11pt)',
+    );
     expect(code).toContain('#set heading(numbering: "1.1")');
     expect(code).toContain('#page(numbering: none, header: none)[');
     expect(code).toContain('University of Zurich');
@@ -449,6 +461,25 @@ describe('typst-template compilation with bundled Tinymist', () => {
       const uncited = await templatePageText(options, undefined, bib);
       expect(uncited).toHaveLength(1);
       expect(uncited[0]).not.toContain('Bibliography');
+
+      // Default template embeds New Computer Modern faces with zero warnings.
+      const styled = generateTypstTemplate(
+        createDefaultTemplateOptions({
+          title: 'New Computer Modern Check',
+          bibliography: false,
+          starterSections: 'minimal',
+        }),
+      ).replace(
+        '= Introduction',
+        '= Introduction\n\nRegular *Bold* _Italic_ *_Bold Italic_*',
+      );
+      const exported = await exportTemplate(styled, '', 'typst/main.typ', []);
+      expect(exported.result).toEqual({ success: true, diagnostics: [] });
+      const pdfBytes = Buffer.from(await Bun.file(exported.pdfPath).bytes());
+      expect(pdfBytes.includes('NewCM10-Regular')).toBe(true);
+      expect(pdfBytes.includes('NewCM10-Bold')).toBe(true);
+      expect(pdfBytes.includes('NewCM10-Italic')).toBe(true);
+      expect(pdfBytes.includes('NewCM10-BoldItalic')).toBe(true);
 
       const cited = await templatePageText(
         options,
