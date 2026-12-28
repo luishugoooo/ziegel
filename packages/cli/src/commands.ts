@@ -145,9 +145,9 @@ export async function runInitCommand(
     );
   }
 
-  await assertStandaloneProjectWritable(root);
   const releaseLock = await acquireProjectLock(root);
   try {
+    await assertStandaloneProjectWritable(root);
     const agentsPath = await projectPath(root, 'AGENTS.md');
     let existing: string | undefined;
     try {

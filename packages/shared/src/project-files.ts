@@ -264,9 +264,7 @@ export function isPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ESRCH') return false;
-    if (code === 'EPERM') return true;
-    return true;
+    return code !== 'ESRCH';
   }
 }
 
@@ -299,8 +297,7 @@ async function canonicalLockKey(root: string): Promise<string> {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => {
-    const timer = setTimeout(done, Math.max(1, ms));
-    timer.unref?.();
+    setTimeout(done, Math.max(1, ms));
   });
 }
 
@@ -357,6 +354,7 @@ async function tryBreakStaleLock(
     pid: process.pid,
     hostname: hostname(),
     createdAt: Date.now(),
+    token: randomUUID(),
   });
   try {
     await writeFile(recoverPath, recoverPayload, { flag: 'wx', mode: 0o600 });
@@ -446,67 +444,44 @@ export async function acquireProjectLock(
   const deadline = Date.now() + timeoutMs;
   let retryMs = baseRetryMs;
 
+  const token = randomUUID();
   while (true) {
-    if (heldProcessLocks.has(key) || inProcessLockPending.has(key)) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new ProjectLockError(
-          `Another project write is in progress. Retry after it finishes (${lockPath}).`,
-          lockPath,
-        );
+    if (!heldProcessLocks.has(key) && !inProcessLockPending.has(key)) {
+      inProcessLockPending.add(key);
+      try {
+        const payload: ProjectLockPayload = {
+          pid: process.pid,
+          hostname: hostname(),
+          createdAt: Date.now(),
+          token,
+        };
+        await writeFile(lockPath, JSON.stringify(payload), {
+          flag: 'wx',
+          mode: 0o600,
+        });
+        registerExitCleanup();
+        heldProcessLocks.set(key, { lockPath, token, refCount: 1 });
+        return makeLockRelease(key, token);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+      } finally {
+        inProcessLockPending.delete(key);
       }
-      await sleep(Math.min(retryMs, remaining));
-      retryMs = Math.min(MAX_LOCK_RETRY_MS, Math.ceil(retryMs * 1.5));
-      continue;
-    }
 
-    const token = randomUUID();
-    const payload: ProjectLockPayload = {
-      pid: process.pid,
-      hostname: hostname(),
-      createdAt: Date.now(),
-      token,
-    };
-    inProcessLockPending.add(key);
-    let acquired = false;
-    try {
-      await writeFile(lockPath, JSON.stringify(payload), {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      registerExitCleanup();
-      heldProcessLocks.set(key, { lockPath, token, refCount: 1 });
-      acquired = true;
-      return makeLockRelease(key, token);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
-        throw error;
+      const info = await fileInfo(lockPath);
+      if (info) {
+        if (!info.isFile())
+          throw new Error(`Invalid project lock: ${lockPath}`);
+        const raw = await readFile(lockPath, 'utf8').catch((error: unknown) => {
+          if (!isMissing(error)) throw error;
+        });
+        if (
+          raw !== undefined &&
+          isLockStale(raw, info.mtimeMs, { staleForeignMs, corruptGraceMs }) &&
+          (await tryBreakStaleLock(lockPath, raw, corruptGraceMs))
+        )
+          continue;
       }
-    } finally {
-      inProcessLockPending.delete(key);
-    }
-
-    if (acquired) break;
-
-    const info = await fileInfo(lockPath);
-    if (!info) continue;
-    if (info.isSymbolicLink()) {
-      throw new Error(`Symbolic links are unsupported: ${PROJECT_LOCK_PATH}`);
-    }
-    const raw = await readFile(lockPath, 'utf8').catch((error: unknown) => {
-      if (isMissing(error)) return undefined;
-      throw error;
-    });
-    if (raw === undefined) continue;
-
-    if (
-      isLockStale(raw, info.mtimeMs, {
-        staleForeignMs,
-        corruptGraceMs,
-      })
-    ) {
-      await tryBreakStaleLock(lockPath, raw, corruptGraceMs);
-      continue;
     }
 
     const remaining = deadline - Date.now();
@@ -519,11 +494,6 @@ export async function acquireProjectLock(
     await sleep(Math.min(retryMs, remaining));
     retryMs = Math.min(MAX_LOCK_RETRY_MS, Math.ceil(retryMs * 1.5));
   }
-
-  throw new ProjectLockError(
-    `Could not acquire project lock (${lockPath}).`,
-    lockPath,
-  );
 }
 
 async function acquireReentrantOrOsLock(
@@ -556,6 +526,7 @@ async function serializeProjectFiles<T>(
   try {
     return await running;
   } finally {
+    nextActive.delete(key);
     if (projectFileQueue.get(key) === running) projectFileQueue.delete(key);
   }
 }

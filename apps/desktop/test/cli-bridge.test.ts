@@ -719,7 +719,9 @@ describe('ConnectorServer CLI bridge integration', () => {
   test('bypasses probeBridge with --standalone --force and falls back gracefully when port is occupied by a non-Ziegel process', async () => {
     await connector.stop();
     let spyRequests = 0;
-    const foreignServer = createServer((_req, res) => {
+    let sentAuthorization = false;
+    const foreignServer = createServer((req, res) => {
+      sentAuthorization ||= !!req.headers.authorization;
       spyRequests++;
       res.writeHead(401, { 'Content-Type': 'text/plain' });
       res.end('Some other local app');
@@ -745,6 +747,7 @@ describe('ConnectorServer CLI bridge integration', () => {
       expect(autoRes.exitCode).toBe(0);
       expect(JSON.parse(autoRes.stdout).mode).toBe('standalone');
       expect(spyRequests).toBeGreaterThan(0);
+      expect(sentAuthorization).toBe(false);
 
       // 2. Explicit --bridge-url against non-Ziegel server still reports an error.
       const explicitRes = await execCli([

@@ -29,7 +29,6 @@ import {
   ProjectLockError,
   type ProjectLockOptions,
   projectPath,
-  releaseHeldProjectLocksSync,
   withRecoveredProjectFiles,
 } from '@ziegel/shared/project-files';
 import { CliError } from './types';
@@ -43,13 +42,9 @@ let signalHandlersInstalled = false;
 export function installCliLockSignalHandlers(): void {
   if (signalHandlersInstalled) return;
   signalHandlersInstalled = true;
-  const handleSignal = (signal: NodeJS.Signals, exitCode: number) => {
-    releaseHeldProjectLocksSync();
-    process.exit(exitCode);
-    void signal;
-  };
-  process.on('SIGINT', () => handleSignal('SIGINT', 130));
-  process.on('SIGTERM', () => handleSignal('SIGTERM', 143));
+  // process.exit also runs the shared lock cleanup registered on exit.
+  process.once('SIGINT', () => process.exit(130));
+  process.once('SIGTERM', () => process.exit(143));
 }
 
 export async function acquireProjectLock(
@@ -97,11 +92,14 @@ export async function readStandaloneSyncConfig(
       const row = db
         .prepare("SELECT value FROM config WHERE key = 'link'")
         .get() as { value?: unknown } | undefined;
-      if (typeof row?.value === 'string') {
+      if (row) {
+        if (typeof row.value !== 'string')
+          throw new Error('Invalid sync link.');
         const parsed: unknown = JSON.parse(row.value);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           return parsed as StandaloneSyncConfig;
         }
+        throw new Error('Invalid sync link.');
       }
     } catch (error) {
       throw new CliError(
@@ -586,30 +584,9 @@ export async function appendNoteToDisk(
   }
   const rel = validateNoteRelativePath(notePath);
   return withRecoveredProjectFiles(root, async () => {
-    const abs = await projectPath(root, rel, 'notes');
-    let existing: string;
-    try {
-      existing = await readFile(abs, 'utf8');
-    } catch (error) {
-      if (isMissing(error)) throw new CliError(`Note not found: ${rel}`);
-      throw error;
-    }
-    const separator = existing.trimEnd().length ? '\n\n' : '';
-    const content = `${existing.trimEnd()}${separator}${trimmedAddition}\n`;
-    await saveChanges(root, project, {
-      files: [{ path: abs, content }],
-    });
-    const info = await fileInfo(abs);
-    const name = basename(rel, extname(rel));
-    const highlightIds = scanHighlightEmbeds(content).map((embed) => embed.id);
-    return {
-      path: rel,
-      name,
-      title: extractNoteTitle(content, name),
-      collectionIds: sortedUnique(project.noteCollectionIds[rel] ?? []),
-      updatedAt: (info?.mtime ?? new Date()).toISOString(),
-      ...(highlightIds.length ? { highlightIds } : {}),
-    };
+    const existing = (await readNoteFromDisk(root, rel)).trimEnd();
+    const content = `${existing}${existing ? '\n\n' : ''}${trimmedAddition}\n`;
+    return writeNoteToDisk(root, project, rel, content, { create: false });
   });
 }
 

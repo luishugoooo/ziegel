@@ -245,3 +245,19 @@ test('recovers stale cross-process lock files left by dead PIDs and releases loc
     code: 'ENOENT',
   });
 });
+
+test('a live recovery guard bounds contention without stealing the lock', async () => {
+  const lock = join(root, PROJECT_LOCK_PATH);
+  const guard = JSON.stringify({
+    pid: process.pid,
+    hostname: hostname(),
+    createdAt: Date.now(),
+    token: 'recover',
+  });
+  await writeFile(lock, 'invalid');
+  await writeFile(`${lock}.recover`, guard);
+  await expect(
+    acquireProjectLock(root, { timeoutMs: 35, retryMs: 5, corruptGraceMs: 0 }),
+  ).rejects.toBeInstanceOf(ProjectLockError);
+  expect(await readFile(`${lock}.recover`, 'utf8')).toBe(guard);
+});

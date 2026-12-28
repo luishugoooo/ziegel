@@ -178,7 +178,7 @@ async function fetchJson<T>(
       redirect: 'error',
       method: init.method ?? 'GET',
       headers: {
-        Authorization: `Bearer ${config.token}`,
+        ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}),
         ...(init.body !== undefined
           ? {
               'Content-Type':
@@ -256,7 +256,18 @@ export async function probeBridge(options: {
       options.env.ZIEGEL_BRIDGE_TOKEN,
   );
   for (const config of candidates) {
+    let recognized = false;
     try {
+      if (!explicit) {
+        // A stale runtime file may point to a different local service.
+        const { data } = await fetchJson<{ app: string }>(
+          { ...config, token: '' },
+          '/api/status',
+          { timeoutMs: PROBE_TIMEOUT_MS },
+        );
+        if (data.app !== 'ziegel') continue;
+        recognized = true;
+      }
       const { data: projectResponse, isZiegelConnector } = await fetchJson<{
         ok: true;
         app?: string;
@@ -287,7 +298,11 @@ export async function probeBridge(options: {
         activeProject: projectResponse.project ?? null,
       };
     } catch (error) {
-      if (explicit) {
+      if (
+        explicit ||
+        recognized ||
+        (error instanceof BridgeHttpError && error.isZiegelConnector)
+      ) {
         failure = error;
       }
       // In auto-discovery mode, connection errors, timeouts, or a non-Ziegel
@@ -295,7 +310,7 @@ export async function probeBridge(options: {
     }
   }
   if (failure instanceof CliError) throw failure;
-  if (explicit)
+  if (explicit || failure)
     throw new CliError(
       'Could not verify Ziegel Desktop. Check bridge settings and retry.',
       1,
