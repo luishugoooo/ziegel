@@ -19,6 +19,7 @@ export * from './library.js';
 export * from './metadata.js';
 export * from './nosco-contract.js';
 export {
+  DuplicateMatcher,
   detectDuplicateOrPreprint,
   firstAuthorKey,
   firstAuthorMatches,

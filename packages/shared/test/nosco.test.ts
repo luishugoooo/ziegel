@@ -6,6 +6,7 @@ import {
   buildSemanticOutline,
   computeSearchTermIdf,
   consolidateMetadata,
+  DuplicateMatcher,
   dehyphenateText,
   detectDuplicateOrPreprint,
   findEnclosingSection,
@@ -1316,4 +1317,87 @@ test('semantic search maintains exact floating-point score parity independent of
       expect(indexHits[i - 1].score).toBeGreaterThanOrEqual(indexHits[i].score);
     }
   }
+});
+
+test('batch duplicate matching preserves author variants, ties, exact precedence and incremental additions', () => {
+  const title = 'The Straße of human cognition';
+  const authors: SourceAuthor[] = [
+    { kind: 'person', first: 'Ada', last: 'van Berg' },
+  ];
+  const candidate = {
+    title: 'Strasse of human cognition',
+    authors: [{ kind: 'person' as const, first: 'A', last: 'Berg' }],
+    year: '2024',
+  };
+  const first = source('first', { title, authors, year: '2023' });
+  const wrong = source('wrong', {
+    title,
+    authors: [{ kind: 'person', first: 'Bob', last: 'Berg' }],
+  });
+  const matcher = new DuplicateMatcher([wrong]);
+  expect(matcher.hasMatch(candidate)).toBe(false);
+  matcher.add(first);
+  expect(matcher.match(candidate)).toEqual({
+    kind: 'duplicate',
+    existingSourceId: 'first',
+    reason: 'Similar title and compatible authors',
+    confidence: 'high',
+    matchCount: 1,
+  });
+  expect(matcher.match({ ...candidate, year: '2020' })?.confidence).toBe(
+    'fuzzy',
+  );
+  const second = source('second', {
+    title,
+    arxivId: '2301.12345',
+    type: 'preprint',
+  });
+  matcher.add(second);
+  expect(matcher.match(candidate)).toMatchObject({
+    existingSourceId: 'first',
+    confidence: 'fuzzy',
+    matchCount: 2,
+  });
+  expect(
+    new DuplicateMatcher([second, first]).match(candidate)?.existingSourceId,
+  ).toBe('second');
+  const publication = {
+    ...candidate,
+    arxivId: '2301.12345v2',
+    doi: '10.1234/abc',
+  };
+  expect(matcher.match(publication)).toMatchObject({
+    kind: 'preprint-upgrade',
+    confidence: 'exact',
+    existingSourceId: 'second',
+  });
+  expect(detectDuplicateOrPreprint(publication, [first])?.confidence).toBe(
+    'high',
+  );
+  expect(matcher.match({ title })?.matchCount).toBe(3);
+  for (const item of [
+    candidate,
+    publication,
+    { title: 'The' },
+    { title: 'Unrelated' },
+    { title },
+  ]) {
+    const expected = detectDuplicateOrPreprint(item, [wrong, first, second]);
+    expect(matcher.match(item)).toEqual(expected);
+    expect(matcher.hasMatch(item)).toBe(expected !== null);
+  }
+});
+
+test('authorless title lookup can miss a rare token and still clear the threshold', () => {
+  const title =
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen';
+  const matcher = new DuplicateMatcher([source('one', { title })]);
+  expect(matcher.match({ title: `${title} x` })?.existingSourceId).toBe('one');
+  expect(
+    matcher.match({
+      title: `${title} x`,
+      authors: [{ kind: 'org', name: 'Lab' }],
+    })?.existingSourceId,
+  ).toBe('one');
+  expect(matcher.match({ title: 'an the a' })).toBeNull();
 });

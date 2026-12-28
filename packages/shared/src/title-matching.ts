@@ -18,14 +18,40 @@ export function normalizeTitle(title: string): string {
     .join(' ');
 }
 
-function bigrams(text: string): Map<string, number> {
+export function prepareTitle(title: string) {
+  return prepareNormalizedTitle(normalizeTitle(title));
+}
+
+function prepareNormalizedTitle(text: string) {
+  const tokens = new Set(text ? text.split(' ') : []);
   const chars = [...text];
-  const counts = new Map<string, number>();
+  const pairs = new Map<string, number>();
   for (let index = 1; index < chars.length; index++) {
     const pair = chars[index - 1] + chars[index];
-    counts.set(pair, (counts.get(pair) ?? 0) + 1);
+    pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
   }
-  return counts;
+  return { text, tokens, pairs, pairCount: chars.length - 1 };
+}
+
+export function preparedTitleSimilarity(
+  left: ReturnType<typeof prepareTitle>,
+  right: ReturnType<typeof prepareTitle>,
+  minimum = 0,
+): number {
+  if (!left.text || !right.text) return 0;
+  if (left.text === right.text) return 1;
+  let intersection = 0;
+  for (const token of left.tokens) if (right.tokens.has(token)) intersection++;
+  const jaccard =
+    intersection / (left.tokens.size + right.tokens.size - intersection);
+  // Even perfect bigram overlap cannot raise the mean past this bound.
+  if ((jaccard + 1) / 2 < minimum) return 0;
+  let sharedPairs = 0;
+  for (const [pair, count] of left.pairs) {
+    sharedPairs += Math.min(count, right.pairs.get(pair) ?? 0);
+  }
+  const pairCount = left.pairCount + right.pairCount;
+  return (jaccard + (pairCount ? (2 * sharedPairs) / pairCount : 0)) / 2;
 }
 
 export function titleSimilarity(a: string, b: string): number {
@@ -33,20 +59,10 @@ export function titleSimilarity(a: string, b: string): number {
   const right = normalizeTitle(b);
   if (!left || !right) return 0;
   if (left === right) return 1;
-  const leftTokens = new Set(left.split(' '));
-  const rightTokens = new Set(right.split(' '));
-  const intersection = [...leftTokens].filter((token) =>
-    rightTokens.has(token),
-  ).length;
-  const jaccard =
-    intersection / (leftTokens.size + rightTokens.size - intersection);
-  const rightPairs = bigrams(right);
-  let sharedPairs = 0;
-  for (const [pair, count] of bigrams(left)) {
-    sharedPairs += Math.min(count, rightPairs.get(pair) ?? 0);
-  }
-  const pairCount = [...left].length + [...right].length - 2;
-  return (jaccard + (pairCount ? (2 * sharedPairs) / pairCount : 0)) / 2;
+  return preparedTitleSimilarity(
+    prepareNormalizedTitle(left),
+    prepareNormalizedTitle(right),
+  );
 }
 
 export function subtitleAwareTitleSimilarity(a: string, b: string): number {
@@ -101,9 +117,12 @@ export function firstAuthorKey(
   return words(normalizedSurname(authors?.[0])).join('') || undefined;
 }
 
-function givenInitialsMatch(rawA: string, rawB: string): boolean {
-  const wordsA = words(rawA);
-  const wordsB = words(rawB);
+function givenInitialsMatch(
+  rawA: string,
+  wordsA: string[],
+  rawB: string,
+  wordsB: string[],
+): boolean {
   const first = wordsA[0];
   const other = wordsB[0];
   if (!first || !other) return true;
@@ -130,25 +149,34 @@ function givenInitialsMatch(rawA: string, rawB: string): boolean {
   return false;
 }
 
+export function prepareFirstAuthor(authors?: SourceAuthor[]) {
+  const author = authors?.[0];
+  if (!author) return;
+  const tokens = words(normalizedSurname(author));
+  const names = tokens.length ? [tokens.join('')] : [];
+  if (author.kind === 'person' && tokens.length > 1)
+    names.push(tokens[tokens.length - 1]);
+  const first = author.kind === 'person' ? (author.first ?? '') : '';
+  return { kind: author.kind, names, first, initials: words(first) };
+}
+
+export function preparedAuthorsMatch(
+  left: ReturnType<typeof prepareFirstAuthor>,
+  right: ReturnType<typeof prepareFirstAuthor>,
+): boolean {
+  if (!left || !right || left.kind !== right.kind) return false;
+  if (!left.names.some((name) => right.names.includes(name))) return false;
+  return givenInitialsMatch(
+    left.first,
+    left.initials,
+    right.first,
+    right.initials,
+  );
+}
+
 export function firstAuthorMatches(
   a: SourceAuthor[] | undefined,
   b: SourceAuthor[] | undefined,
 ): boolean {
-  const left = a?.[0];
-  const right = b?.[0];
-  if (!left || !right || left.kind !== right.kind) return false;
-  const surnames = (author: SourceAuthor) => {
-    const tokens = words(normalizedSurname(author));
-    return author.kind === 'org'
-      ? [tokens.join('')]
-      : [tokens.join(''), tokens.at(-1)];
-  };
-  const rightNames = surnames(right);
-  if (!surnames(left).some((name) => name && rightNames.includes(name)))
-    return false;
-  return (
-    left.kind !== 'person' ||
-    right.kind !== 'person' ||
-    givenInitialsMatch(left.first ?? '', right.first ?? '')
-  );
+  return preparedAuthorsMatch(prepareFirstAuthor(a), prepareFirstAuthor(b));
 }
