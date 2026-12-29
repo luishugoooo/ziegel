@@ -1,63 +1,209 @@
 <script module lang="ts">
-  export type Mode = 'select' | 'pen' | 'highlighter' | 'eraser';
+  export type Mode = 'text-highlight' | 'select' | 'highlighter' | 'pen' | 'eraser';
 </script>
 
 <script lang="ts">
-  import { colors } from './colors';
+  import { onDestroy, untrack } from 'svelte';
   import type {
     FreehandStroke,
     HighlightColor,
+    HighlightRect,
     PdfHighlightAnchor,
     SourceHighlight,
   } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs';
-  import { appendInkPoint, clamp, hit, pageRects, rotate, turnRect } from './geometry';
+  import {
+    appendInkPoint,
+    clamp,
+    FREEHAND_STROKE_WIDTHS,
+    highlightLineRects,
+    hit,
+    pageRects,
+    rectStyle,
+    rotate,
+    simplifyFreehandPoints,
+    strokesBoundingRect,
+    strokeSvgPath,
+    turnRect,
+  } from './geometry';
+  import { isPdfRenderCancelled, schedulePdfRender } from './pdf-render-queue';
 
   interface Props {
     page: PDFPageProxy;
     width: number;
+    renderWidth: number;
+    scrollEl: HTMLDivElement | null;
+    viewportVersion: number;
+    priority: number;
     mode: Mode;
     finger: boolean;
     color: HighlightColor;
     marks: SourceHighlight[];
+    previewRects?: readonly HighlightRect[];
     query: string;
     draw: (anchor: PdfHighlightAnchor) => void;
     select: (h: SourceHighlight, erase: boolean) => void;
     focus?: string;
   }
-  function stroke(
-    ctx: CanvasRenderingContext2D,
-    s: FreehandStroke,
-    color: HighlightColor,
-    rotation: number,
-    start = 0,
-  ) {
-    const { width: w, height: h } = ctx.canvas;
-    ctx.strokeStyle = colors[color];
-    ctx.globalAlpha = s.style === 'highlighter' ? 0.42 : 1;
-    ctx.lineWidth = s.width * Math.min(w, h);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    for (let i = start; i < s.points.length; i++) {
-      const point = s.points[i];
-      const { x, y } = rotate(point, rotation);
-      ctx.lineTo(x * w, y * h);
-    }
-    if (s.points.length === 1) {
-      const p = rotate(s.points[0], rotation);
-      ctx.lineTo(p.x * w + 0.01, p.y * h);
-    }
-    ctx.stroke();
-  }
-  let { page, width, marks, mode, finger, color, draw, select, query, focus }: Props = $props();
+
+  const BASE_MAX_PIXELS = 6_000_000;
+  const TILE_MAX_PIXELS = 6_000_000;
+  const MAX_CANVAS_DIM = 4096;
+  const TILE_MARGIN_PX = 140;
+
+  let {
+    page,
+    width,
+    renderWidth,
+    scrollEl,
+    viewportVersion,
+    priority,
+    marks,
+    previewRects,
+    mode,
+    finger,
+    color,
+    draw,
+    select,
+    query,
+    focus,
+  }: Props = $props();
+
+  let surfaceEl = $state.raw<HTMLDivElement | null>(null);
   let paper = $state.raw<HTMLCanvasElement | null>(null);
-  let ink = $state.raw<HTMLCanvasElement | null>(null);
-  let draft = $state.raw<HTMLCanvasElement | null>(null);
+  let tileCanvas = $state.raw<HTMLCanvasElement | null>(null);
   let layer = $state.raw<HTMLDivElement | null>(null);
-  let active = $state.raw<{ id: number; stroke: FreehandStroke } | null>(null);
-  let error = $state.raw('');
+  let textLayerInstance = $state.raw<TextLayer | null>(null);
   let textReady = $state.raw(false);
+  let error = $state.raw('');
+
+  let tileBox = $state.raw<{
+    leftPct: number;
+    topPct: number;
+    widthPct: number;
+    heightPct: number;
+  } | null>(null);
+
+  let active = $state.raw<{ id: number; style: 'pen' | 'highlighter'; stroke: FreehandStroke } | null>(
+    null,
+  );
+  let draftPathEl = $state.raw<SVGPathElement | null>(null);
+  let erasingPointer: number | null = null;
+  let erasedIds = new Set<string>();
+  let tapStart: { id: number; x: number; y: number } | null = null;
+
+  const n = $derived(page.pageNumber);
+  const rotation = $derived(page.rotate);
+  const base = $derived(page.getViewport({ scale: 1 }));
+  const aspect = $derived(base.height / base.width);
+  const height = $derived(width * aspect);
+  const renderHeight = $derived(renderWidth * aspect);
+  const shortEdge = $derived(Math.min(base.width, base.height));
+  const unrotatedHeightToWidth = $derived(rotation % 180 ? base.width / base.height : aspect);
+
+  const targetDpr = $derived(Math.min(window.devicePixelRatio || 1, 3));
+  const baseRatio = $derived(
+    Math.min(
+      targetDpr,
+      Math.sqrt(BASE_MAX_PIXELS / Math.max(1, renderWidth * renderHeight)),
+      MAX_CANVAS_DIM / Math.max(1, renderWidth, renderHeight),
+    ),
+  );
+
+  const pageMarks = $derived(
+    marks.filter(
+      (mark) =>
+        pageRects(mark, n).length > 0 ||
+        (mark.anchor.kind === 'pdf' && mark.anchor.page === n && Boolean(mark.anchor.strokes?.length)),
+    ),
+  );
+  const rectHighlights = $derived(
+    pageMarks.filter((mark) => mark.anchor.kind === 'pdf' && !mark.anchor.strokes?.length),
+  );
+  const freehandHighlights = $derived(
+    pageMarks.filter(
+      (mark) =>
+        mark.anchor.kind === 'pdf' &&
+        mark.anchor.page === n &&
+        Boolean(mark.anchor.strokes?.length),
+    ),
+  );
+  const hasHighlighterStrokes = $derived(
+    freehandHighlights.some((h) =>
+      h.anchor.kind === 'pdf' &&
+      h.anchor.strokes?.some((s) => (s.style ?? 'highlighter') === 'highlighter'),
+    ) || active?.style === 'highlighter',
+  );
+  const hasPenStrokes = $derived(
+    freehandHighlights.some(
+      (h) => h.anchor.kind === 'pdf' && h.anchor.strokes?.some((s) => s.style === 'pen'),
+    ) || active?.style === 'pen',
+  );
+
+  // Clean up the PDFPageProxy only when this page unmounts, never on zoom.
+  onDestroy(() => {
+    if (paper) {
+      paper.width = 0;
+      paper.height = 0;
+    }
+    if (tileCanvas) {
+      tileCanvas.width = 0;
+      tileCanvas.height = 0;
+    }
+    page.cleanup();
+  });
+
+  // 1. Mount TextLayer once per PDFPageProxy and update scale in-place on zoom.
+  $effect(() => {
+    const container = layer;
+    const currentPage = page;
+    if (!container) return;
+    container.replaceChildren();
+    textReady = false;
+    textLayerInstance = null;
+    const initialScale = untrack(() => width / base.width);
+    const viewport = currentPage.getViewport({ scale: initialScale });
+    container.style.setProperty('--total-scale-factor', String(initialScale * currentPage.userUnit));
+    const instance = new TextLayer({
+      viewport,
+      container,
+      textContentSource: currentPage.streamTextContent(),
+    });
+    let disposed = false;
+    void instance
+      .render()
+      .then(() => {
+        if (disposed) return;
+        textLayerInstance = instance;
+        textReady = true;
+      })
+      .catch((e) => {
+        if (!disposed && !isPdfRenderCancelled(e)) error = String(e);
+      });
+    return () => {
+      disposed = true;
+      instance.cancel();
+      container.replaceChildren();
+      textLayerInstance = null;
+      textReady = false;
+    };
+  });
+
+  // Keep TextLayer scale synced immediately as layout width changes (zero worker round-trip).
+  $effect(() => {
+    const container = layer;
+    const instance = textLayerInstance;
+    const currentWidth = width;
+    if (!container) return;
+    const scale = currentWidth / base.width;
+    container.style.setProperty('--total-scale-factor', String(scale * page.userUnit));
+    if (instance) {
+      const viewport = page.getViewport({ scale });
+      instance.update({ viewport });
+    }
+  });
+
+  // Highlight search matches inside the rendered text layer.
   $effect(() => {
     if (!textReady || !layer) return;
     const term = query.toLowerCase();
@@ -65,79 +211,176 @@
       span.classList.toggle('match', Boolean(term && span.textContent?.toLowerCase().includes(term)));
     }
   });
-  const n = $derived(page.pageNumber);
-  const annotated = $derived(
-    marks.some(
-      (mark) =>
-        pageRects(mark, n).length ||
-        (mark.anchor.kind === 'pdf' && mark.anchor.page === n && mark.anchor.strokes?.length),
-    ),
-  );
-  const rotation = $derived(page.rotate);
-  const base = $derived(page.getViewport({ scale: 1 }));
-  const height = $derived((width * base.height) / base.width);
-  const ratio = $derived(
-    Math.min(devicePixelRatio, Math.sqrt(4_000_000 / (width * height)), 4096 / Math.max(width, height)),
-  );
-  // Keep the text raster sharp. The translucent overlay can be smaller.
-  const overlayScale = $derived(Math.min(ratio, Math.sqrt(1_000_000 / (width * height))));
-  const inkWidth = $derived(Math.max(1, Math.round(width * overlayScale)));
-  const inkHeight = $derived(Math.max(1, Math.round(height * overlayScale)));
-  const w = $derived(Math.round(width * ratio));
-  const h = $derived(Math.round(height * ratio));
+
+  // 2. Double-buffered base PDF canvas render at settled renderWidth.
+  //    The visible canvas keeps its previous frame until the new buffer finishes,
+  //    preventing blank white flashes during zoom.
   $effect(() => {
-    const canvas = paper,
-      container = layer;
-    if (!canvas || !container) return;
-    textReady = false;
-    const scale = width / base.width;
+    const target = paper;
+    const rw = renderWidth;
+    const r = baseRatio;
+    const prio = untrack(() => priority);
+    if (!target || rw <= 1) return;
+
+    const scale = rw / base.width;
     const viewport = page.getViewport({ scale });
-    container.style.setProperty('--total-scale-factor', String(scale * page.userUnit));
-    const text = new TextLayer({
-      viewport,
-      container,
-      textContentSource: page.streamTextContent(),
-    });
-    const render = page.render({
-      canvas,
-      viewport,
-      transform: [ratio, 0, 0, ratio, 0, 0],
-    });
+    const buffer = document.createElement('canvas');
     let disposed = false;
-    void Promise.all([render.promise, text.render()])
-      .then(() => {
-        if (!disposed) textReady = true;
-      })
-      .catch((e) => {
-        if (!disposed) error = String(e);
-      });
+    let task: ReturnType<PDFPageProxy['render']> | undefined;
+
+    const cancelQueue = schedulePdfRender(async () => {
+      if (disposed) return;
+      try {
+        buffer.width = Math.max(1, Math.round(rw * r));
+        buffer.height = Math.max(1, Math.round(rw * aspect * r));
+        task = page.render({
+          canvas: buffer,
+          viewport,
+          transform: [r, 0, 0, r, 0, 0],
+        });
+        await task.promise;
+        if (disposed) return;
+        target.width = buffer.width;
+        target.height = buffer.height;
+        target.getContext('2d')?.drawImage(buffer, 0, 0);
+        buffer.width = 0;
+        buffer.height = 0;
+        error = '';
+      } catch (e) {
+        buffer.width = 0;
+        buffer.height = 0;
+        if (!disposed && !isPdfRenderCancelled(e)) error = String(e);
+      }
+    }, prio);
+
     return () => {
       disposed = true;
-      render.cancel();
-      text.cancel();
-      container.replaceChildren();
-      page.cleanup();
+      cancelQueue();
+      task?.cancel();
+      buffer.width = 0;
+      buffer.height = 0;
     };
   });
+
+  // 3. Viewport-cropped full-DPR detail tile when zoomed in past base canvas pixel budget.
+  //    Keeps text razor-sharp at 2x–4x zoom while keeping GPU memory tightly bounded.
   $effect(() => {
-    const ctx = ink?.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, inkWidth, inkHeight);
-    for (const mark of marks) {
-      const a = mark.anchor;
-      if (a.kind !== 'pdf') continue;
-      ctx.fillStyle = colors[mark.color];
-      ctx.globalAlpha = focus === mark.id ? 0.72 : 0.37;
-      for (const rect of pageRects(mark, n)) {
-        const r = turnRect(rect, rotation);
-        ctx.fillRect(r.x * inkWidth, r.y * inkHeight, r.width * inkWidth, r.height * inkHeight);
+    const target = tileCanvas;
+    const surface = surfaceEl;
+    const scroller = scrollEl;
+    const rw = renderWidth;
+    const rBase = baseRatio;
+    const dpr = targetDpr;
+    void viewportVersion;
+
+    if (!target || !surface || !scroller || rw <= 1 || rBase >= dpr * 0.94) {
+      tileBox = null;
+      if (target) {
+        target.width = 0;
+        target.height = 0;
       }
-      if (a.page === n) for (const s of a.strokes ?? []) stroke(ctx, s, mark.color, rotation);
+      return;
     }
+
+    const pageRect = surface.getBoundingClientRect();
+    const viewRect = scroller.getBoundingClientRect();
+    if (pageRect.width <= 0 || pageRect.height <= 0) {
+      tileBox = null;
+      return;
+    }
+
+    const scaleX = rw / pageRect.width;
+    const scaleY = (rw * aspect) / pageRect.height;
+    const visLeft = Math.max(0, Math.floor((viewRect.left - pageRect.left) * scaleX - TILE_MARGIN_PX));
+    const visTop = Math.max(0, Math.floor((viewRect.top - pageRect.top) * scaleY - TILE_MARGIN_PX));
+    const visRight = Math.min(
+      Math.ceil(rw),
+      Math.ceil((viewRect.right - pageRect.left) * scaleX + TILE_MARGIN_PX),
+    );
+    const visBottom = Math.min(
+      Math.ceil(rw * aspect),
+      Math.ceil((viewRect.bottom - pageRect.top) * scaleY + TILE_MARGIN_PX),
+    );
+
+    const tileW = visRight - visLeft;
+    const tileH = visBottom - visTop;
+    if (tileW < 16 || tileH < 16) {
+      tileBox = null;
+      target.width = 0;
+      target.height = 0;
+      return;
+    }
+
+    const tileRatio = Math.min(
+      dpr,
+      Math.sqrt(TILE_MAX_PIXELS / Math.max(1, tileW * tileH)),
+      MAX_CANVAS_DIM / Math.max(1, tileW, tileH),
+    );
+    if (tileRatio <= rBase * 1.06) {
+      tileBox = null;
+      target.width = 0;
+      target.height = 0;
+      return;
+    }
+
+    const scale = rw / base.width;
+    const viewport = page.getViewport({ scale });
+    const buffer = document.createElement('canvas');
+    let disposed = false;
+    let task: ReturnType<PDFPageProxy['render']> | undefined;
+    const prio = untrack(() => priority) + 1;
+
+    const cancelQueue = schedulePdfRender(async () => {
+      if (disposed) return;
+      try {
+        buffer.width = Math.max(1, Math.round(tileW * tileRatio));
+        buffer.height = Math.max(1, Math.round(tileH * tileRatio));
+        task = page.render({
+          canvas: buffer,
+          viewport,
+          transform: [
+            tileRatio,
+            0,
+            0,
+            tileRatio,
+            -visLeft * tileRatio,
+            -visTop * tileRatio,
+          ],
+        });
+        await task.promise;
+        if (disposed) return;
+        target.width = buffer.width;
+        target.height = buffer.height;
+        target.getContext('2d')?.drawImage(buffer, 0, 0);
+        buffer.width = 0;
+        buffer.height = 0;
+        tileBox = {
+          leftPct: (visLeft / rw) * 100,
+          topPct: (visTop / (rw * aspect)) * 100,
+          widthPct: (tileW / rw) * 100,
+          heightPct: (tileH / (rw * aspect)) * 100,
+        };
+      } catch (e) {
+        buffer.width = 0;
+        buffer.height = 0;
+        if (!disposed && !isPdfRenderCancelled(e)) {
+          tileBox = null;
+        }
+      }
+    }, prio);
+
+    return () => {
+      disposed = true;
+      cancelQueue();
+      task?.cancel();
+      buffer.width = 0;
+      buffer.height = 0;
+    };
   });
+
   function point(e: { clientX: number; clientY: number }) {
-    const rect = paper?.getBoundingClientRect();
-    return rect
+    const rect = surfaceEl?.getBoundingClientRect();
+    return rect && rect.width > 0 && rect.height > 0
       ? rotate(
           {
             x: clamp((e.clientX - rect.left) / rect.width),
@@ -147,89 +390,300 @@
         )
       : { x: 0, y: 0 };
   }
-  function target(e: PointerEvent | MouseEvent, erase: boolean) {
+
+  function findHitMark(e: { clientX: number; clientY: number }, erase: boolean) {
     const p = point(e);
-    const mark = marks.findLast(
+    return pageMarks.findLast(
       (item) =>
-        (!erase || (item.anchor.kind === 'pdf' && item.anchor.strokes?.length)) &&
+        (!erase || (item.anchor.kind === 'pdf' && Boolean(item.anchor.strokes?.length))) &&
         hit(item, n, p, rotation % 180 ? height : width, rotation % 180 ? width : height),
     );
-    if (mark) select(mark, erase);
   }
-  // The draft canvas mounts after pointerdown. Replay samples collected before binding.
+
+  function eraseAt(e: PointerEvent) {
+    const mark = findHitMark(e, true);
+    if (mark && !erasedIds.has(mark.id)) {
+      erasedIds.add(mark.id);
+      select(mark, true);
+    }
+  }
+
+  function syncDraftPath(s: FreehandStroke) {
+    if (!draftPathEl) return;
+    draftPathEl.setAttribute('d', strokeSvgPath(s.points, rotation, base.width, base.height));
+  }
+
+  // Initialize draft path once the SVG element mounts after pointerdown.
   $effect(() => {
-    const ctx = draft?.getContext('2d');
-    if (!ctx || !active) return;
-    ctx.clearRect(0, 0, inkWidth, inkHeight);
-    stroke(ctx, active.stroke, color, rotation);
+    if (draftPathEl && active) {
+      syncDraftPath(active.stroke);
+    }
   });
-  function move(e: PointerEvent) {
+
+  function isDrawingMode(m: Mode): m is 'pen' | 'highlighter' {
+    return m === 'pen' || m === 'highlighter';
+  }
+
+  function canFreehandPointer(e: PointerEvent) {
+    if (e.pointerType === 'pen') return true;
+    if (e.pointerType === 'mouse') return e.button === 0 || e.button === 5;
+    if (e.pointerType === 'touch') return finger && e.isPrimary;
+    return false;
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if (mode === 'select' || mode === 'text-highlight') {
+      // Track stationary taps (touch or select-mode clicks) to open existing highlights.
+      if (e.isPrimary && (e.pointerType === 'touch' || mode === 'select')) {
+        tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
+
+    if (!canFreehandPointer(e)) return;
+
+    if (mode === 'eraser' || e.button === 5) {
+      e.preventDefault();
+      e.stopPropagation();
+      erasingPointer = e.pointerId;
+      erasedIds = new Set();
+      try {
+        surfaceEl?.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable.
+      }
+      eraseAt(e);
+      return;
+    }
+
+    if (!isDrawingMode(mode) || active) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      surfaceEl?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable.
+    }
+    const style = mode;
+    const initialStroke: FreehandStroke = {
+      style,
+      width: FREEHAND_STROKE_WIDTHS[style],
+      points: [point(e)],
+    };
+    active = { id: e.pointerId, style, stroke: initialStroke };
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (erasingPointer === e.pointerId) {
+      e.preventDefault();
+      const events = e.getCoalescedEvents?.();
+      for (const ev of events?.length ? events : [e]) eraseAt(ev);
+      return;
+    }
     const current = active;
     if (!current || current.id !== e.pointerId) return;
-    const start = current.stroke.points.length - 1;
+    e.preventDefault();
+    const prevLen = current.stroke.points.length;
     const events = e.getCoalescedEvents?.();
-    for (const event of events?.length ? events : [e])
-      appendInkPoint(
-        current.stroke.points,
-        point(event),
-        rotation % 180 ? height : width,
-        rotation % 180 ? width : height,
-      );
-    const ctx = draft?.getContext('2d');
-    if (ctx && current.stroke.points.length > start + 1)
-      stroke(ctx, current.stroke, color, rotation, start);
+    const pw = rotation % 180 ? height : width;
+    const ph = rotation % 180 ? width : height;
+    for (const event of events?.length ? events : [e]) {
+      appendInkPoint(current.stroke.points, point(event), pw, ph);
+    }
+    if (current.stroke.points.length !== prevLen) {
+      syncDraftPath(current.stroke);
+    }
   }
-  function finish(e: PointerEvent, cancel = false) {
+
+  function finishStroke(e: PointerEvent, cancel = false) {
+    if (erasingPointer === e.pointerId) {
+      erasingPointer = null;
+      erasedIds.clear();
+      try {
+        if (surfaceEl?.hasPointerCapture(e.pointerId)) {
+          surfaceEl.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore.
+      }
+      return;
+    }
+
+    if (tapStart && tapStart.id === e.pointerId) {
+      const start = tapStart;
+      tapStart = null;
+      if (
+        !cancel &&
+        Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 6 &&
+        window.getSelection()?.isCollapsed !== false
+      ) {
+        const mark = findHitMark(e, false);
+        if (mark) select(mark, false);
+      }
+      return;
+    }
+
     const current = active;
-    if (current?.id !== e.pointerId) return;
-    active = null;
-    if (cancel) return;
-    appendInkPoint(
+    if (!current || current.id !== e.pointerId) return;
+    try {
+      if (surfaceEl?.hasPointerCapture(e.pointerId)) {
+        surfaceEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore.
+    }
+
+    if (cancel) {
+      active = null;
+      return;
+    }
+
+    const pw = rotation % 180 ? height : width;
+    const ph = rotation % 180 ? width : height;
+    appendInkPoint(current.stroke.points, point(e), pw, ph, true);
+    const simplified = simplifyFreehandPoints(
       current.stroke.points,
-      point(e),
-      rotation % 180 ? height : width,
-      rotation % 180 ? width : height,
-      true,
+      0.0009,
+      unrotatedHeightToWidth,
     );
-    draw({ kind: 'pdf', page: n, rects: [], strokes: [current.stroke] });
+    const committedStroke: FreehandStroke = {
+      style: current.stroke.style,
+      width: current.stroke.width,
+      points: simplified,
+    };
+    const bounds = strokesBoundingRect([committedStroke], unrotatedHeightToWidth);
+    // Commit optimistically BEFORE clearing `active` so there is zero flicker on lift.
+    draw({ kind: 'pdf', page: n, rects: [bounds], strokes: [committedStroke] });
+    active = null;
+  }
+
+  function displayRects(mark: SourceHighlight): HighlightRect[] {
+    const raw = pageRects(mark, n).map((r) => turnRect(r, rotation));
+    return highlightLineRects(raw, aspect);
   }
 </script>
 
 <div
   role="group"
   aria-label={`PDF page ${n}`}
-  onpointerupcapture={(e) => {
-    if (mode === 'select' && window.getSelection()?.isCollapsed) target(e, false);
-  }}
+  bind:this={surfaceEl}
   class={`surface ${mode}`}
-  style:touch-action={finger && mode !== 'select' ? 'none' : undefined}
+  style:touch-action={finger && (mode === 'pen' || mode === 'highlighter' || mode === 'eraser')
+    ? 'none'
+    : undefined}
   data-rotation={rotation}
-  onpointerdown={(e) => {
-    if ((e.pointerType === 'touch' && (!finger || !e.isPrimary)) || mode === 'select' || active) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    if (mode === 'eraser' || e.button === 5) {
-      target(e, true);
-      return;
-    }
-    active = {
-      id: e.pointerId,
-      stroke: {
-        style: mode,
-        width: mode === 'pen' ? 0.0035 : 0.025,
-        points: [point(e)],
-      },
-    };
-    move(e);
-  }}
-  onpointermove={move}
-  onpointerup={(e) => finish(e)}
-  onpointercancel={(e) => finish(e, true)}
+  onpointerdown={onPointerDown}
+  onpointermove={onPointerMove}
+  onpointerup={(e) => finishStroke(e, false)}
+  onpointercancel={(e) => finishStroke(e, true)}
 >
-  <canvas bind:this={paper} width={w} height={h}></canvas>
+  <canvas class="paper-canvas" bind:this={paper}></canvas>
+  <canvas
+    class="tile-canvas"
+    bind:this={tileCanvas}
+    style:display={tileBox ? 'block' : 'none'}
+    style:left={tileBox ? `${tileBox.leftPct}%` : undefined}
+    style:top={tileBox ? `${tileBox.topPct}%` : undefined}
+    style:width={tileBox ? `${tileBox.widthPct}%` : undefined}
+    style:height={tileBox ? `${tileBox.heightPct}%` : undefined}
+  ></canvas>
+
+  <div class="hl-layer">
+    {#each rectHighlights as mark (mark.id)}
+      {#each displayRects(mark) as rect, idx (idx)}
+        <span
+          class="hl-rect"
+          data-highlight={mark.id}
+          data-color={mark.color}
+          data-pulse={focus === mark.id ? '' : undefined}
+          style={rectStyle(rect)}
+        ></span>
+      {/each}
+    {/each}
+    {#if previewRects?.length}
+      {#each previewRects as rect, idx (idx)}
+        <span
+          class="hl-rect hl-preview"
+          data-color={color}
+          style={rectStyle(turnRect(rect, rotation))}
+        ></span>
+      {/each}
+    {/if}
+    {#if hasHighlighterStrokes}
+      <svg class="stroke-svg" viewBox={`0 0 ${base.width} ${base.height}`} preserveAspectRatio="none">
+        {#each freehandHighlights as mark (mark.id)}
+          {#if mark.anchor.kind === 'pdf'}
+            {#each mark.anchor.strokes ?? [] as s, idx (idx)}
+              {#if (s.style ?? 'highlighter') === 'highlighter'}
+                <g
+                  class="hl-stroke-group"
+                  data-highlight={mark.id}
+                  data-color={mark.color}
+                  data-pulse={focus === mark.id ? '' : undefined}
+                >
+                  <path
+                    class="hl-stroke"
+                    d={strokeSvgPath(s.points, rotation, base.width, base.height)}
+                    stroke-width={s.width * shortEdge}
+                  />
+                </g>
+              {/if}
+            {/each}
+          {/if}
+        {/each}
+        {#if active?.style === 'highlighter'}
+          <g class="hl-stroke-group" data-color={color}>
+            <path
+              bind:this={draftPathEl}
+              class="hl-stroke"
+              d=""
+              stroke-width={active.stroke.width * shortEdge}
+            />
+          </g>
+        {/if}
+      </svg>
+    {/if}
+  </div>
+
   <div class="textLayer" bind:this={layer}></div>
-  {#if annotated}<canvas class="ink" bind:this={ink} width={inkWidth} height={inkHeight}></canvas>{/if}
-  {#if active}<canvas class="ink" bind:this={draft} width={inkWidth} height={inkHeight}></canvas>{/if}
+
+  {#if hasPenStrokes}
+    <div class="ink-layer">
+      <svg class="stroke-svg" viewBox={`0 0 ${base.width} ${base.height}`} preserveAspectRatio="none">
+        {#each freehandHighlights as mark (mark.id)}
+          {#if mark.anchor.kind === 'pdf'}
+            {#each mark.anchor.strokes ?? [] as s, idx (idx)}
+              {#if s.style === 'pen'}
+                <g
+                  class="ink-stroke-group"
+                  data-highlight={mark.id}
+                  data-color={mark.color}
+                  data-pulse={focus === mark.id ? '' : undefined}
+                >
+                  <path
+                    class="ink-stroke"
+                    d={strokeSvgPath(s.points, rotation, base.width, base.height)}
+                    stroke-width={s.width * shortEdge}
+                  />
+                </g>
+              {/if}
+            {/each}
+          {/if}
+        {/each}
+        {#if active?.style === 'pen'}
+          <g class="ink-stroke-group" data-color={color}>
+            <path
+              bind:this={draftPathEl}
+              class="ink-stroke"
+              d=""
+              stroke-width={active.stroke.width * shortEdge}
+            />
+          </g>
+        {/if}
+      </svg>
+    </div>
+  {/if}
+
   {#if error}
     <p class="error">{error}</p>
   {/if}

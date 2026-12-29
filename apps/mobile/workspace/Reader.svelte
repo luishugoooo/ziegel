@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack, onMount } from 'svelte';
+  import { flushSync, onMount, untrack } from 'svelte';
   import {
     type HighlightColor,
     highlightsInReadingOrder,
@@ -18,15 +18,16 @@
   } from '@ziegel/shared';
   import {
     AlignLeft,
+    Brush,
     ChevronLeft,
     ChevronRight,
+    Copy,
     Eraser,
     Fingerprint,
     Hand,
     Highlighter,
     MessageSquare,
     Minus,
-    Palette,
     PenLine,
     Plus,
     Redo2,
@@ -39,12 +40,22 @@
     type PDFDocumentProxy,
     type PDFPageProxy,
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
+  import { clamp, hit, randomId, rotate } from './geometry';
   import { pdfSource } from './pdf-ranges';
-  import { clamp, rotate, turnRect } from './geometry';
-  import Tool from './Tool.svelte';
+  import {
+    extractDomSelection,
+    extractRangeSelection,
+    type Orientation,
+    PencilTextSelector,
+    rangeFromPositions,
+    type SelectionExtract,
+    type TextPosition,
+  } from './pdf-selection';
   import type { Mode } from './Page.svelte';
   import Page from './Page.svelte';
   import Swatches from './Swatches.svelte';
+  import Tool from './Tool.svelte';
+
   interface Props {
     workspaceId: string;
     source: SourceItem;
@@ -59,55 +70,21 @@
     onHighlight: (h: SourceHighlight, remove?: boolean) => void;
     onFail: (error: unknown) => void;
   }
+
   type Change = { h: SourceHighlight; remove: boolean };
-  function selection() {
-    const sel = window.getSelection();
-    const text = sel?.toString().trim();
-    if (!sel?.rangeCount || !text) return;
-    const range = sel.getRangeAt(0);
-    const parts = [];
-    for (const layer of document.querySelectorAll<HTMLElement>('.textLayer')) {
-      if (!range.intersectsNode(layer)) continue;
-      const surface = layer.parentElement;
-      if (!surface) continue;
-      const box = surface.getBoundingClientRect();
-      const rects = [];
-      for (const rect of range.getClientRects()) {
-        if (
-          rect.width < 1 ||
-          rect.height < 1 ||
-          rect.top < box.top - 2 ||
-          rect.bottom > box.bottom + 2 ||
-          rect.width > box.width + 2
-        )
-          continue;
-        const x = clamp((rect.left - box.left) / box.width),
-          y = clamp((rect.top - box.top) / box.height);
-        rects.push(
-          turnRect(
-            {
-              x,
-              y,
-              width: clamp(rect.width / box.width, 0, 1 - x),
-              height: clamp(rect.height / box.height, 0, 1 - y),
-            },
-            -Number(surface.dataset.rotation),
-          ),
-        );
-      }
-      if (rects.length) parts.push({ page: Number(surface.parentElement?.dataset.page), rects });
-    }
-    const [first, ...continuations] = parts;
-    if (first)
-      return {
-        text,
-        anchor: {
-          kind: 'pdf',
-          ...first,
-          ...(continuations.length ? { continuations } : {}),
-        } satisfies PdfHighlightAnchor,
-      };
-  }
+  type ZoomAnchor = {
+    page: number;
+    xFrac: number;
+    yFrac: number;
+    viewportX: number;
+    viewportY: number;
+  };
+
+  const MIN_ZOOM = 0.5;
+  const MAX_ZOOM = 4;
+  const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+  const MAX_CACHED_PAGES = 16;
+
   let {
     workspaceId,
     source,
@@ -122,27 +99,43 @@
     onHighlight,
     onFail,
   }: Props = $props();
+
+  const wsId = $derived(workspaceId);
   const hash = $derived(attachment.sha256);
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
+  let pageAccessOrder: number[] = [];
   // Keep the layout stable when a mixed-size page leaves the render window.
   let pageRatios = $state.raw(new Map<number, number>());
   let visible = $state.raw(new Set<number>());
   let failure = $state.raw('');
   let attempt = $state.raw(0);
-  let mode = $state.raw<Mode>('select');
-  let color = $state.raw<HighlightColor>('amber');
+
+  // Default Apple Pencil mode is selection highlighting (text-highlight).
+  let mode = $state.raw<Mode>(untrack(() => (writable ? 'text-highlight' : 'select')));
   let previousMode = $state.raw<Mode>('pen');
+  let color = $state.raw<HighlightColor>('amber');
   let finger = $state.raw(false);
-  let theme = $state.raw('Paper');
+  let theme = $state.raw<'Paper' | 'Sepia' | 'Night'>('Paper');
   let panel = $state.raw('');
   let query = $state.raw('');
   let hits = $state.raw<number[]>([]);
   let searching = $state.raw(false);
   let outline = $state.raw<{ title: string; page: number }[]>([]);
-  let quote = $state.raw<ReturnType<typeof selection>>();
+
+  // Native DOM text selection (finger long-press / select mode).
+  let quote = $state.raw<SelectionExtract | undefined>(undefined);
+  let livePreview = $state.raw<SelectionExtract | null>(null);
+
+  // Optimistic highlight state so strokes & text highlights appear immediately with zero flicker.
+  let optimisticAdds = $state.raw(new Map<string, SourceHighlight>());
+  let optimisticRemovals = $state.raw(new Set<string>());
+
   let zoom = $state.raw(1);
   let size = $state.raw(0);
+  let pinching = $state.raw(false);
+  let renderWidth = $state.raw(1);
+  let viewportVersion = $state.raw(0);
   let current = $state.raw(1);
   let focus = $state.raw<string>();
   let undo = $state.raw<Change[]>([]);
@@ -152,17 +145,164 @@
   let saved = $state.raw(
     untrack(() => initialPosition ?? { page: 1, at: Date.now(), fraction: 0 }),
   );
+
+  const pencilSelector = new PencilTextSelector();
+
   const first = $derived(pages.get(1));
   const width = $derived(Math.max(1, (size - 24) * zoom));
-  const marks = $derived.by(() =>
-    highlightsInReadingOrder(
-      source.highlights.filter((h) => h.attachmentSha256 === hash && h.anchor.kind === 'pdf'),
-    ),
+  const effectiveMode = $derived<Mode>(writable ? mode : 'select');
+  const displayZoom = $derived(Math.round(zoom * 100));
+  const defaultSize = $derived(first?.getViewport({ scale: 1 }));
+  const measured = $derived(size > 0);
+  const isFreehandTool = $derived(
+    effectiveMode === 'pen' || effectiveMode === 'highlighter' || effectiveMode === 'eraser',
   );
+
+  // Merge host source highlights with local optimistic mutations.
+  const marks = $derived.by(() => {
+    const byId = new Map<string, SourceHighlight>();
+    for (const h of source.highlights) {
+      if (h.attachmentSha256 === hash && h.anchor.kind === 'pdf') {
+        byId.set(h.id, h);
+      }
+    }
+    for (const id of optimisticRemovals) byId.delete(id);
+    for (const [id, h] of optimisticAdds) {
+      if (!byId.has(id)) byId.set(id, h);
+    }
+    return highlightsInReadingOrder([...byId.values()]);
+  });
+
+  // Reconcile optimistic entries once the host source catches up.
+  $effect(() => {
+    const hostIds = new Set(
+      source.highlights
+        .filter((h) => h.attachmentSha256 === hash && h.anchor.kind === 'pdf')
+        .map((h) => h.id),
+    );
+    untrack(() => {
+      let addsChanged = false;
+      const nextAdds = new Map(optimisticAdds);
+      for (const id of nextAdds.keys()) {
+        if (hostIds.has(id)) {
+          nextAdds.delete(id);
+          addsChanged = true;
+        }
+      }
+      if (addsChanged) optimisticAdds = nextAdds;
+
+      let removalsChanged = false;
+      const nextRemovals = new Set(optimisticRemovals);
+      for (const id of nextRemovals) {
+        if (!hostIds.has(id)) {
+          nextRemovals.delete(id);
+          removalsChanged = true;
+        }
+      }
+      if (removalsChanged) optimisticRemovals = nextRemovals;
+    });
+  });
+
+  // Roll back optimistic state if the host rejects a highlight write.
+  onMount(() => {
+    function onHighlightFailed(e: Event) {
+      const detail = (e as CustomEvent<{ id?: string; remove?: boolean }>).detail;
+      if (!detail?.id) return;
+      if (detail.remove) {
+        const next = new Set(optimisticRemovals);
+        if (next.delete(detail.id)) optimisticRemovals = next;
+      } else {
+        const next = new Map(optimisticAdds);
+        if (next.delete(detail.id)) optimisticAdds = next;
+      }
+    }
+    window.addEventListener('ziegel-highlight-failed', onHighlightFailed);
+    return () => window.removeEventListener('ziegel-highlight-failed', onHighlightFailed);
+  });
+
   const go = (page: number, fraction = 0) => {
-    const node = stack?.children[page - 1] as HTMLElement | undefined;
+    const clampedPage = clamp(page, 1, pdf?.numPages ?? 1);
+    const node = stack?.children[clampedPage - 1] as HTMLElement | undefined;
     if (node && scroll) scroll.scrollTop = node.offsetTop + node.offsetHeight * fraction;
   };
+
+  function captureZoomAnchor(viewportX: number, viewportY: number): ZoomAnchor | null {
+    const el = scroll;
+    const content = stack;
+    if (!el || !content || !content.children.length) return null;
+    const top = el.scrollTop + viewportY;
+    const left = el.scrollLeft + viewportX;
+    let node = content.children[content.children.length - 1] as HTMLElement;
+    for (let i = 0; i < content.children.length; i++) {
+      const candidate = content.children[i] as HTMLElement;
+      if (candidate.offsetTop + candidate.offsetHeight >= top) {
+        node = candidate;
+        break;
+      }
+    }
+    const pageNum = Number(node.dataset.page);
+    if (!pageNum || node.offsetWidth <= 0 || node.offsetHeight <= 0) return null;
+    return {
+      page: pageNum,
+      xFrac: (left - node.offsetLeft) / node.offsetWidth,
+      yFrac: (top - node.offsetTop) / node.offsetHeight,
+      viewportX,
+      viewportY,
+    };
+  }
+
+  function applyZoomAnchor(anchor: ZoomAnchor) {
+    const el = scroll;
+    const content = stack;
+    if (!el || !content) return;
+    const node = content.children[anchor.page - 1] as HTMLElement | undefined;
+    if (!node) return;
+    el.scrollTop = Math.max(0, node.offsetTop + node.offsetHeight * anchor.yFrac - anchor.viewportY);
+    el.scrollLeft = Math.max(
+      0,
+      node.offsetLeft + node.offsetWidth * anchor.xFrac - anchor.viewportX,
+    );
+  }
+
+  function setZoomCentered(nextZoom: number, viewportX?: number, viewportY?: number) {
+    const target = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
+    if (Math.abs(target - zoom) < 0.001) return;
+    const el = scroll;
+    const vx = viewportX ?? (el ? el.clientWidth / 2 : 0);
+    const vy = viewportY ?? (el ? el.clientHeight / 2 : 0);
+    const anchor = captureZoomAnchor(vx, vy);
+    flushSync(() => {
+      zoom = target;
+    });
+    if (anchor) applyZoomAnchor(anchor);
+  }
+
+  function stepZoom(direction: 1 | -1) {
+    const next =
+      direction > 0
+        ? (ZOOM_STEPS.find((step) => step > zoom + 0.01) ?? MAX_ZOOM)
+        : (ZOOM_STEPS.filter((step) => step < zoom - 0.01).at(-1) ?? MIN_ZOOM);
+    setZoomCentered(next);
+  }
+
+  // Defer high-DPR canvas re-rendering briefly on rapid zoom changes, pause during pinch.
+  $effect(() => {
+    const targetWidth = width;
+    const isPinching = pinching;
+    if (isPinching || targetWidth <= 1) return;
+    if (untrack(() => renderWidth) <= 1) {
+      renderWidth = targetWidth;
+      viewportVersion = untrack(() => viewportVersion) + 1;
+      return;
+    }
+    const timer = setTimeout(() => {
+      renderWidth = targetWidth;
+      viewportVersion = untrack(() => viewportVersion) + 1;
+    }, 110);
+    return () => clearTimeout(timer);
+  });
+
+  // Load PDF document and worker.
   $effect(() => {
     void attempt;
     const abort = new AbortController();
@@ -188,9 +328,10 @@
       failure = '';
       pdf = undefined;
       pages = new Map();
+      pageAccessOrder = [];
       visible = new Set();
       outline = [];
-      const input = await pdfSource(workspaceId, hash, abort.signal, fail);
+      const input = await pdfSource(wsId, hash, abort.signal, fail);
       abort.signal.throwIfAborted();
       // A WebView with an opaque origin cannot import the worker through
       // PDF.js's cross-origin wrapper. Start the bundled worker directly.
@@ -209,6 +350,7 @@
       const page = await doc.getPage(1);
       if (abort.signal.aborted) return;
       pageRatios = new Map();
+      pageAccessOrder = [1];
       pages = new Map([[1, page]]);
       pdf = doc;
       void doc
@@ -217,7 +359,6 @@
           if (!abort.signal.aborted) onPageLabels(hash, labels);
         })
         .catch(() => {});
-      // Malformed bookmarks should not take down a readable document.
       void readOutline(doc).catch(() => {});
     }
     async function readOutline(doc: PDFDocumentProxy) {
@@ -237,13 +378,29 @@
     void open().catch(fail);
     return dispose;
   });
+
+  // Track viewport width without jumping scroll on minor layout changes.
   $effect(() => {
     const el = scroll;
     if (!el) return;
-    const observer = new ResizeObserver(() => (size = el.clientWidth));
+    let prevWidth = el.clientWidth;
+    size = prevWidth;
+    const observer = new ResizeObserver(() => {
+      const next = el.clientWidth;
+      if (next > 0 && next !== prevWidth) {
+        const anchor = prevWidth > 0 ? captureZoomAnchor(prevWidth / 2, el.clientHeight / 2) : null;
+        prevWidth = next;
+        flushSync(() => {
+          size = next;
+        });
+        if (anchor) applyZoomAnchor(anchor);
+      }
+    });
     observer.observe(el);
     return () => observer.disconnect();
   });
+
+  // Observe near-viewport pages with a generous 800px buffer for smooth scrolling.
   $effect(() => {
     const el = scroll;
     if (!el || !pdf) return;
@@ -257,11 +414,13 @@
         }
         visible = new Set(shown);
       },
-      { root: el, rootMargin: '200px 0px' },
+      { root: el, rootMargin: '800px 0px' },
     );
     for (const child of stack?.children ?? []) observer.observe(child);
     return () => observer.disconnect();
   });
+
+  // LRU cache of PDFPageProxy objects so scrolling back and forth stays instant.
   $effect(() => {
     const doc = pdf;
     if (!doc) return;
@@ -270,10 +429,28 @@
     $effect(() => {
       const shown = visible;
       const cached = untrack(() => pages);
-      // Page cancels its render and cleans up the proxy on unmount.
       const next = new Map(cached);
-      for (const n of cached.keys()) if (n !== 1 && !shown.has(n)) next.delete(n);
+
+      for (const n of shown) {
+        pageAccessOrder = pageAccessOrder.filter((p) => p !== n);
+        pageAccessOrder.push(n);
+      }
+
+      if (next.size > MAX_CACHED_PAGES) {
+        const keep: number[] = [];
+        for (const n of pageAccessOrder) {
+          if (n === 1 || shown.has(n) || next.size <= MAX_CACHED_PAGES) {
+            keep.push(n);
+          } else {
+            next.get(n)?.cleanup();
+            next.delete(n);
+          }
+        }
+        pageAccessOrder = keep;
+      }
+
       if (next.size !== cached.size) pages = next;
+
       for (const n of shown) {
         if (cached.has(n) || loading.has(n)) continue;
         loading.add(n);
@@ -281,12 +458,9 @@
           .getPage(n)
           .then((page) => {
             if (disposed) return;
-            if (n !== 1 && !visible.has(n)) {
-              page.cleanup();
-              return;
-            }
             const viewport = page.getViewport({ scale: 1 });
             pageRatios = new Map(pageRatios).set(n, viewport.height / viewport.width);
+            pageAccessOrder = [...pageAccessOrder.filter((p) => p !== n), n];
             pages = new Map(pages).set(n, page);
           })
           .catch((error) => {
@@ -299,6 +473,8 @@
       disposed = true;
     };
   });
+
+  // Document text search.
   $effect(() => {
     let cancelled = false;
     const term = query.trim().toLowerCase();
@@ -336,26 +512,7 @@
       cancelled = true;
     };
   });
-  let zoomAnchor = $state.raw<{
-    page: number;
-    fraction: number;
-    x: number;
-    y: number;
-    left: number;
-  } | null>(null);
-  $effect(() => {
-    void width;
-    return untrack(() => {
-      const position = saved;
-      const anchor = zoomAnchor;
-      if (anchor && scroll) {
-        go(anchor.page, anchor.fraction);
-        scroll.scrollTop -= anchor.y;
-        scroll.scrollLeft = 12 + width * anchor.left - anchor.x;
-        zoomAnchor = null;
-      } else if (position && width > 1) go(position.page, position.fraction);
-    });
-  });
+
   const revealMark = (id: string, page: PDFPageProxy) => {
     const anchor = marks.find((mark) => mark.id === id)?.anchor;
     const node = stack?.children[page.pageNumber - 1] as HTMLElement | undefined;
@@ -364,11 +521,15 @@
     const point = anchor.rects[0] ?? anchor.strokes?.[0]?.points[0];
     if (!point) return;
     const { x, y } = rotate(point, page.rotate);
-    view.scrollTop = node.offsetTop + node.offsetHeight * y - view.clientHeight * 0.3;
-    view.scrollLeft = node.offsetLeft + node.offsetWidth * x - view.clientWidth * 0.3;
+    view.scrollTop = Math.max(0, node.offsetTop + node.offsetHeight * y - view.clientHeight * 0.3);
+    view.scrollLeft = Math.max(
+      0,
+      node.offsetLeft + node.offsetWidth * x - view.clientWidth * 0.3,
+    );
     focus = id;
   };
-  const measured = $derived(size > 0);
+
+  // Restore initial position & handle explicit jump requests.
   $effect(() => {
     void pdf;
     void jump;
@@ -387,9 +548,7 @@
             revealMark(id, page);
             timer = setTimeout(() => (focus = undefined), 1500);
           })
-          .catch(() => {
-            /* The document may have closed during navigation. */
-          });
+          .catch(() => {});
         return () => {
           cancelled = true;
           clearTimeout(timer);
@@ -398,147 +557,475 @@
       }
     });
   });
+
+  // Track current page, persist reading position, and refresh detail tiles on scroll settle.
   $effect(() => {
     const el = scroll;
     if (!el) return;
-    let timer: ReturnType<typeof setTimeout>;
+    let positionTimer: ReturnType<typeof setTimeout>;
+    let tileTimer: ReturnType<typeof setTimeout>;
     function record() {
       const p = saved;
       if (p) onPosition(hash, p.page, p.fraction);
     }
     const onScroll = () => {
       const list = stack;
-      if (!list) return;
+      if (!list || !list.children.length) return;
       let lo = 0,
         hi = list.children.length - 1;
-      if (hi < 0) return;
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2);
-        if ((list.children[mid] as HTMLElement).offsetTop <= el.scrollTop + 16) lo = mid;
+        if ((list.children[mid] as HTMLElement).offsetTop <= el.scrollTop + 24) lo = mid;
         else hi = mid - 1;
       }
       const node = list.children[lo] as HTMLElement;
       saved = {
         page: lo + 1,
         at: Date.now(),
-        fraction: clamp((el.scrollTop - node.offsetTop) / node.offsetHeight),
+        fraction: clamp((el.scrollTop - node.offsetTop) / Math.max(1, node.offsetHeight)),
       };
       current = lo + 1;
-      clearTimeout(timer);
-      timer = setTimeout(record, 400);
+      clearTimeout(positionTimer);
+      positionTimer = setTimeout(record, 400);
+      clearTimeout(tileTimer);
+      tileTimer = setTimeout(() => {
+        if (!pinching) viewportVersion = untrack(() => viewportVersion) + 1;
+      }, 100);
     };
-    el.addEventListener('scroll', onScroll);
+    el.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       el.removeEventListener('scroll', onScroll);
-      clearTimeout(timer);
+      clearTimeout(positionTimer);
+      clearTimeout(tileTimer);
       record();
     };
   });
+
+  // Smooth GPU-accelerated two-finger pinch zoom + Ctrl/trackpad wheel zoom + stylus touch guard.
   $effect(() => {
-    void mode;
-    void finger;
-    void zoom;
-    void width;
-    return untrack(() => {
-      const el = scroll;
-      if (!el) return;
-      const content = stack;
-      if (!content) return;
-      let preview = zoom;
-      let distance = 0,
-        writing = false;
-      function pointer(e: PointerEvent) {
-        if (e.pointerType === 'pen') writing = e.type === 'pointerdown' && mode !== 'select';
+    const el = scroll;
+    const content = stack;
+    if (!el || !content) return;
+
+    let activePinch: {
+      startDist: number;
+      startZoom: number;
+      startMidX: number;
+      startMidY: number;
+      finalMidX: number;
+      finalMidY: number;
+      previewZoom: number;
+      anchor: ZoomAnchor;
+    } | null = null;
+    let penDown = false;
+
+    const onPointerGuard = (e: PointerEvent) => {
+      if (e.pointerType === 'pen') {
+        penDown = e.type === 'pointerdown' && effectiveMode !== 'select';
       }
-      const touch = (e: TouchEvent) => {
-        const fingers = [...e.touches];
-        if (
-          writing ||
-          (mode !== 'select' && fingers.some((t) => 'touchType' in t && t.touchType === 'stylus'))
-        ) {
-          e.preventDefault();
-          return;
-        }
-        if (finger && mode !== 'select') return;
-        if (fingers.length !== 2) {
-          if (distance) {
-            content.style.transform = '';
-            if (preview !== zoom) zoom = preview;
-            else zoomAnchor = null;
-          }
-          distance = 0;
-          return;
-        }
+    };
+
+    const finishPinch = () => {
+      const state = activePinch;
+      if (!state) return;
+      activePinch = null;
+      const targetZoom = state.previewZoom;
+      const anchor: ZoomAnchor = {
+        ...state.anchor,
+        viewportX: state.finalMidX,
+        viewportY: state.finalMidY,
+      };
+      flushSync(() => {
+        pinching = false;
+        zoom = targetZoom;
+      });
+      content.style.transform = '';
+      content.style.transformOrigin = '';
+      applyZoomAnchor(anchor);
+      // Immediately render crisp canvases at the settled pinch zoom.
+      renderWidth = Math.max(1, (size - 24) * targetZoom);
+      viewportVersion = untrack(() => viewportVersion) + 1;
+    };
+
+    const onTouch = (e: TouchEvent) => {
+      const touches = Array.from(e.touches);
+      const hasStylus = touches.some(
+        (t) => 'touchType' in t && (t as Touch & { touchType?: string }).touchType === 'stylus',
+      );
+      if (penDown || (effectiveMode !== 'select' && hasStylus)) {
         e.preventDefault();
-        const [a, b] = fingers;
-        const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        // Preview the pinch without rebuilding the page and annotation canvases
-        // on every move. Commit once and keep the same point under the fingers.
-        if (!distance) {
-          const rect = el.getBoundingClientRect();
-          const x = (a.clientX + b.clientX) / 2 - rect.left,
-            y = (a.clientY + b.clientY) / 2 - rect.top;
-          const top = el.scrollTop + y,
-            left = el.scrollLeft + x;
-          const node = Array.from(content.children).find((child) => {
-            const page = child as HTMLElement;
-            return page.offsetTop + page.offsetHeight >= top;
-          }) as HTMLElement | undefined;
-          if (!node) return;
-          zoomAnchor = {
-            page: Number(node.dataset.page),
-            fraction: clamp((top - node.offsetTop) / node.offsetHeight),
-            left: (left - 12) / width,
-            x,
-            y,
-          };
-          content.style.transformOrigin = `${left}px ${top}px`;
-          distance = d;
-        } else {
-          preview = clamp((zoom * d) / distance, 1, 4);
-          content.style.transform = `scale(${preview / zoom})`;
+        return;
+      }
+      if (finger && isFreehandTool) return;
+
+      if (touches.length !== 2) {
+        if (activePinch) finishPinch();
+        return;
+      }
+
+      e.preventDefault();
+      const [a, b] = touches;
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (dist < 1) return;
+      const rect = el.getBoundingClientRect();
+      const midX = (a.clientX + b.clientX) / 2 - rect.left;
+      const midY = (a.clientY + b.clientY) / 2 - rect.top;
+
+      if (!activePinch) {
+        const anchor = captureZoomAnchor(midX, midY);
+        if (!anchor) return;
+        const originX = el.scrollLeft + midX;
+        const originY = el.scrollTop + midY;
+        content.style.transformOrigin = `${originX}px ${originY}px`;
+        pinching = true;
+        activePinch = {
+          startDist: dist,
+          startZoom: zoom,
+          startMidX: midX,
+          startMidY: midY,
+          finalMidX: midX,
+          finalMidY: midY,
+          previewZoom: zoom,
+          anchor,
+        };
+      } else {
+        const nextZoom = clamp((activePinch.startZoom * dist) / activePinch.startDist, MIN_ZOOM, MAX_ZOOM);
+        const scale = nextZoom / activePinch.startZoom;
+        const tx = midX - activePinch.startMidX;
+        const ty = midY - activePinch.startMidY;
+        activePinch.previewZoom = nextZoom;
+        activePinch.finalMidX = midX;
+        activePinch.finalMidY = midY;
+        content.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const factor = Math.exp(-e.deltaY * 0.008);
+      setZoomCentered(zoom * factor, e.clientX - rect.left, e.clientY - rect.top);
+    };
+
+    for (const name of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
+      el.addEventListener(name, onPointerGuard);
+    }
+    for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
+      el.addEventListener(name, onTouch, { passive: false });
+    }
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      content.style.transform = '';
+      content.style.transformOrigin = '';
+      pinching = false;
+      for (const name of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
+        el.removeEventListener(name, onPointerGuard);
+      }
+      for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
+        el.removeEventListener(name, onTouch);
+      }
+      el.removeEventListener('wheel', onWheel);
+    };
+  });
+
+  // Apple Pencil (and mouse) drag-to-highlight in default `text-highlight` mode.
+  $effect(() => {
+    const el = scroll;
+    if (!el || !writable || effectiveMode !== 'text-highlight') {
+      livePreview = null;
+      return;
+    }
+
+    let drag: {
+      pointerId: number;
+      startX: number;
+      startY: number;
+      x: number;
+      y: number;
+      anchor?: TextPosition;
+      orientation?: Orientation;
+      lastLayer?: HTMLElement;
+      lastLine?: TextPosition['line'];
+      moved: boolean;
+    } | null = null;
+    let moveRaf = 0;
+    let edgeRaf = 0;
+
+    function updatePreview() {
+      if (!drag?.moved || !el) return;
+      const bounds = el.getBoundingClientRect();
+      const cx = clamp(drag.x, bounds.left, bounds.right - 1);
+      const cy = clamp(drag.y, bounds.top, bounds.bottom - 1);
+      const located = pencilSelector.locatePoint(
+        el,
+        cx,
+        cy,
+        drag.orientation,
+        drag.lastLayer,
+        drag.lastLine,
+      );
+      if (!located) return;
+      if (!drag.anchor) {
+        drag.anchor = located.position;
+        drag.orientation = located.position.line?.orientation;
+      }
+      drag.lastLayer = located.layer;
+      if (located.position.line) drag.lastLine = located.position.line;
+      const range = rangeFromPositions(drag.anchor, located.position, true);
+      const extracted = extractRangeSelection(range, el);
+      if (extracted) livePreview = extracted;
+    }
+
+    function autoScrollEdge() {
+      edgeRaf = 0;
+      if (!drag?.moved || !el) return;
+      const bounds = el.getBoundingClientRect();
+      const margin = 36;
+      let dy = 0;
+      if (drag.y < bounds.top + margin) dy = -14;
+      else if (drag.y > bounds.bottom - margin) dy = 14;
+      if (!dy) return;
+      const prev = el.scrollTop;
+      el.scrollTop += dy;
+      if (el.scrollTop !== prev) {
+        updatePreview();
+        edgeRaf = requestAnimationFrame(autoScrollEdge);
+      }
+    }
+
+    function cleanupDrag() {
+      if (drag && el) {
+        try {
+          if (el.hasPointerCapture(drag.pointerId)) {
+            el.releasePointerCapture(drag.pointerId);
+          }
+        } catch {
+          // Ignore.
         }
+      }
+      drag = null;
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+      cancelAnimationFrame(edgeRaf);
+      edgeRaf = 0;
+    }
+
+    function onPointerDown(e: PointerEvent) {
+      if (e.pointerType !== 'pen' && !(e.pointerType === 'mouse' && e.button === 0)) return;
+      if (!(e.target instanceof Element) || !e.target.closest('.surface')) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      quote = undefined;
+
+      const located = pencilSelector.locatePoint(el!, e.clientX, e.clientY);
+      drag = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        x: e.clientX,
+        y: e.clientY,
+        anchor: located?.position,
+        orientation: located?.position.line?.orientation,
+        lastLayer: located?.layer,
+        lastLine: located?.position.line,
+        moved: false,
       };
-      for (const name of ['pointerdown', 'pointerup', 'pointercancel'] as const)
-        el.addEventListener(name, pointer);
-      for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const)
-        el.addEventListener(name, touch, { passive: false });
-      return () => {
-        content.style.transform = '';
-        for (const name of ['pointerdown', 'pointerup', 'pointercancel'] as const)
-          el.removeEventListener(name, pointer);
-        for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const)
-          el.removeEventListener(name, touch);
-      };
-    });
+      try {
+        el!.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unsupported.
+      }
+    }
+
+    function onPointerMove(e: PointerEvent) {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (e.pointerType === 'mouse' && !(e.buttons & 1)) {
+        livePreview = null;
+        cleanupDrag();
+        return;
+      }
+      e.preventDefault();
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+        drag.moved = true;
+      }
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(() => {
+          moveRaf = 0;
+          updatePreview();
+        });
+      }
+      if (!edgeRaf) edgeRaf = requestAnimationFrame(autoScrollEdge);
+    }
+
+    function tapExistingHighlight(clientX: number, clientY: number) {
+      if (!el) return;
+      for (const surface of el.querySelectorAll<HTMLElement>('.surface')) {
+        const rect = surface.getBoundingClientRect();
+        if (
+          clientX < rect.left ||
+          clientX > rect.right ||
+          clientY < rect.top ||
+          clientY > rect.bottom
+        ) {
+          continue;
+        }
+        const pageNum = Number(surface.parentElement?.dataset.page);
+        const rot = Number(surface.dataset.rotation) || 0;
+        if (!pageNum) return;
+        const p = rotate(
+          {
+            x: clamp((clientX - rect.left) / rect.width),
+            y: clamp((clientY - rect.top) / rect.height),
+          },
+          -rot,
+        );
+        const pw = rot % 180 ? rect.height : rect.width;
+        const ph = rot % 180 ? rect.width : rect.height;
+        const found = marks.findLast((item) => hit(item, pageNum, p, pw, ph));
+        if (found) annotate(found);
+        return;
+      }
+    }
+
+    function onPointerUp(e: PointerEvent) {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      const wasDrag = drag.moved;
+      if (wasDrag) updatePreview();
+      const committed = wasDrag ? livePreview : null;
+      cleanupDrag();
+
+      if (committed) {
+        // Commit optimistically BEFORE clearing livePreview for zero flicker.
+        add(committed.anchor, committed.text);
+        livePreview = null;
+      } else {
+        livePreview = null;
+        if (!wasDrag) tapExistingHighlight(e.clientX, e.clientY);
+      }
+    }
+
+    function onPointerCancel(e: PointerEvent) {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      livePreview = null;
+      cleanupDrag();
+    }
+
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      livePreview = null;
+      cleanupDrag();
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerCancel);
+    };
   });
+
+  // Track native DOM text selection (finger long-press or select mode).
+  // Delay clearing `quote` briefly so tapping a button in `.selection-bar` on iOS
+  // still fires `onclick` even if WebKit collapses the selection on `touchstart`.
+  let quoteClearTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearQuoteNow() {
+    clearTimeout(quoteClearTimer);
+    quoteClearTimer = undefined;
+    quote = undefined;
+  }
   onMount(() => {
-    const changed = () => (quote = selection());
+    const changed = () => {
+      const root = scroll;
+      const next = root ? extractDomSelection(root) : undefined;
+      clearTimeout(quoteClearTimer);
+      quoteClearTimer = undefined;
+      if (next) {
+        quote = next;
+      } else if (quote) {
+        quoteClearTimer = setTimeout(() => {
+          quoteClearTimer = undefined;
+          quote = undefined;
+        }, 250);
+      }
+    };
     document.addEventListener('selectionchange', changed);
-    return () => document.removeEventListener('selectionchange', changed);
+    return () => {
+      clearTimeout(quoteClearTimer);
+      document.removeEventListener('selectionchange', changed);
+    };
   });
-  function change(h: SourceHighlight, remove = false) {
+
+  function applyHighlight(h: SourceHighlight, remove = false) {
+    if (remove) {
+      const nextAdds = new Map(optimisticAdds);
+      nextAdds.delete(h.id);
+      optimisticAdds = nextAdds;
+      optimisticRemovals = new Set(optimisticRemovals).add(h.id);
+    } else {
+      const nextRemovals = new Set(optimisticRemovals);
+      nextRemovals.delete(h.id);
+      optimisticRemovals = nextRemovals;
+      optimisticAdds = new Map(optimisticAdds).set(h.id, h);
+    }
     onHighlight(h, remove);
+  }
+
+  function change(h: SourceHighlight, remove = false) {
+    applyHighlight(h, remove);
     undo = [...undo.slice(-49), { h, remove }];
     redo = [];
   }
-  function add(anchor: PdfHighlightAnchor, text = '', comment = false) {
+
+  function add(
+    anchor: PdfHighlightAnchor,
+    text = '',
+    comment = false,
+    overrideColor?: HighlightColor,
+  ) {
     const date = new Date().toISOString();
+    const authorId = user?.id?.trim();
+    const authorName = user?.name?.trim();
+    const chosenColor = overrideColor ?? color;
     const h: SourceHighlight = {
-      id: crypto.randomUUID(),
+      id: randomId(),
       sourceId: source.id,
       attachmentSha256: hash,
-      color,
+      color: chosenColor,
       text,
       anchor,
       createdAt: date,
       updatedAt: date,
-      ...(user?.name ? { author: { id: user.id, name: user.name } } : {}),
+      ...(authorId && authorName ? { author: { id: authorId, name: authorName } } : {}),
     };
     change(h);
     window.getSelection()?.removeAllRanges();
+    clearQuoteNow();
     if (comment) annotate(h);
   }
+
+  function copyQuote(q: SelectionExtract) {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(q.text).catch(() => {});
+    } else {
+      try {
+        document.execCommand('copy');
+      } catch {
+        // Ignore if unavailable.
+      }
+    }
+    window.getSelection()?.removeAllRanges();
+    clearQuoteNow();
+  }
+
   function history(back: boolean) {
     const list = back ? undo : redo;
     const entry = list.at(-1);
@@ -547,7 +1034,7 @@
     const removing = back ? !entry.remove : entry.remove;
     if (Boolean(currentMark) === removing) {
       if (currentMark) entry.h = currentMark;
-      onHighlight(entry.h, removing);
+      applyHighlight(entry.h, removing);
     }
     if (back) {
       undo = list.slice(0, -1);
@@ -557,19 +1044,23 @@
       undo = [...undo, entry];
     }
   }
+
   function chooseMode(next: Mode) {
     if (mode !== next) {
       previousMode = mode;
       mode = next;
     }
   }
+
   onMount(() => {
     function shortcut(e: Event) {
       if (!writable || document.querySelector('dialog[open]')) return;
       switch ((e as CustomEvent).detail) {
-        case 'color':
-          toggle('Color');
+        case 'color': {
+          const order: HighlightColor[] = ['amber', 'ziegel', 'sage', 'slate'];
+          color = order[(order.indexOf(color) + 1) % order.length];
           break;
+        }
         case 'previous':
           chooseMode(previousMode);
           break;
@@ -581,9 +1072,11 @@
     window.addEventListener('ziegel-pencil', shortcut);
     return () => window.removeEventListener('ziegel-pencil', shortcut);
   });
+
   function toggle(name: string) {
     panel = panel === name ? '' : name;
   }
+
   onMount(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || (e.target as HTMLElement).closest('input,textarea,.note')) return;
@@ -595,20 +1088,20 @@
         e.preventDefault();
         history(!e.shiftKey);
       }
-      if (e.key === 'Escape' && (panel || mode !== 'select')) {
+      if (e.key === 'Escape' && (panel || quote)) {
         e.stopImmediatePropagation();
         panel = '';
-        mode = 'select';
+        window.getSelection()?.removeAllRanges();
+        quote = undefined;
       }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
-  const defaultSize = $derived(first?.getViewport({ scale: 1 }));
 </script>
 
 <section class="reader">
-  <div class="bar row">
+  <div class="bar row topbar">
     <Tool
       label="Outline and annotations"
       icon={AlignLeft}
@@ -621,28 +1114,40 @@
       active={panel === 'Search'}
       onclick={() => toggle('Search')}
     />
-    <button type="button" onclick={() => toggle('Page')}>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" class="pill tabular" onclick={() => toggle('Page')}>
       {current} / {pdf?.numPages ?? '…'}
     </button>
     <Tool
       icon={Minus}
       label="Zoom out"
-      disabled={zoom <= 1}
-      onclick={() => (zoom = clamp(zoom - 0.25, 1, 4))}
-    />
-    <Tool
-      icon={Plus}
-      label="Zoom in"
-      disabled={zoom >= 4}
-      onclick={() => (zoom = clamp(zoom + 0.25, 1, 4))}
+      disabled={zoom <= MIN_ZOOM}
+      onclick={() => stepZoom(-1)}
     />
     <button
       type="button"
+      class="pill tabular zoom-readout"
+      title="Reset to fit width"
+      onclick={() => setZoomCentered(1)}
+    >
+      {displayZoom}%
+    </button>
+    <Tool
+      icon={Plus}
+      label="Zoom in"
+      disabled={zoom >= MAX_ZOOM}
+      onclick={() => stepZoom(1)}
+    />
+    <span class="sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class="pill"
       onclick={() => (theme = theme === 'Paper' ? 'Sepia' : theme === 'Sepia' ? 'Night' : 'Paper')}
     >
       {theme}
     </button>
   </div>
+
   {#if panel === 'Search'}
     <div class="bar row">
       <input
@@ -651,7 +1156,7 @@
         value={query}
         oninput={(e) => (query = e.currentTarget.value)}
       />
-      <small>
+      <small class="tabular">
         {#if searching}{'…'}
         {:else}{`${hits.length} pages`}
         {/if}
@@ -678,6 +1183,7 @@
       />
     </div>
   {/if}
+
   {#if panel === 'Page'}
     <form
       class="bar row"
@@ -697,22 +1203,26 @@
         value={current}
       />
       <button type="submit">Go to page</button>
-      <button type="button" onclick={() => (zoom = 1)}> Fit width </button>
+      <button type="button" onclick={() => setZoomCentered(1)}>Fit width</button>
     </form>
   {/if}
+
   {#if panel === 'List'}
     <div class="listing">
-      {#each outline as item, i (i)}
-        <button
-          type="button"
-          onclick={() => {
-            go(item.page);
-            panel = '';
-          }}
-        >
-          {item.title} · {item.page}
-        </button>
-      {/each}
+      {#if outline.length}
+        <h3>Outline</h3>
+        {#each outline as item, i (i)}
+          <button
+            type="button"
+            onclick={() => {
+              go(item.page);
+              panel = '';
+            }}
+          >
+            {item.title} · <span class="tabular">{item.page}</span>
+          </button>
+        {/each}
+      {/if}
       <h3>Annotations</h3>
       {#if !marks.length}
         <p>No annotations yet</p>
@@ -720,41 +1230,58 @@
       {#each marks as h (h.id)}
         <button
           type="button"
+          class="annotation-row"
           onclick={() => {
             if (h.anchor.kind === 'pdf') go(h.anchor.page);
             panel = '';
             annotate(h);
           }}
         >
-          p. {#if h.anchor.kind === 'pdf'}{h.anchor.page}
-          {/if} ·{' '}
-          {h.annotation || h.text || 'Ink'}
+          <span class="annotation-bar" style:background={`var(--hl-${h.color})`}></span>
+          <span class="annotation-body">
+            <small class="tabular">p. {h.anchor.kind === 'pdf' ? h.anchor.page : ''}</small>
+            <span class="annotation-text">{h.annotation || h.text || 'Ink'}</span>
+          </span>
         </button>
       {/each}
     </div>
   {/if}
+
   <div class={`pages ${theme}`} bind:this={scroll}>
     {#if failure}
       <button type="button" class="error" onclick={() => (attempt = attempt + 1)}>
         {failure} · Retry
       </button>
-    {:else}
-      {#if !pdf}
-        <p>Opening PDF…</p>
-      {/if}
+    {:else if !pdf}
+      <p>Opening PDF…</p>
     {/if}
-    <div class="stack" bind:this={stack} style:width={width + 24 + 'px'}>
+    <div
+      class={['stack', { pinching }]}
+      bind:this={stack}
+      style:width={Math.max(size, width + 24) + 'px'}
+    >
       {#if pdf && defaultSize}
-        {#each Array.from({ length: pdf.numPages }) as _, i}{const n = $derived(i + 1)}{const page =
-            $derived(pages.get(n))}{const ratio = $derived(pageRatios.get(n) ?? defaultSize.height / defaultSize.width)}
-          <div class="paper" data-page={n} style:height={width * ratio + 'px'}>
+        {#each Array.from({ length: pdf?.numPages ?? 0 }, (_, i) => i + 1) as n (n)}
+          {const page = $derived(pages.get(n))}
+          {const ratio = $derived(pageRatios.get(n) ?? defaultSize.height / defaultSize.width)}
+          <div
+            class="paper"
+            data-page={n}
+            style:width={width + 'px'}
+            style:height={width * ratio + 'px'}
+          >
             {#if visible.has(n) && page}
               <Page
                 {page}
                 {width}
+                {renderWidth}
+                scrollEl={scroll}
+                {viewportVersion}
+                priority={Math.abs(n - current)}
                 {marks}
+                previewRects={livePreview?.rectsByPage.get(n)}
                 {finger}
-                mode={writable ? mode : 'select'}
+                mode={effectiveMode}
                 {color}
                 draw={(anchor) => add(anchor)}
                 select={(h, erase) => (erase ? change(h, true) : annotate(h))}
@@ -767,44 +1294,65 @@
       {/if}
     </div>
   </div>
-  {#if writable}
-    {#if panel === 'Color' || quote}
-      <div
-        role="toolbar"
-        tabindex="-1"
-        aria-label="Highlight options"
-        class="bar row"
-        onpointerdown={(e) => e.preventDefault()}
+
+  {#if writable && quote}
+    <div
+      role="toolbar"
+      tabindex="-1"
+      aria-label="Selection options"
+      class="bar row selection-bar"
+      onpointerdown={(e) => e.preventDefault()}
+    >
+      <Swatches
+        {color}
+        choose={(c) => {
+          color = c;
+          if (quote) add(quote.anchor, quote.text, false, c);
+        }}
+      />
+      <span class="sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="action-btn"
+        onclick={() => {
+          if (quote) add(quote.anchor, quote.text);
+        }}
       >
-        <Swatches {color} choose={(c) => (color = c)} />
-        {#if !quote}
-          <Tool
-            icon={Fingerprint}
-            label="Draw with finger"
-            active={finger}
-            onclick={() => (finger = !finger)}
-          />
-        {/if}
-        {#if quote}
-          <button type="button" onclick={() => add(quote!.anchor, quote!.text)}> Highlight </button>
-          <Tool
-            label="Comment on selection"
-            icon={MessageSquare}
-            onclick={() => add(quote!.anchor, quote!.text, true)}
-          />
-        {/if}
-      </div>
-    {/if}
+        Highlight
+      </button>
+      <Tool
+        label="Comment on selection"
+        icon={MessageSquare}
+        onclick={() => {
+          if (quote) add(quote.anchor, quote.text, true);
+        }}
+      />
+      <Tool
+        label="Copy selection"
+        icon={Copy}
+        onclick={() => {
+          if (quote) copyQuote(quote);
+        }}
+      />
+    </div>
+  {/if}
+
+  {#if writable}
     <div class="bar row tools">
-      {#each [['select', Hand, 'Select text'], ['pen', PenLine, 'Pen'], ['highlighter', Highlighter, 'Highlighter'], ['eraser', Eraser, 'Stroke eraser']] as const as [m, icon, label] (m)}
+      {#each [['text-highlight', Highlighter, 'Highlight text'], ['select', Hand, 'Select text'], ['highlighter', Brush, 'Freehand highlighter'], ['pen', PenLine, 'Pen'], ['eraser', Eraser, 'Stroke eraser']] as const as [m, icon, label] (m)}
         <Tool {icon} {label} active={mode === m} onclick={() => chooseMode(m)} />
       {/each}
-      <Tool
-        icon={Palette}
-        label="Ink color"
-        active={panel === 'Color'}
-        onclick={() => toggle('Color')}
-      />
+      <span class="sep" aria-hidden="true"></span>
+      <Swatches {color} choose={(c) => (color = c)} />
+      {#if isFreehandTool}
+        <Tool
+          icon={Fingerprint}
+          label="Draw with finger"
+          active={finger}
+          onclick={() => (finger = !finger)}
+        />
+      {/if}
+      <span class="sep" aria-hidden="true"></span>
       <Tool label="Undo" icon={Undo2} disabled={!undo.length} onclick={() => history(true)} />
       <Tool label="Redo" icon={Redo2} disabled={!redo.length} onclick={() => history(false)} />
     </div>
