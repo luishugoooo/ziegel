@@ -238,3 +238,85 @@ test('disk import deletes absent ink and restores tombstoned strokes with fresh 
     doc.free();
   }
 });
+
+test('embedded highlight items enforce delete-wins-over-move and undo restore with fresh IDs', () => {
+  const a = new CanvasCrdtDoc('canvas-item-delete');
+  const b = new CanvasCrdtDoc('canvas-item-delete');
+  try {
+    a.markInitialized({ paper: 'dots' });
+    a.upsertItem({
+      id: 'item-1',
+      z: 0,
+      kind: 'highlight',
+      highlightId: 'hl-99',
+      x: 48,
+      y: 64,
+      width: 360,
+    });
+    b.import(a.exportSnapshot());
+
+    const va = a.versionVector();
+    const vb = b.versionVector();
+    try {
+      // Replica A moves & resizes item-1; Replica B deletes item-1 concurrently.
+      a.moveItem('item-1', { x: 180, y: 140, width: 480 });
+      b.deleteItem('item-1');
+
+      const deltaA = a.exportUpdates(va);
+      const deltaB = b.exportUpdates(vb);
+      a.import(deltaB);
+      b.import(deltaA);
+    } finally {
+      va.free();
+      vb.free();
+    }
+
+    expect(a.toCanonicalJson()).toBe(b.toCanonicalJson());
+    expect(a.toCanvasFile().items).toHaveLength(0);
+    // Tombstoned item ID cannot be resurrected directly.
+    expect(() =>
+      a.upsertItem({
+        id: 'item-1',
+        z: 0,
+        kind: 'highlight',
+        highlightId: 'hl-99',
+        x: 48,
+        y: 64,
+        width: 360,
+      }),
+    ).toThrow('tombstoned');
+
+    // Undo deletion by inserting a fresh UUID converges cleanly across replicas.
+    const va2 = a.versionVector();
+    try {
+      a.upsertItem({
+        id: 'item-1-restored',
+        z: 0,
+        kind: 'highlight',
+        highlightId: 'hl-99',
+        x: 48,
+        y: 64,
+        width: 360,
+      });
+      b.import(a.exportUpdates(va2));
+    } finally {
+      va2.free();
+    }
+
+    expect(a.toCanonicalJson()).toBe(b.toCanonicalJson());
+    expect(b.toCanvasFile().items).toEqual([
+      {
+        id: 'item-1-restored',
+        z: 0,
+        kind: 'highlight',
+        highlightId: 'hl-99',
+        x: 48,
+        y: 64,
+        width: 360,
+      },
+    ]);
+  } finally {
+    a.free();
+    b.free();
+  }
+});

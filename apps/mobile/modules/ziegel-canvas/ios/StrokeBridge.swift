@@ -17,9 +17,9 @@ struct WireCanvasStroke: Codable {
   let points: [[Double]]
 }
 
-struct WireCanvasItem: Codable {
-  let id: String
-  let z: Int
+struct WireCanvasItem: Codable, Equatable {
+  var id: String
+  var z: Int
   let kind: String
   let highlightId: String
   var x: Double
@@ -36,8 +36,9 @@ struct WireCanvasFile: Codable {
   let items: [WireCanvasItem]
 }
 
-struct WireHighlightCard: Codable {
+struct WireHighlightCard: Codable, Equatable {
   let id: String
+  let z: Int?
   let highlightId: String
   let x: Double
   let y: Double
@@ -45,7 +46,9 @@ struct WireHighlightCard: Codable {
   let color: String
   let quote: String
   let citation: String
+  let pageLabel: String?
   let annotation: String?
+  let missing: Bool?
 }
 
 struct WireCanvasOp: Codable {
@@ -53,18 +56,48 @@ struct WireCanvasOp: Codable {
   var id: String?
   let stroke: WireCanvasStroke?
   let transform: [Double]?
-  var placement: [String: Double]? = nil
+  var item: WireCanvasItem?
+  var placement: [String: Double]?
 
   static func add(_ stroke: WireCanvasStroke) -> Self {
-    Self(kind: "add-stroke", id: nil, stroke: stroke, transform: nil)
+    Self(kind: "add-stroke", id: nil, stroke: stroke, transform: nil, item: nil, placement: nil)
   }
 
   static func delete(_ id: String) -> Self {
-    Self(kind: "delete-stroke", id: id, stroke: nil, transform: nil)
+    Self(kind: "delete-stroke", id: id, stroke: nil, transform: nil, item: nil, placement: nil)
   }
 
   static func move(_ id: String, _ matrix: [Double]) -> Self {
-    Self(kind: "transform-stroke", id: id, stroke: nil, transform: matrix)
+    Self(kind: "transform-stroke", id: id, stroke: nil, transform: matrix, item: nil, placement: nil)
+  }
+
+  static func upsertItem(_ item: WireCanvasItem) -> Self {
+    Self(kind: "upsert-item", id: nil, stroke: nil, transform: nil, item: item, placement: nil)
+  }
+
+  static func moveItem(_ id: String, x: Double, y: Double, width: Double) -> Self {
+    Self(
+      kind: "move-item",
+      id: id,
+      stroke: nil,
+      transform: nil,
+      item: nil,
+      placement: ["x": x, "y": y, "width": width]
+    )
+  }
+
+  static func deleteItem(_ id: String) -> Self {
+    Self(kind: "delete-item", id: id, stroke: nil, transform: nil, item: nil, placement: nil)
+  }
+}
+
+struct ItemReplayDelta {
+  var upserted: [WireCanvasItem] = []
+  var moved: [WireCanvasItem] = []
+  var deleted: [String] = []
+
+  var isEmpty: Bool {
+    upserted.isEmpty && moved.isEmpty && deleted.isEmpty
   }
 }
 
@@ -128,7 +161,7 @@ enum ColorCodec {
   }
 }
 
-/// PencilKit stroke converter and identity-based reconciler.
+/// PencilKit stroke & embedded-item converter and unified identity-based reconciler.
 @available(iOS 27.0, *)
 final class StrokeReconciler {
   private struct TrackedStroke {
@@ -139,7 +172,9 @@ final class StrokeReconciler {
   // Imported canvas IDs need not be UUIDs. Keep their wire identity intact.
   private var tracked: [String: TrackedStroke] = [:]
   private var wireIDs: [UUID: String] = [:]
+  private var trackedItems: [String: WireCanvasItem] = [:]
   private var nextZ = 0
+  private var nextItemZ = 0
   private var undoStack: [[WireCanvasOp]] = []
   private var redoStack: [[WireCanvasOp]] = []
   private let maxUndoDepth = 100
@@ -288,11 +323,40 @@ final class StrokeReconciler {
     return previous
   }
 
-  func load(strokes: [WireCanvasStroke], clearUndo: Bool) -> PKDrawing {
+  private func insertItem(_ item: WireCanvasItem) {
+    trackedItems[item.id] = item
+    nextItemZ = max(nextItemZ, item.z + 1)
+  }
+
+  private func removeItem(_ id: String) -> WireCanvasItem? {
+    trackedItems.removeValue(forKey: id)
+  }
+
+  private func updateItemPlacement(_ id: String, x: Double, y: Double, width: Double) -> WireCanvasItem? {
+    guard var existing = trackedItems[id] else { return nil }
+    let previous = existing
+    existing.x = x
+    existing.y = y
+    existing.width = width
+    trackedItems[id] = existing
+    return previous
+  }
+
+  private func pushUndo(_ inverse: [WireCanvasOp]) {
+    guard !inverse.isEmpty else { return }
+    undoStack.append(Array(inverse.reversed()))
+    if undoStack.count > maxUndoDepth { undoStack.removeFirst() }
+    redoStack.removeAll()
+  }
+
+  func load(strokes: [WireCanvasStroke], items: [WireCanvasItem], clearUndo: Bool) -> PKDrawing {
     tracked.removeAll(keepingCapacity: true)
     wireIDs.removeAll(keepingCapacity: true)
+    trackedItems.removeAll(keepingCapacity: true)
     nextZ = 0
+    nextItemZ = 0
     for wire in strokes { insert(wire) }
+    for item in items { insertItem(item) }
     if clearUndo {
       undoStack.removeAll()
       redoStack.removeAll()
@@ -300,39 +364,96 @@ final class StrokeReconciler {
     return rebuildDrawing()
   }
 
+  func syncItems(_ items: [WireCanvasItem]) {
+    trackedItems.removeAll(keepingCapacity: true)
+    for item in items { insertItem(item) }
+  }
+
+  func recordLocalItemMove(id: String, x: Double, y: Double, width: Double) -> [WireCanvasOp] {
+    guard let existing = trackedItems[id] else { return [] }
+    let rx = (x * 1000).rounded() / 1000
+    let ry = (y * 1000).rounded() / 1000
+    let rw = (width * 1000).rounded() / 1000
+    if abs(existing.x - rx) < 0.05 && abs(existing.y - ry) < 0.05 && abs(existing.width - rw) < 0.05 {
+      return []
+    }
+    guard let previous = updateItemPlacement(id, x: rx, y: ry, width: rw) else { return [] }
+    let op = WireCanvasOp.moveItem(id, x: rx, y: ry, width: rw)
+    let inverse = WireCanvasOp.moveItem(id, x: previous.x, y: previous.y, width: previous.width)
+    pushUndo([inverse])
+    return [op]
+  }
+
+  func recordLocalItemDelete(id: String) -> [WireCanvasOp] {
+    guard let removed = removeItem(id) else { return [] }
+    let op = WireCanvasOp.deleteItem(id)
+    let inverse = WireCanvasOp.upsertItem(removed)
+    pushUndo([inverse])
+    return [op]
+  }
+
   func applyRemoteOps(_ ops: [WireCanvasOp]) -> PKDrawing? {
-    var changed = false
-    var deleted = Set<String>()
-    var moved = Set<String>()
+    var strokesChanged = false
+    var deletedStrokes = Set<String>()
+    var movedStrokes = Set<String>()
+    var deletedItems = Set<String>()
+    var movedItems = Set<String>()
     for op in ops {
       switch op.kind {
       case "add-stroke":
-        if let wire = op.stroke, insert(wire) { changed = true }
+        if let wire = op.stroke, insert(wire) { strokesChanged = true }
       case "transform-stroke":
         if let id = op.id, let matrix = op.transform, move(id, matrix) != nil {
-          moved.insert(id)
-          changed = true
+          movedStrokes.insert(id)
+          strokesChanged = true
         }
       case "delete-stroke":
         if let id = op.id {
-          deleted.insert(id)
-          if remove(id) != nil { changed = true }
+          deletedStrokes.insert(id)
+          if remove(id) != nil { strokesChanged = true }
+        }
+      case "upsert-item":
+        if let item = op.item {
+          insertItem(item)
+        }
+      case "move-item":
+        if let id = op.id,
+           let placement = op.placement,
+           let x = placement["x"],
+           let y = placement["y"],
+           let width = placement["width"] {
+          if updateItemPlacement(id, x: x, y: y, width: width) != nil {
+            movedItems.insert(id)
+          }
+        }
+      case "delete-item":
+        if let id = op.id {
+          deletedItems.insert(id)
+          _ = removeItem(id)
         }
       default: break
       }
     }
-    // Never replay an inverse against a deleted or remotely moved stroke.
+    // Never replay an inverse against a deleted or remotely moved stroke or item.
     func valid(_ stack: [[WireCanvasOp]]) -> [[WireCanvasOp]] {
       stack.map { batch in
         batch.filter { op in
-          guard let id = op.id ?? op.stroke?.id else { return false }
-          return !deleted.contains(id) && !(op.kind == "transform-stroke" && moved.contains(id))
+          switch op.kind {
+          case "add-stroke", "transform-stroke", "delete-stroke":
+            guard let id = op.id ?? op.stroke?.id else { return false }
+            return !deletedStrokes.contains(id) && !(op.kind == "transform-stroke" && movedStrokes.contains(id))
+          case "upsert-item", "move-item", "delete-item":
+            guard let id = op.id ?? op.item?.id else { return false }
+            return !deletedItems.contains(id) && !(op.kind == "move-item" && movedItems.contains(id))
+          default:
+            return false
+          }
         }
       }.filter { !$0.isEmpty }
     }
     undoStack = valid(undoStack)
     redoStack = valid(redoStack)
-    return changed ? rebuildDrawing() : nil
+    return strokesChanged ? rebuildDrawing() : nil
   }
 
   func rebuildDrawing() -> PKDrawing {
@@ -373,21 +494,23 @@ final class StrokeReconciler {
       inverse.append(.add(wire))
     }
     if !ops.isEmpty {
-      undoStack.append(Array(inverse.reversed()))
-      if undoStack.count > maxUndoDepth { undoStack.removeFirst() }
-      redoStack.removeAll()
+      pushUndo(inverse)
     }
     return ops
   }
 
-  // A restored stroke gets a fresh UUID because deletions are permanent.
-  // Earlier moves and later redos must now address the same live stroke.
+  // A restored stroke or item gets a fresh UUID because CRDT tombstones are permanent.
+  // Earlier moves and later redos must now address the same live identity.
   private func retarget(_ replacements: [String: String]) {
     func updated(_ stack: [[WireCanvasOp]]) -> [[WireCanvasOp]] {
       stack.map { batch in
         batch.map { op in
           var copy = op
           if let old = op.id, let fresh = replacements[old] { copy.id = fresh }
+          if var item = op.item, let fresh = replacements[item.id] {
+            item.id = fresh
+            copy.item = item
+          }
           return copy
         }
       }
@@ -396,11 +519,13 @@ final class StrokeReconciler {
     redoStack = updated(redoStack)
   }
 
-  func replay(redo: Bool) -> [WireCanvasOp] {
+  func replay(redo: Bool) -> (ops: [WireCanvasOp], strokesChanged: Bool, itemDelta: ItemReplayDelta) {
     while let batch = redo ? redoStack.popLast() : undoStack.popLast() {
       var replacements: [String: String] = [:]
       var emitted: [WireCanvasOp] = []
       var inverse: [WireCanvasOp] = []
+      var strokesChanged = false
+      var itemDelta = ItemReplayDelta()
       for op in batch {
         switch op.kind {
         case "add-stroke":
@@ -411,15 +536,43 @@ final class StrokeReconciler {
           replacements[old] = wire.id
           emitted.append(.add(wire))
           inverse.append(.delete(wire.id))
+          strokesChanged = true
         case "delete-stroke":
           guard let id = op.id, let wire = remove(id) else { continue }
           emitted.append(op)
           inverse.append(.add(wire))
+          strokesChanged = true
         case "transform-stroke":
           guard let id = op.id, let matrix = op.transform,
                 let previous = move(id, matrix) else { continue }
           emitted.append(op)
           inverse.append(.move(id, previous))
+          strokesChanged = true
+        case "upsert-item":
+          guard var item = op.item else { continue }
+          let old = item.id
+          item.id = UUID().uuidString.lowercased()
+          insertItem(item)
+          replacements[old] = item.id
+          emitted.append(.upsertItem(item))
+          inverse.append(.deleteItem(item.id))
+          itemDelta.upserted.append(item)
+        case "delete-item":
+          guard let id = op.id, let removed = removeItem(id) else { continue }
+          emitted.append(.deleteItem(id))
+          inverse.append(.upsertItem(removed))
+          itemDelta.deleted.append(id)
+        case "move-item":
+          guard let id = op.id,
+                let placement = op.placement,
+                let x = placement["x"],
+                let y = placement["y"],
+                let width = placement["width"],
+                let previous = updateItemPlacement(id, x: x, y: y, width: width),
+                let updated = trackedItems[id] else { continue }
+          emitted.append(.moveItem(id, x: x, y: y, width: width))
+          inverse.append(.moveItem(id, x: previous.x, y: previous.y, width: previous.width))
+          itemDelta.moved.append(updated)
         default: break
         }
       }
@@ -427,8 +580,8 @@ final class StrokeReconciler {
       if !replacements.isEmpty { retarget(replacements) }
       if redo { undoStack.append(Array(inverse.reversed())) }
       else { redoStack.append(Array(inverse.reversed())) }
-      return emitted
+      return (emitted, strokesChanged, itemDelta)
     }
-    return []
+    return ([], false, ItemReplayDelta())
   }
 }

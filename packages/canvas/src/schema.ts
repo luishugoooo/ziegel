@@ -572,3 +572,36 @@ export function diffCanvasStrokes(
   for (const id of before.keys()) ops.push({ kind: 'delete-stroke', id });
   return ops;
 }
+
+/** Diffs embedded canvas items into minimal CRDT operations. */
+export function diffCanvasItems(
+  previous: readonly CanvasItem[],
+  next: readonly CanvasItem[],
+): CanvasOp[] {
+  const before = new Map(previous.map((item) => [item.id, item]));
+  const ops: CanvasOp[] = [];
+  for (const item of next) {
+    const old = before.get(item.id);
+    before.delete(item.id);
+    if (
+      !old ||
+      old.z !== item.z ||
+      old.kind !== item.kind ||
+      old.highlightId !== item.highlightId
+    ) {
+      ops.push({ kind: 'upsert-item', item });
+    } else if (
+      old.x !== item.x ||
+      old.y !== item.y ||
+      old.width !== item.width
+    ) {
+      ops.push({
+        kind: 'move-item',
+        id: item.id,
+        placement: { x: item.x, y: item.y, width: item.width },
+      });
+    }
+  }
+  for (const id of before.keys()) ops.push({ kind: 'delete-item', id });
+  return ops;
+}

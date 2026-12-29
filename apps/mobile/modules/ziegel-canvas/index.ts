@@ -22,6 +22,15 @@ export interface ZiegelCanvasItemActionEvent {
   sessionId: string;
   kind: 'jump-highlight';
   highlightId: string;
+  itemId?: string;
+}
+
+export interface ZiegelCanvasViewport {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  zoom: number;
 }
 
 export interface ZiegelCanvasViewHandle {
@@ -36,6 +45,8 @@ export interface ZiegelCanvasViewHandle {
   setWidth(width: number): Promise<void>;
   setPaper(paper: string): Promise<void>;
   setCards(json: string): Promise<void>;
+  getViewport(): Promise<ZiegelCanvasViewport>;
+  revealHighlight(highlightId: string): Promise<void>;
   acknowledge(revision: number): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;

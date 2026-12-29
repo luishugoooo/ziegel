@@ -1,12 +1,22 @@
+import { compareCanvasOrder, normalizeFinite } from './schema.js';
 import {
   CANVAS_BOTTOM_MARGIN,
   type CanvasAffine,
   type CanvasBounds,
   type CanvasFile,
+  type CanvasHighlightPlacement,
   type CanvasInk,
+  type CanvasItemRect,
   type CanvasPoint,
+  type CanvasResizeEdge,
   type CanvasStroke,
+  type CanvasViewport,
+  DEFAULT_CANVAS_ITEM_MARGIN,
+  DEFAULT_CANVAS_ITEM_WIDTH,
   DEFAULT_CANVAS_WIDTH,
+  ESTIMATED_CANVAS_ITEM_HEIGHT,
+  MAX_CANVAS_ITEM_WIDTH,
+  MIN_CANVAS_ITEM_WIDTH,
 } from './types.js';
 
 export interface SampledPoint {
@@ -460,7 +470,7 @@ export function strokeBounds(stroke: CanvasStroke): CanvasBounds {
 
 export function canvasBounds(
   file: Pick<CanvasFile, 'strokes' | 'items'>,
-  estimateItemHeight = 140,
+  estimateItemHeight = ESTIMATED_CANVAS_ITEM_HEIGHT,
 ): CanvasBounds | null {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -499,4 +509,271 @@ export function canvasContentHeight(
   const bounds = canvasBounds(file);
   if (!bounds) return minHeight;
   return Math.max(minHeight, Math.ceil(bounds.maxY + CANVAS_BOTTOM_MARGIN));
+}
+
+export function canvasItemWidthRange(canvasWidth: number): {
+  min: number;
+  max: number;
+} {
+  const safeCanvas =
+    Number.isFinite(canvasWidth) && canvasWidth > 0
+      ? canvasWidth
+      : DEFAULT_CANVAS_WIDTH;
+  const max = Math.max(1, Math.min(MAX_CANVAS_ITEM_WIDTH, safeCanvas));
+  const min = Math.min(MIN_CANVAS_ITEM_WIDTH, max);
+  return { min, max };
+}
+
+/**
+ * Clamps a highlight card placement so it stays inside `[0, canvasWidth]` horizontally,
+ * `y >= 0` vertically, and within sensible min/max card widths.
+ */
+export function clampHighlightPlacement(
+  placement: CanvasHighlightPlacement,
+  canvasWidth: number,
+): CanvasHighlightPlacement {
+  const safeCanvas =
+    Number.isFinite(canvasWidth) && canvasWidth > 0
+      ? canvasWidth
+      : DEFAULT_CANVAS_WIDTH;
+  const { min, max } = canvasItemWidthRange(safeCanvas);
+  const rawWidth = Number.isFinite(placement.width)
+    ? placement.width
+    : DEFAULT_CANVAS_ITEM_WIDTH;
+  const width = Math.min(max, Math.max(min, rawWidth));
+  const maxX = Math.max(0, safeCanvas - width);
+  const rawX = Number.isFinite(placement.x) ? placement.x : 0;
+  const rawY = Number.isFinite(placement.y) ? placement.y : 0;
+  return {
+    x: normalizeFinite(Math.min(maxX, Math.max(0, rawX)), 3),
+    y: normalizeFinite(Math.max(0, rawY), 3),
+    width: normalizeFinite(width, 3),
+  };
+}
+
+/**
+ * Resizes a highlight card from its left or right edge while anchoring the opposite edge
+ * and respecting canvas boundaries and min/max card width constraints.
+ */
+export function resizeHighlightPlacement(
+  current: CanvasHighlightPlacement,
+  edge: CanvasResizeEdge,
+  deltaX: number,
+  canvasWidth: number,
+): CanvasHighlightPlacement {
+  const safeCanvas =
+    Number.isFinite(canvasWidth) && canvasWidth > 0
+      ? canvasWidth
+      : DEFAULT_CANVAS_WIDTH;
+  const clamped = clampHighlightPlacement(current, safeCanvas);
+  const { min, max } = canvasItemWidthRange(safeCanvas);
+  const dx = Number.isFinite(deltaX) ? deltaX : 0;
+
+  if (edge === 'right') {
+    const maxAllowed = Math.min(max, Math.max(min, safeCanvas - clamped.x));
+    const width = Math.min(maxAllowed, Math.max(min, clamped.width + dx));
+    return {
+      x: clamped.x,
+      y: clamped.y,
+      width: normalizeFinite(width, 3),
+    };
+  }
+
+  const rightEdge = Math.min(safeCanvas, clamped.x + clamped.width);
+  const minX = Math.max(0, rightEdge - max);
+  const maxX = Math.max(minX, rightEdge - min);
+  const nextX = Math.min(maxX, Math.max(minX, clamped.x + dx));
+  const width = Math.max(min, rightEdge - nextX);
+  return {
+    x: normalizeFinite(nextX, 3),
+    y: clamped.y,
+    width: normalizeFinite(width, 3),
+  };
+}
+
+function rectsOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  gap = 12,
+): boolean {
+  return (
+    ax < bx + bw + gap &&
+    ax + aw + gap > bx &&
+    ay < by + bh + gap &&
+    ay + ah + gap > by
+  );
+}
+
+/**
+ * Computes a clean, non-stacking initial placement for a newly embedded highlight.
+ * When `viewport` is supplied, places the card inside the visible viewport using
+ * vertical stacking -> second column -> diagonal cascade so repeated embeds never
+ * stack invisibly on top of each other.
+ */
+export function computeNextHighlightPlacement(
+  file: Pick<CanvasFile, 'width' | 'strokes' | 'items'>,
+  options?: {
+    viewport?: CanvasViewport;
+    preferredWidth?: number;
+    estimatedHeight?: number;
+  },
+): CanvasHighlightPlacement {
+  const safeCanvas =
+    Number.isFinite(file.width) && file.width > 0
+      ? file.width
+      : DEFAULT_CANVAS_WIDTH;
+  const { min, max } = canvasItemWidthRange(safeCanvas);
+  const margin = Math.min(
+    DEFAULT_CANVAS_ITEM_MARGIN,
+    Math.floor(safeCanvas * 0.08),
+  );
+  const defaultWidth = Math.min(
+    options?.preferredWidth ?? DEFAULT_CANVAS_ITEM_WIDTH,
+    Math.max(min, safeCanvas - margin * 2),
+  );
+  const width = Math.min(max, Math.max(min, defaultWidth));
+  const height = Math.max(
+    64,
+    options?.estimatedHeight ?? ESTIMATED_CANVAS_ITEM_HEIGHT,
+  );
+  const gap = 20;
+
+  const hasOverlap = (x: number, y: number) =>
+    file.items.some((item) =>
+      rectsOverlap(x, y, width, height, item.x, item.y, item.width, height, 8),
+    );
+
+  const hasOriginCollision = (x: number, y: number) =>
+    file.items.some(
+      (item) => Math.abs(item.x - x) < 20 && Math.abs(item.y - y) < 20,
+    );
+
+  const vp = options?.viewport;
+  if (
+    vp &&
+    Number.isFinite(vp.minY) &&
+    Number.isFinite(vp.maxY) &&
+    vp.maxY > vp.minY + 40
+  ) {
+    const startY = Math.max(margin, Math.round(vp.minY + 36));
+    const maxY = Math.max(startY, Math.round(vp.maxY - height - 24));
+    const colXs: number[] = [margin];
+    const col2X = margin + width + 24;
+    if (col2X + width <= safeCanvas - margin + 12) {
+      colXs.push(col2X);
+    }
+
+    // 1. Try clean non-overlapping slots across columns inside the viewport.
+    for (const colX of colXs) {
+      let y = startY;
+      while (y <= maxY) {
+        if (!hasOverlap(colX, y)) {
+          return clampHighlightPlacement({ x: colX, y, width }, safeCanvas);
+        }
+        y += height + gap;
+      }
+    }
+
+    // 2. Viewport columns are busy: cascade diagonally inside the viewport so
+    //    no two cards stack invisibly at the exact same origin.
+    const maxCascadeX = Math.max(margin, safeCanvas - width - margin);
+    for (let step = 0; step < 32; step += 1) {
+      const spanX = Math.max(1, maxCascadeX - margin);
+      const cx = margin + ((step * 32) % (spanX + 1));
+      const spanY = Math.max(1, maxY - startY + 1);
+      const cy = startY + ((step * 36) % spanY);
+      if (!hasOriginCollision(cx, cy)) {
+        return clampHighlightPlacement({ x: cx, y: cy, width }, safeCanvas);
+      }
+    }
+
+    return clampHighlightPlacement({ x: margin, y: startY, width }, safeCanvas);
+  }
+
+  // Without a viewport (e.g., closed canvas), place cleanly below existing content.
+  const bounds = canvasBounds(file, height);
+  const baseY = bounds ? Math.ceil(bounds.maxY + 32) : margin;
+  let candidateY = baseY;
+  for (let step = 0; step < 32; step += 1) {
+    if (!hasOverlap(margin, candidateY)) {
+      return clampHighlightPlacement(
+        { x: margin, y: candidateY, width },
+        safeCanvas,
+      );
+    }
+    candidateY += height + gap;
+  }
+  return clampHighlightPlacement(
+    { x: margin, y: candidateY, width },
+    safeCanvas,
+  );
+}
+
+/**
+ * Hit-tests canvas item rectangles in front-to-back `(z, id)` order.
+ * Exact interior hits always win over expanded `hitSlop` hits.
+ */
+export function hitTestCanvasItem(
+  items: readonly CanvasItemRect[],
+  point: OutlinePoint,
+  hitSlop = 0,
+): CanvasItemRect | null {
+  if (items.length === 0) return null;
+  const frontToBack = [...items].sort((a, b) => compareCanvasOrder(b, a));
+  for (const item of frontToBack) {
+    if (
+      point.x >= item.x &&
+      point.x <= item.x + item.width &&
+      point.y >= item.y &&
+      point.y <= item.y + item.height
+    ) {
+      return item;
+    }
+  }
+  const slop = Math.max(0, hitSlop);
+  if (slop > 0) {
+    for (const item of frontToBack) {
+      if (
+        point.x >= item.x - slop &&
+        point.x <= item.x + item.width + slop &&
+        point.y >= item.y - slop &&
+        point.y <= item.y + item.height + slop
+      ) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Hit-tests the left and right resize handles of a selected item rectangle.
+ */
+export function hitTestResizeHandle(
+  rect: CanvasItemRect,
+  point: OutlinePoint,
+  handleHalfWidth = 16,
+  verticalPadding = 6,
+): CanvasResizeEdge | null {
+  if (
+    point.y < rect.y - verticalPadding ||
+    point.y > rect.y + rect.height + verticalPadding
+  ) {
+    return null;
+  }
+  const distLeft = Math.abs(point.x - rect.x);
+  const distRight = Math.abs(point.x - (rect.x + rect.width));
+  if (distLeft <= handleHalfWidth && distLeft <= distRight) {
+    return 'left';
+  }
+  if (distRight <= handleHalfWidth) {
+    return 'right';
+  }
+  return null;
 }

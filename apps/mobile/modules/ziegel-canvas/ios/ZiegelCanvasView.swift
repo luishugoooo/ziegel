@@ -2,6 +2,11 @@ import ExpoModulesCore
 import PencilKit
 import UIKit
 
+private enum CardResizeEdge {
+  case left
+  case right
+}
+
 /// A fixed viewport, so extending the document can never stretch previously drawn guides.
 private final class PaperBackgroundView: UIView {
   var paperStyle = "dots" {
@@ -75,10 +80,24 @@ private final class PaperBackgroundView: UIView {
   }
 }
 
-/// Interactive finger-draggable highlight card placed beneath the PencilKit ink layer.
+/// Interactive embedded highlight card placed beneath the PencilKit ink layer.
 private final class HighlightCardView: UIView {
+  static let minWidth: CGFloat = 180
+  static let maxWidth: CGFloat = 860
+
   let itemId: String
-  private(set) var highlightId: String
+  private(set) var card: WireHighlightCard
+  var highlightId: String { card.highlightId }
+  var isLifted = false {
+    didSet {
+      guard oldValue != isLifted else { return }
+      layer.shadowColor = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 1).cgColor
+      layer.shadowOpacity = isLifted ? 0.18 : 0
+      layer.shadowRadius = isLifted ? 10 : 0
+      layer.shadowOffset = isLifted ? CGSize(width: 0, height: 4) : .zero
+    }
+  }
+
   private let rule = UIView()
   private let quoteLabel = UILabel()
   private let metaLabel = UILabel()
@@ -87,28 +106,28 @@ private final class HighlightCardView: UIView {
 
   init(card: WireHighlightCard) {
     self.itemId = card.id
-    self.highlightId = card.highlightId
+    self.card = card
     super.init(frame: CGRect(x: card.x, y: card.y, width: card.width, height: 84))
 
-    backgroundColor = UIColor(red: 0xf5 / 255.0, green: 0xf0 / 255.0, blue: 0xe9 / 255.0, alpha: 0.92)
     layer.cornerRadius = 6
     layer.borderWidth = 1
-    layer.borderColor = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 0.12).cgColor
 
     rule.translatesAutoresizingMaskIntoConstraints = false
-    rule.layer.cornerRadius = 1
+    rule.layer.cornerRadius = 1.5
     addSubview(rule)
 
-    quoteLabel.font = UIFont(name: "Georgia", size: 13) ?? UIFont.systemFont(ofSize: 13)
-    quoteLabel.textColor = UIColor(red: 0x26 / 255.0, green: 0x1f / 255.0, blue: 0x1a / 255.0, alpha: 1.0)
-    quoteLabel.numberOfLines = 4
+    quoteLabel.numberOfLines = 6
+    quoteLabel.lineBreakMode = .byTruncatingTail
 
     metaLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
-    metaLabel.textColor = UIColor(red: 0xba / 255.0, green: 0x4e / 255.0, blue: 0x38 / 255.0, alpha: 1.0)
+    metaLabel.textColor = UIColor(red: 0xa7 / 255.0, green: 0x44 / 255.0, blue: 0x30 / 255.0, alpha: 1.0)
+    metaLabel.numberOfLines = 1
+    metaLabel.lineBreakMode = .byTruncatingTail
 
     noteLabel.font = UIFont.systemFont(ofSize: 12)
     noteLabel.textColor = UIColor(red: 0x5c / 255.0, green: 0x52 / 255.0, blue: 0x49 / 255.0, alpha: 1.0)
-    noteLabel.numberOfLines = 3
+    noteLabel.numberOfLines = 4
+    noteLabel.lineBreakMode = .byTruncatingTail
 
     stack.axis = .vertical
     stack.spacing = 4
@@ -124,7 +143,7 @@ private final class HighlightCardView: UIView {
       rule.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
       rule.widthAnchor.constraint(equalToConstant: 3),
 
-      stack.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 8),
+      stack.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 9),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
       stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
@@ -138,23 +157,72 @@ private final class HighlightCardView: UIView {
     fatalError("init(coder:) has not been implemented")
   }
 
-  func apply(_ card: WireHighlightCard) {
-    highlightId = card.highlightId
-    rule.backgroundColor = Self.highlightColor(card.color)
-    quoteLabel.text = card.quote.isEmpty ? "Highlight" : "\u{201C}\(card.quote)\u{201D}"
-    metaLabel.text = card.citation
-    metaLabel.isHidden = card.citation.isEmpty
-    let trimmed = card.annotation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    noteLabel.text = trimmed
-    noteLabel.isHidden = trimmed.isEmpty
+  func apply(_ card: WireHighlightCard, preserveGeometry: Bool = false) {
+    self.card = card
+    let isMissing = card.missing == true
+    backgroundColor = isMissing
+      ? UIColor(red: 0xf7 / 255.0, green: 0xf3 / 255.0, blue: 0xec / 255.0, alpha: 0.92)
+      : UIColor(red: 0xf5 / 255.0, green: 0xf0 / 255.0, blue: 0xe9 / 255.0, alpha: 0.95)
+    layer.borderColor = isMissing
+      ? UIColor(red: 0x70 / 255.0, green: 0x65 / 255.0, blue: 0x5d / 255.0, alpha: 0.22).cgColor
+      : UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 0.14).cgColor
 
-    let targetWidth = CGFloat(card.width)
+    rule.backgroundColor = isMissing
+      ? UIColor(red: 0x9e / 255.0, green: 0x95 / 255.0, blue: 0x8b / 255.0, alpha: 1.0)
+      : Self.highlightColor(card.color)
+
+    let trimmedQuote = card.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedNote = card.annotation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    if isMissing {
+      quoteLabel.font = UIFont.italicSystemFont(ofSize: 13)
+      quoteLabel.textColor = UIColor(red: 0x70 / 255.0, green: 0x65 / 255.0, blue: 0x5d / 255.0, alpha: 1.0)
+      quoteLabel.text = "Highlight unavailable"
+      quoteLabel.isHidden = false
+    } else if !trimmedQuote.isEmpty {
+      quoteLabel.font = UIFont(name: "Georgia", size: 13) ?? UIFont.systemFont(ofSize: 13)
+      quoteLabel.textColor = UIColor(red: 0x26 / 255.0, green: 0x1f / 255.0, blue: 0x1a / 255.0, alpha: 1.0)
+      quoteLabel.text = "\u{201C}\(trimmedQuote)\u{201D}"
+      quoteLabel.isHidden = false
+    } else if !trimmedNote.isEmpty {
+      quoteLabel.text = nil
+      quoteLabel.isHidden = true
+    } else {
+      quoteLabel.font = UIFont(name: "Georgia", size: 13) ?? UIFont.systemFont(ofSize: 13)
+      quoteLabel.textColor = UIColor(red: 0x26 / 255.0, green: 0x1f / 255.0, blue: 0x1a / 255.0, alpha: 1.0)
+      quoteLabel.text = "Highlight"
+      quoteLabel.isHidden = false
+    }
+
+    let trimmedCitation = card.citation.trimmingCharacters(in: .whitespacesAndNewlines)
+    metaLabel.text = trimmedCitation
+    metaLabel.isHidden = trimmedCitation.isEmpty
+
+    noteLabel.text = trimmedNote
+    noteLabel.isHidden = trimmedNote.isEmpty
+
+    if preserveGeometry {
+      resizeLayout(x: frame.minX, y: frame.minY, width: frame.width)
+    } else {
+      resizeLayout(x: CGFloat(card.x), y: CGFloat(card.y), width: CGFloat(card.width))
+    }
+  }
+
+  @discardableResult
+  func resizeLayout(x: CGFloat, y: CGFloat, width: CGFloat) -> CGRect {
+    let targetWidth = max(64, width)
+    let textWidth = max(40, targetWidth - 30)
+    quoteLabel.preferredMaxLayoutWidth = textWidth
+    metaLabel.preferredMaxLayoutWidth = textWidth
+    noteLabel.preferredMaxLayoutWidth = textWidth
     let fitting = systemLayoutSizeFitting(
       CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
       withHorizontalFittingPriority: .required,
       verticalFittingPriority: .fittingSizeLevel
     )
-    frame = CGRect(x: card.x, y: card.y, width: targetWidth, height: max(56, ceil(fitting.height)))
+    let next = CGRect(x: x, y: y, width: targetWidth, height: max(48, ceil(fitting.height)))
+    frame = next
+    return next
   }
 
   func setRenderScale(_ targetScale: CGFloat) {
@@ -180,6 +248,230 @@ private final class HighlightCardView: UIView {
     case "slate": return UIColor(red: 0x47 / 255.0, green: 0x70 / 255.0, blue: 0x99 / 255.0, alpha: 1)
     default: return UIColor(red: 0xc8 / 255.0, green: 0x8c / 255.0, blue: 0x1e / 255.0, alpha: 1)
     }
+  }
+}
+
+/// Generous screen-space touch target with a quiet terracotta-bordered pill knob.
+private final class ResizeHandleView: UIView {
+  let edge: CardResizeEdge
+  private let pill = UIView()
+
+  init(edge: CardResizeEdge) {
+    self.edge = edge
+    super.init(frame: CGRect(x: 0, y: 0, width: 32, height: 44))
+    backgroundColor = .clear
+    isUserInteractionEnabled = true
+
+    pill.isUserInteractionEnabled = false
+    pill.backgroundColor = UIColor(red: 0xfe / 255.0, green: 0xfd / 255.0, blue: 0xfb / 255.0, alpha: 1.0)
+    pill.layer.cornerRadius = 3
+    pill.layer.borderWidth = 1.5
+    pill.layer.borderColor = UIColor(red: 0xba / 255.0, green: 0x4e / 255.0, blue: 0x38 / 255.0, alpha: 1.0).cgColor
+    pill.layer.shadowColor = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 1.0).cgColor
+    pill.layer.shadowOpacity = 0.16
+    pill.layer.shadowRadius = 3
+    pill.layer.shadowOffset = CGSize(width: 0, height: 1)
+    pill.frame = CGRect(x: (32 - 6) * 0.5, y: (44 - 24) * 0.5, width: 6, height: 24)
+    addSubview(pill)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+}
+
+/// Screen-space selection chrome above `PKCanvasView`:
+/// crisp terracotta ring, left/right resize handles, and floating contextual action bar.
+/// Passes all other touches straight through to `PKCanvasView`.
+private final class CardSelectionOverlayView: UIView {
+  var onOpenSource: (() -> Void)?
+  var onDeleteItem: (() -> Void)?
+
+  let leftHandle = ResizeHandleView(edge: .left)
+  let rightHandle = ResizeHandleView(edge: .right)
+
+  private let ringView = UIView()
+  private let actionBar = UIView()
+  private let actionStack = UIStackView()
+  private let openButton = UIButton(type: .system)
+  private let missingLabel = UILabel()
+  private let dividerView = UIView()
+  private let deleteButton = UIButton(type: .system)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    isHidden = true
+
+    ringView.isUserInteractionEnabled = false
+    ringView.backgroundColor = .clear
+    ringView.layer.cornerRadius = 7
+    ringView.layer.borderWidth = 1.75
+    ringView.layer.borderColor = UIColor(red: 0xba / 255.0, green: 0x4e / 255.0, blue: 0x38 / 255.0, alpha: 0.92).cgColor
+    addSubview(ringView)
+
+    addSubview(leftHandle)
+    addSubview(rightHandle)
+
+    actionBar.backgroundColor = UIColor(red: 0xfe / 255.0, green: 0xfd / 255.0, blue: 0xfb / 255.0, alpha: 0.98)
+    actionBar.layer.cornerRadius = 8
+    actionBar.layer.borderWidth = 1
+    actionBar.layer.borderColor = UIColor(red: 0xdf / 255.0, green: 0xd7 / 255.0, blue: 0xcc / 255.0, alpha: 1.0).cgColor
+    actionBar.layer.shadowColor = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 1.0).cgColor
+    actionBar.layer.shadowOpacity = 0.14
+    actionBar.layer.shadowRadius = 10
+    actionBar.layer.shadowOffset = CGSize(width: 0, height: 3)
+    addSubview(actionBar)
+
+    let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+
+    var openConfig = UIButton.Configuration.plain()
+    openConfig.image = UIImage(systemName: "arrow.up.right.square", withConfiguration: symbolConfig)
+    openConfig.imagePadding = 5
+    openConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+    openConfig.baseForegroundColor = UIColor(red: 0xa7 / 255.0, green: 0x44 / 255.0, blue: 0x30 / 255.0, alpha: 1.0)
+    openButton.configuration = openConfig
+    openButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+    openButton.addTarget(self, action: #selector(handleOpen), for: .touchUpInside)
+
+    missingLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+    missingLabel.textColor = UIColor(red: 0x70 / 255.0, green: 0x65 / 255.0, blue: 0x5d / 255.0, alpha: 1.0)
+    missingLabel.text = "  Source unavailable  "
+    missingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+    dividerView.backgroundColor = UIColor(red: 0xdf / 255.0, green: 0xd7 / 255.0, blue: 0xcc / 255.0, alpha: 1.0)
+    dividerView.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      dividerView.widthAnchor.constraint(equalToConstant: 1),
+      dividerView.heightAnchor.constraint(equalToConstant: 18),
+    ])
+
+    var deleteConfig = UIButton.Configuration.plain()
+    deleteConfig.image = UIImage(systemName: "trash", withConfiguration: symbolConfig)
+    deleteConfig.title = "Remove"
+    deleteConfig.imagePadding = 5
+    deleteConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+    deleteConfig.baseForegroundColor = UIColor(red: 0xc0 / 255.0, green: 0x37 / 255.0, blue: 0x28 / 255.0, alpha: 1.0)
+    deleteButton.configuration = deleteConfig
+    deleteButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+    deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
+
+    actionStack.axis = .horizontal
+    actionStack.alignment = .center
+    actionStack.spacing = 2
+    actionStack.translatesAutoresizingMaskIntoConstraints = false
+    actionStack.isLayoutMarginsRelativeArrangement = true
+    actionStack.layoutMargins = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+    actionStack.addArrangedSubview(openButton)
+    actionStack.addArrangedSubview(missingLabel)
+    actionStack.addArrangedSubview(dividerView)
+    actionStack.addArrangedSubview(deleteButton)
+    actionBar.addSubview(actionStack)
+
+    NSLayoutConstraint.activate([
+      actionStack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
+      actionStack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
+      actionStack.topAnchor.constraint(equalTo: actionBar.topAnchor),
+      actionStack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard !isHidden, alpha > 0.01 else { return nil }
+    if !actionBar.isHidden, actionBar.frame.contains(point) {
+      return actionBar.hitTest(convert(point, to: actionBar), with: event) ?? actionBar
+    }
+    if !leftHandle.isHidden, leftHandle.frame.contains(point) {
+      return leftHandle
+    }
+    if !rightHandle.isHidden, rightHandle.frame.contains(point) {
+      return rightHandle
+    }
+    return nil
+  }
+
+  func hide() {
+    isHidden = true
+  }
+
+  func update(
+    cardScreenRect: CGRect,
+    viewportBounds: CGRect,
+    card: WireHighlightCard,
+    writable: Bool,
+    interacting: Bool
+  ) {
+    guard viewportBounds.width > 0, viewportBounds.height > 0,
+          cardScreenRect.width.isFinite, cardScreenRect.height.isFinite else {
+      isHidden = true
+      return
+    }
+
+    isHidden = false
+    ringView.frame = cardScreenRect.insetBy(dx: -1, dy: -1)
+
+    let showHandles = writable && cardScreenRect.width >= 48 && cardScreenRect.height >= 28
+    leftHandle.isHidden = !showHandles
+    rightHandle.isHidden = !showHandles
+    if showHandles {
+      leftHandle.center = CGPoint(x: cardScreenRect.minX, y: cardScreenRect.midY)
+      rightHandle.center = CGPoint(x: cardScreenRect.maxX, y: cardScreenRect.midY)
+    }
+
+    let visible = cardScreenRect.intersects(viewportBounds)
+    actionBar.isHidden = interacting || !visible
+    guard !actionBar.isHidden else { return }
+
+    let isMissing = card.missing == true
+    openButton.isHidden = isMissing
+    missingLabel.isHidden = !isMissing
+    deleteButton.isHidden = !writable
+    dividerView.isHidden = !writable
+
+    if !isMissing {
+      let page = card.pageLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let openTitle = (!page.isEmpty && page.count <= 14) ? "Open \(page)" : "Open source"
+      var cfg = openButton.configuration ?? .plain()
+      cfg.title = openTitle
+      openButton.configuration = cfg
+    }
+
+    actionBar.layoutIfNeeded()
+    let barSize = actionBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+    let width = max(80, ceil(barSize.width))
+    let height = max(36, ceil(barSize.height))
+    let padX: CGFloat = 10
+    let padY: CGFloat = 8
+    let gap: CGFloat = 10
+
+    let idealX = cardScreenRect.midX - width * 0.5
+    let clampedX = min(max(padX, viewportBounds.width - width - padX), max(padX, idealX))
+
+    let aboveY = cardScreenRect.minY - height - gap
+    let belowY = cardScreenRect.maxY + gap
+    let y: CGFloat
+    if aboveY >= padY {
+      y = aboveY
+    } else if belowY + height <= viewportBounds.height - padY {
+      y = belowY
+    } else {
+      y = min(max(padY, viewportBounds.height - height - padY), max(padY, aboveY))
+    }
+    actionBar.frame = CGRect(x: clampedX, y: y, width: width, height: height)
+  }
+
+  @objc private func handleOpen() {
+    onOpenSource?()
+  }
+
+  @objc private func handleDelete() {
+    onDeleteItem?()
   }
 }
 
@@ -262,6 +554,19 @@ public final class ZiegelCanvasView: ExpoView {
     }
   }
 
+  func getViewport() -> [String: Double] {
+    if #available(iOS 27.0, *), let host = impl as? CanvasHostController {
+      return host.getViewport()
+    }
+    return ["minX": 0, "minY": 0, "maxX": 1024, "maxY": 1024, "zoom": 1]
+  }
+
+  func revealHighlight(_ highlightId: String) {
+    if #available(iOS 27.0, *), let host = impl as? CanvasHostController {
+      host.revealHighlight(highlightId)
+    }
+  }
+
   func acknowledge(_ revision: Int) {
     if #available(iOS 27.0, *), let host = impl as? CanvasHostController {
       host.acknowledge(revision)
@@ -295,14 +600,27 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   private let paperView = PaperBackgroundView()
   private let cardsView = UIView()
   private let canvasView = PKCanvasView()
+  private let selectionOverlay = CardSelectionOverlayView()
   private var toolPicker: PKToolPicker?
   private let reconciler = StrokeReconciler()
   private var pendingEvents: [[String: Any]] = []
   private var fitScale: CGFloat?
   private var ready = false
+
+  private var selectedItemId: String?
   private weak var draggedCard: HighlightCardView?
   private var dragOrigin = CGPoint.zero
+  private var longPressStartPoint = CGPoint.zero
+  private weak var resizedCard: HighlightCardView?
+  private var resizeStartFrame = CGRect.zero
+  private var resizeEdge: CardResizeEdge = .right
+
+  private lazy var cardTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+  private lazy var cardDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
   private lazy var cardPan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+  private lazy var cardLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+  private lazy var leftResizePan = UIPanGestureRecognizer(target: self, action: #selector(handleLeftResize(_:)))
+  private lazy var rightResizePan = UIPanGestureRecognizer(target: self, action: #selector(handleRightResize(_:)))
 
   private var docId = ""
   private var sessionId = ""
@@ -317,6 +635,9 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   private var pendingRemoteOps: [[WireCanvasOp]] = []
   private var pendingSnapshot: (json: String, clearUndo: Bool)?
   private var cardViews: [String: HighlightCardView] = [:]
+  private var cardMetadataByHighlightId: [String: WireHighlightCard] = [:]
+  private var pendingRevealHighlightId: String?
+  private var pendingLocalItemOps: [(revision: Int, kind: String, itemId: String)] = []
 
   init(parent: ZiegelCanvasView) {
     self.parent = parent
@@ -351,15 +672,36 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
 
     canvasView.insertSubview(cardsView, at: 0)
 
-    let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+    cardDoubleTap.numberOfTapsRequired = 2
     cardPan.maximumNumberOfTouches = 1
-    for gesture in [tap as UIGestureRecognizer, cardPan] {
-      gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    cardLongPress.minimumPressDuration = 0.25
+    cardLongPress.allowableMovement = 12
+    cardLongPress.numberOfTouchesRequired = 1
+
+    // Finger-only gestures on PKCanvasView so Apple Pencil ink drawing is never hijacked.
+    let directOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    for gesture in [cardTap, cardDoubleTap, cardPan, cardLongPress] as [UIGestureRecognizer] {
+      gesture.allowedTouchTypes = directOnly
       gesture.delegate = self
       canvasView.addGestureRecognizer(gesture)
     }
     canvasView.panGestureRecognizer.require(toFail: cardPan)
+
     parent.addSubview(canvasView)
+
+    // Selection overlay sits above PKCanvasView in crisp screen coordinates.
+    // Its resize handles and floating action bar accept both finger and Apple Pencil.
+    selectionOverlay.onOpenSource = { [weak self] in
+      self?.openSelectedCardSource()
+    }
+    selectionOverlay.onDeleteItem = { [weak self] in
+      self?.deleteSelectedCard()
+    }
+    leftResizePan.maximumNumberOfTouches = 1
+    rightResizePan.maximumNumberOfTouches = 1
+    selectionOverlay.leftHandle.addGestureRecognizer(leftResizePan)
+    selectionOverlay.rightHandle.addGestureRecognizer(rightResizePan)
+    parent.addSubview(selectionOverlay)
 
     configureToolPicker()
   }
@@ -387,8 +729,12 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   func layout(in bounds: CGRect) {
     guard bounds.width > 0, bounds.height > 0, logicalWidth > 0 else { return }
     paperView.frame = bounds
+    selectionOverlay.frame = bounds
     syncPaper()
-    guard !canvasView.isZooming, !canvasView.isZoomBouncing else { return }
+    guard !canvasView.isZooming, !canvasView.isZoomBouncing else {
+      syncSelectionOverlay()
+      return
+    }
     if canvasView.frame != bounds {
       canvasView.frame = bounds
     }
@@ -405,6 +751,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     resizeLogicalContent()
     updateCardRenderScale(canvasView.zoomScale)
     ensureVerticalGrowth(extraLogicalY: 0)
+    syncSelectionOverlay()
   }
 
   func handleWindowChange(attached: Bool) {
@@ -429,6 +776,10 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
       pendingSnapshot = nil
       isUserDrawing = false
       ready = false
+      selectedItemId = nil
+      pendingRevealHighlightId = nil
+      pendingLocalItemOps.removeAll()
+      selectionOverlay.hide()
     }
     self.docId = docId
     self.sessionId = sessionId
@@ -436,6 +787,8 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     self.pickerVisible = pickerVisible
     canvasView.isDrawingEnabled = ready && writable && pickerVisible
     cardPan.isEnabled = writable && pickerVisible
+    cardLongPress.isEnabled = writable && pickerVisible
+    syncSelectionOverlay()
     handleWindowChange(attached: parent?.window != nil)
   }
 
@@ -467,7 +820,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     }
     setWidth(file.width)
     paperView.paperStyle = file.paper
-    applyDrawing(reconciler.load(strokes: file.strokes, clearUndo: clearUndo))
+    applyDrawing(reconciler.load(strokes: file.strokes, items: file.items, clearUndo: clearUndo))
     ready = true
     canvasView.isDrawingEnabled = writable && pickerVisible
     handleWindowChange(attached: parent?.window != nil)
@@ -493,14 +846,67 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
       reportError("Failed to decode canvas cards.")
       return
     }
-    let nextIds = Set(cards.map { $0.id })
+
+    let pendingDeleted = Set(pendingLocalItemOps.filter { $0.kind == "delete-item" }.map(\.itemId))
+    let pendingMoved = Set(pendingLocalItemOps.filter { $0.kind == "move-item" || $0.kind == "upsert-item" }.map(\.itemId))
+
+    var wireItems: [WireCanvasItem] = []
+    wireItems.reserveCapacity(cards.count)
+    for (idx, card) in cards.enumerated() {
+      cardMetadataByHighlightId[card.highlightId] = card
+      if pendingDeleted.contains(card.id) { continue }
+      if pendingMoved.contains(card.id), let existing = cardViews[card.id] {
+        wireItems.append(WireCanvasItem(
+          id: card.id,
+          z: card.z ?? idx,
+          kind: "highlight",
+          highlightId: card.highlightId,
+          x: Double(existing.frame.minX),
+          y: Double(existing.frame.minY),
+          width: Double(existing.frame.width)
+        ))
+      } else {
+        wireItems.append(WireCanvasItem(
+          id: card.id,
+          z: card.z ?? idx,
+          kind: "highlight",
+          highlightId: card.highlightId,
+          x: card.x,
+          y: card.y,
+          width: card.width
+        ))
+      }
+    }
+    // Retain locally restored items whose upsert-item has not been acknowledged yet.
+    let incomingIds = Set(wireItems.map(\.id))
+    for op in pendingLocalItemOps where op.kind == "upsert-item" && !incomingIds.contains(op.itemId) {
+      if let view = cardViews[op.itemId] {
+        wireItems.append(WireCanvasItem(
+          id: view.itemId,
+          z: view.card.z ?? wireItems.count,
+          kind: "highlight",
+          highlightId: view.highlightId,
+          x: Double(view.frame.minX),
+          y: Double(view.frame.minY),
+          width: Double(view.frame.width)
+        ))
+      }
+    }
+    reconciler.syncItems(wireItems)
+
+    let nextIds = Set(wireItems.map(\.id))
     for (id, view) in cardViews where !nextIds.contains(id) {
       view.removeFromSuperview()
       cardViews.removeValue(forKey: id)
+      if selectedItemId == id {
+        selectedItemId = nil
+      }
     }
-    for card in cards {
+    for card in cards where !pendingDeleted.contains(card.id) {
       if let view = cardViews[card.id] {
-        if view !== draggedCard { view.apply(card) }
+        if view !== draggedCard && view !== resizedCard {
+          view.apply(card, preserveGeometry: pendingMoved.contains(card.id))
+        }
         cardsView.bringSubviewToFront(view)
       } else {
         let view = HighlightCardView(card: card)
@@ -510,69 +916,370 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     }
     updateCardRenderScale(canvasView.zoomScale)
     ensureVerticalGrowth(extraLogicalY: 0)
+    syncSelectionOverlay()
+
+    if let pendingHighlight = pendingRevealHighlightId {
+      pendingRevealHighlightId = nil
+      revealHighlight(pendingHighlight)
+    }
+  }
+
+  func getViewport() -> [String: Double] {
+    let scale = max(0.25, canvasView.zoomScale)
+    let offset = canvasView.contentOffset
+    let bounds = canvasView.bounds
+    let minX = max(0, Double(offset.x / scale))
+    let minY = max(0, Double(offset.y / scale))
+    let maxX = min(Double(logicalWidth), Double((offset.x + bounds.width) / scale))
+    let maxY = max(minY + 64, Double((offset.y + bounds.height) / scale))
+    return [
+      "minX": minX,
+      "minY": minY,
+      "maxX": maxX,
+      "maxY": maxY,
+      "zoom": Double(scale),
+    ]
+  }
+
+  func revealHighlight(_ highlightId: String) {
+    let matching = cardViews.values
+      .filter { $0.highlightId == highlightId }
+      .sorted { a, b in
+        let az = a.card.z ?? 0
+        let bz = b.card.z ?? 0
+        return az != bz ? az < bz : a.itemId < b.itemId
+      }
+    guard let target = matching.last else {
+      pendingRevealHighlightId = highlightId
+      return
+    }
+    pendingRevealHighlightId = nil
+    selectCard(target.itemId)
+
+    let scale = max(0.25, canvasView.zoomScale)
+    let viewHeight = canvasView.bounds.height
+    guard viewHeight > 0 else { return }
+    let desiredY = target.frame.minY * scale - viewHeight * 0.25
+    let maxOffsetY = max(0, canvasView.contentSize.height - viewHeight)
+    let clampedY = min(maxOffsetY, max(0, desiredY))
+    canvasView.setContentOffset(CGPoint(x: canvasView.contentOffset.x, y: clampedY), animated: true)
+    syncSelectionOverlay()
+  }
+
+  private func selectCard(_ itemId: String?) {
+    selectedItemId = itemId
+    syncSelectionOverlay()
+  }
+
+  private func syncSelectionOverlay() {
+    guard let id = selectedItemId,
+          let cardView = cardViews[id],
+          let parent else {
+      selectionOverlay.hide()
+      return
+    }
+    let screenRect = cardsView.convert(cardView.frame, to: parent)
+    let interacting = (draggedCard === cardView) || (resizedCard === cardView)
+    selectionOverlay.update(
+      cardScreenRect: screenRect,
+      viewportBounds: parent.bounds,
+      card: cardView.card,
+      writable: writable && pickerVisible,
+      interacting: interacting
+    )
+  }
+
+  private func openSelectedCardSource() {
+    guard let id = selectedItemId, let view = cardViews[id] else { return }
+    guard view.card.missing != true else { return }
+    parent?.onItemAction([
+      "docId": docId,
+      "sessionId": sessionId,
+      "kind": "jump-highlight",
+      "highlightId": view.highlightId,
+      "itemId": view.itemId,
+    ])
+  }
+
+  private func deleteSelectedCard() {
+    guard writable, pickerVisible, let id = selectedItemId else { return }
+    guard let view = cardViews[id] else {
+      selectCard(nil)
+      return
+    }
+    let ops = reconciler.recordLocalItemDelete(id: id)
+    guard !ops.isEmpty else { return }
+    view.removeFromSuperview()
+    cardViews.removeValue(forKey: id)
+    selectCard(nil)
+    emitLocalOps(ops)
+    emitHistory()
   }
 
   private func card(at point: CGPoint) -> HighlightCardView? {
-    cardsView.subviews.reversed().compactMap { $0 as? HighlightCardView }
-      .first { $0.frame.contains(point) }
+    let ordered = cardsView.subviews.reversed().compactMap { $0 as? HighlightCardView }
+    if let exact = ordered.first(where: { $0.frame.contains(point) }) {
+      return exact
+    }
+    let slop = min(14.0, 8.0 / max(0.25, canvasView.zoomScale))
+    return ordered.first(where: { $0.frame.insetBy(dx: -slop, dy: -slop).contains(point) })
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    if gestureRecognizer === cardPan && !writable { return false }
-    return card(at: touch.location(in: cardsView)) != nil
+    let point = touch.location(in: cardsView)
+    let hit = card(at: point)
+    if gestureRecognizer === cardTap {
+      return hit != nil || selectedItemId != nil
+    }
+    if gestureRecognizer === cardDoubleTap {
+      return hit != nil
+    }
+    if gestureRecognizer === cardPan {
+      return writable && pickerVisible && selectedItemId != nil && hit?.itemId == selectedItemId
+    }
+    if gestureRecognizer === cardLongPress {
+      return writable && pickerVisible && hit != nil && hit?.itemId != selectedItemId
+    }
+    return false
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    if (gestureRecognizer === cardTap && otherGestureRecognizer === cardDoubleTap)
+      || (gestureRecognizer === cardDoubleTap && otherGestureRecognizer === cardTap)
+    {
+      return true
+    }
+    return false
   }
 
   @objc private func handleTap(_ tap: UITapGestureRecognizer) {
+    let hit = card(at: tap.location(in: cardsView))
+    if let view = hit {
+      selectCard(view.itemId)
+    } else if selectedItemId != nil {
+      selectCard(nil)
+    }
+  }
+
+  @objc private func handleDoubleTap(_ tap: UITapGestureRecognizer) {
     guard let view = card(at: tap.location(in: cardsView)) else { return }
+    selectCard(view.itemId)
+    guard view.card.missing != true else { return }
     parent?.onItemAction([
-      "docId": docId, "sessionId": sessionId,
-      "kind": "jump-highlight", "highlightId": view.highlightId,
+      "docId": docId,
+      "sessionId": sessionId,
+      "kind": "jump-highlight",
+      "highlightId": view.highlightId,
+      "itemId": view.itemId,
     ])
   }
 
   @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
     if pan.state == .began {
-      let point = pan.location(in: cardsView)
-      let delta = pan.translation(in: cardsView)
-      guard let view = card(at: CGPoint(x: point.x - delta.x, y: point.y - delta.y)) else { return }
+      guard let selectedId = selectedItemId, let view = cardViews[selectedId] else { return }
       draggedCard = view
       dragOrigin = view.frame.origin
+      view.isLifted = true
+      syncSelectionOverlay()
     }
     guard let view = draggedCard else { return }
     switch pan.state {
     case .began, .changed, .ended:
       let delta = pan.translation(in: cardsView)
       let x = max(0, min(logicalWidth - view.frame.width, dragOrigin.x + delta.x))
-      view.frame.origin = CGPoint(x: x, y: max(0, dragOrigin.y + delta.y))
+      let y = max(0, dragOrigin.y + delta.y)
+      view.frame.origin = CGPoint(x: x, y: y)
       if pan.state == .ended {
+        view.isLifted = false
         draggedCard = nil
-        guard writable else { return }
-        let placement = ["x": Double(x), "y": Double(view.frame.minY), "width": Double(view.frame.width)]
-        emitLocalOps([WireCanvasOp(
-          kind: "move-item", id: view.itemId, stroke: nil, transform: nil, placement: placement
-        )])
-        ensureVerticalGrowth(extraLogicalY: view.frame.maxY)
+        commitCardPlacement(view)
       }
+      syncSelectionOverlay()
     case .cancelled, .failed:
       view.frame.origin = dragOrigin
+      view.isLifted = false
       draggedCard = nil
+      syncSelectionOverlay()
     default: break
     }
+  }
+
+  @objc private func handleLongPress(_ press: UILongPressGestureRecognizer) {
+    switch press.state {
+    case .began:
+      let point = press.location(in: cardsView)
+      guard writable, pickerVisible, let view = card(at: point) else { return }
+      selectCard(view.itemId)
+      draggedCard = view
+      dragOrigin = view.frame.origin
+      longPressStartPoint = point
+      canvasView.isScrollEnabled = false
+      view.isLifted = true
+      let haptic = UIImpactFeedbackGenerator(style: .light)
+      haptic.impactOccurred()
+      syncSelectionOverlay()
+    case .changed:
+      guard let view = draggedCard else { return }
+      let point = press.location(in: cardsView)
+      let dx = point.x - longPressStartPoint.x
+      let dy = point.y - longPressStartPoint.y
+      let x = max(0, min(logicalWidth - view.frame.width, dragOrigin.x + dx))
+      let y = max(0, dragOrigin.y + dy)
+      view.frame.origin = CGPoint(x: x, y: y)
+      syncSelectionOverlay()
+    case .ended:
+      canvasView.isScrollEnabled = true
+      guard let view = draggedCard else { return }
+      view.isLifted = false
+      draggedCard = nil
+      commitCardPlacement(view)
+      syncSelectionOverlay()
+    case .cancelled, .failed:
+      canvasView.isScrollEnabled = true
+      guard let view = draggedCard else { return }
+      view.frame.origin = dragOrigin
+      view.isLifted = false
+      draggedCard = nil
+      syncSelectionOverlay()
+    default: break
+    }
+  }
+
+  @objc private func handleLeftResize(_ pan: UIPanGestureRecognizer) {
+    handleResize(pan, edge: .left)
+  }
+
+  @objc private func handleRightResize(_ pan: UIPanGestureRecognizer) {
+    handleResize(pan, edge: .right)
+  }
+
+  private func handleResize(_ pan: UIPanGestureRecognizer, edge: CardResizeEdge) {
+    guard writable, pickerVisible else { return }
+    if pan.state == .began {
+      guard let id = selectedItemId, let view = cardViews[id] else { return }
+      resizedCard = view
+      resizeStartFrame = view.frame
+      resizeEdge = edge
+      syncSelectionOverlay()
+    }
+    guard let view = resizedCard, let parent else { return }
+
+    let scale = max(0.25, canvasView.zoomScale)
+    let maxW = max(1, min(HighlightCardView.maxWidth, logicalWidth))
+    let minW = min(HighlightCardView.minWidth, maxW)
+
+    switch pan.state {
+    case .began, .changed, .ended:
+      let dx = pan.translation(in: parent).x / scale
+      let nextX: CGFloat
+      let nextWidth: CGFloat
+      if resizeEdge == .right {
+        let maxAllowed = min(maxW, max(minW, logicalWidth - resizeStartFrame.minX))
+        nextX = resizeStartFrame.minX
+        nextWidth = min(maxAllowed, max(minW, resizeStartFrame.width + dx))
+      } else {
+        let rightEdge = min(logicalWidth, resizeStartFrame.maxX)
+        let minX = max(0, rightEdge - maxW)
+        let maxX = max(minX, rightEdge - minW)
+        nextX = min(maxX, max(minX, resizeStartFrame.minX + dx))
+        nextWidth = max(minW, rightEdge - nextX)
+      }
+      view.resizeLayout(x: nextX, y: resizeStartFrame.minY, width: nextWidth)
+      if pan.state == .ended {
+        resizedCard = nil
+        commitCardPlacement(view)
+      }
+      syncSelectionOverlay()
+    case .cancelled, .failed:
+      view.resizeLayout(x: resizeStartFrame.minX, y: resizeStartFrame.minY, width: resizeStartFrame.width)
+      resizedCard = nil
+      syncSelectionOverlay()
+    default: break
+    }
+  }
+
+  private func commitCardPlacement(_ view: HighlightCardView) {
+    guard writable else { return }
+    let ops = reconciler.recordLocalItemMove(
+      id: view.itemId,
+      x: Double(view.frame.minX),
+      y: Double(view.frame.minY),
+      width: Double(view.frame.width)
+    )
+    if !ops.isEmpty {
+      emitLocalOps(ops)
+      emitHistory()
+    }
+    ensureVerticalGrowth(extraLogicalY: view.frame.maxY)
+  }
+
+  private func applyItemDelta(_ delta: ItemReplayDelta) {
+    for id in delta.deleted {
+      if let view = cardViews.removeValue(forKey: id) {
+        view.removeFromSuperview()
+      }
+      if selectedItemId == id {
+        selectedItemId = nil
+      }
+    }
+    for item in delta.moved {
+      if let view = cardViews[item.id] {
+        view.resizeLayout(x: CGFloat(item.x), y: CGFloat(item.y), width: CGFloat(item.width))
+      }
+    }
+    for item in delta.upserted {
+      let cached = cardMetadataByHighlightId[item.highlightId]
+      let card = WireHighlightCard(
+        id: item.id,
+        z: item.z,
+        highlightId: item.highlightId,
+        x: item.x,
+        y: item.y,
+        width: item.width,
+        color: cached?.color ?? "amber",
+        quote: cached?.quote ?? "",
+        citation: cached?.citation ?? "",
+        pageLabel: cached?.pageLabel,
+        annotation: cached?.annotation,
+        missing: cached?.missing
+      )
+      if let existing = cardViews[item.id] {
+        existing.apply(card)
+      } else {
+        let view = HighlightCardView(card: card)
+        cardsView.addSubview(view)
+        cardViews[item.id] = view
+      }
+    }
+    updateCardRenderScale(canvasView.zoomScale)
+    ensureVerticalGrowth(extraLogicalY: 0)
+    syncSelectionOverlay()
   }
 
   func replay(redo: Bool) {
     guard ready, writable, !isUserDrawing else { return }
     captureDrawing()
-    let ops = reconciler.replay(redo: redo)
-    if !ops.isEmpty {
-      applyDrawing(reconciler.rebuildDrawing())
-      emitLocalOps(ops)
+    let result = reconciler.replay(redo: redo)
+    if !result.ops.isEmpty {
+      if result.strokesChanged {
+        applyDrawing(reconciler.rebuildDrawing())
+      }
+      if !result.itemDelta.isEmpty {
+        applyItemDelta(result.itemDelta)
+      }
+      emitLocalOps(result.ops)
     }
     emitHistory()
   }
 
   func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
     isUserDrawing = true
+    if selectedItemId != nil {
+      selectCard(nil)
+    }
   }
 
   func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
@@ -618,6 +1325,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     guard scrollView === canvasView else { return }
     syncBackgroundAndCards()
     centerContentHorizontally()
+    syncSelectionOverlay()
   }
 
   func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -626,6 +1334,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     updateCardRenderScale(scale)
     centerContentHorizontally()
     ensureVerticalGrowth(extraLogicalY: 0)
+    syncSelectionOverlay()
   }
 
   private func updateCardRenderScale(_ zoomScale: CGFloat) {
@@ -640,6 +1349,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard scrollView === canvasView else { return }
     syncPaper()
+    syncSelectionOverlay()
     ensureVerticalGrowth(extraLogicalY: 0)
   }
 
@@ -732,13 +1442,18 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
 
   func acknowledge(_ revision: Int) {
     pendingEvents.removeAll { ($0["revision"] as? Int ?? 0) <= revision }
+    pendingLocalItemOps.removeAll { $0.revision <= revision }
   }
 
   func finishSession() -> [[String: Any]] {
     captureDrawing()
     ready = false
+    selectedItemId = nil
+    selectionOverlay.hide()
+    canvasView.isScrollEnabled = true
     canvasView.isDrawingEnabled = false
     cardPan.isEnabled = false
+    cardLongPress.isEnabled = false
     handleWindowChange(attached: false)
     return pendingEvents
   }
@@ -750,6 +1465,19 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
       return
     }
     revision += 1
+    for op in ops {
+      switch op.kind {
+      case "upsert-item":
+        if let id = op.item?.id {
+          pendingLocalItemOps.append((revision: revision, kind: op.kind, itemId: id))
+        }
+      case "move-item", "delete-item":
+        if let id = op.id {
+          pendingLocalItemOps.append((revision: revision, kind: op.kind, itemId: id))
+        }
+      default: break
+      }
+    }
     let event: [String: Any] = [
       "docId": docId, "sessionId": sessionId, "revision": revision,
       "opId": UUID().uuidString.lowercased(), "opsJson": json,

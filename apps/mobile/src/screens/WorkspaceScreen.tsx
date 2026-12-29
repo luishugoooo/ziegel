@@ -730,6 +730,7 @@ export function WorkspaceScreen({
                     key={noteId}
                     workspace={workspace}
                     docId={noteId}
+                    reveal={reveal}
                     suspended={Boolean(
                       dialog || annotation || (compact && libraryOpen),
                     )}
