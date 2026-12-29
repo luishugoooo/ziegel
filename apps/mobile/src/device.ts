@@ -303,4 +303,14 @@ export const device: Device = {
     if (result.status < 200 || result.status >= 300)
       throw new Error(`Upload failed (${result.status}).`);
   },
+  async canvasSupported() {
+    return false;
+  },
+  async canvasMount() {},
+  async canvasFinish() {
+    return [];
+  },
+  async canvasUpdate() {},
+  async canvasUndo() {},
+  async canvasRedo() {},
 };

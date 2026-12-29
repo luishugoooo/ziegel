@@ -11,12 +11,14 @@
   let {
     h,
     confirmDelete,
+    canvasSupported,
     workspace,
     close,
     show,
   }: {
     h: SourceHighlight;
     confirmDelete?: boolean;
+    canvasSupported: boolean;
     workspace: Workspace;
     close: () => void;
     show: (id: string) => void;
@@ -38,20 +40,27 @@
       });
     }
   };
-  const destinations = $derived(
-    $workspace.noteEntries.flatMap((entry) => {
+  const destinations = $derived([
+    ...$workspace.noteEntries.flatMap((entry) => {
       const text = workspace.noteText(entry.docId);
       if (text === undefined) return [];
       const used = scanHighlightEmbeds(text).some((embed) => embed.id === h.id);
       return [
         {
           id: entry.docId,
+          kind: 'text' as const,
           title: workspace.noteTitle(entry),
           used,
         },
       ];
     }),
-  );
+    ...(canvasSupported ? $workspace.canvasEntries : []).map((entry) => ({
+      id: entry.docId,
+      kind: 'canvas' as const,
+      title: workspace.canvasTitle(entry),
+      used: $workspace.canvases.get(entry.docId)?.toCanvasFile().items.some((item) => item.highlightId === h.id) ?? false,
+    })),
+  ]);
 </script>
 
 {#if s}
@@ -128,7 +137,11 @@
               saveChanges();
               adding = true;
               try {
-                await workspace.embedInNote(id, h, lifetime.signal);
+                if (workspace.isCanvas(id)) {
+                  await workspace.embedHighlightInCanvas(id, h, lifetime.signal);
+                } else {
+                  await workspace.embedInNote(id, h, lifetime.signal);
+                }
                 if (lifetime.signal.aborted) return;
                 show(id);
                 close();

@@ -32,7 +32,7 @@ type Frontiers = ReturnType<
 
 export interface ProjectedFile {
   sha256: string;
-  kind: 'text' | 'source' | 'workspace' | 'references' | 'blob';
+  kind: 'text' | 'canvas' | 'source' | 'workspace' | 'references' | 'blob';
   docId?: string;
   frontiers?: Frontiers;
 }

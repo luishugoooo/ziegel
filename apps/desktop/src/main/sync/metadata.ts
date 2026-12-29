@@ -56,7 +56,7 @@ export class ManifestEditor {
 
   ensure(
     path: string,
-    kind: 'text' | 'folder',
+    kind: 'text' | 'canvas' | 'folder',
   ): NonNullable<ReturnType<ManifestEditor['get']>>;
   ensure(
     path: string,
@@ -66,7 +66,7 @@ export class ManifestEditor {
   ): NonNullable<ReturnType<ManifestEditor['get']>>;
   ensure(
     path: string,
-    kind: 'text' | 'folder' | 'blob',
+    kind: 'text' | 'canvas' | 'folder' | 'blob',
     blobId?: string,
     sizeBytes?: number,
   ) {
@@ -151,7 +151,7 @@ export class ManifestEditor {
     next: readonly string[],
   ) {
     const node = this.nodes.get(path);
-    if (node?.kind !== 'text') return;
+    if (node?.kind !== 'text' && node?.kind !== 'canvas') return;
     diffMemberships(previous, next, (id, present) =>
       this.meta.setNoteMembership(node.nodeId, id, present),
     );

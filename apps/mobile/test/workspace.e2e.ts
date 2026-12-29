@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import type { RequestMessage, Row } from '../src/api';
+import type { CanvasMountConfig, RequestMessage, Row } from '../src/api';
 
 // A valid two-page PDF with selectable text and no external assets.
 function paper() {
@@ -68,6 +68,8 @@ const png = Buffer.from(
 );
 const external: string[] = [];
 let full = false;
+let canvasSupported = true;
+let mountedCanvas: CanvasMountConfig | undefined;
 let interruptRange = true;
 await page.exposeFunction('nativeMessage', (message: string) => {
   const { method, args } = JSON.parse(message) as RequestMessage;
@@ -75,6 +77,38 @@ await page.exposeFunction('nativeMessage', (message: string) => {
   const rows = storage.get(scope) ?? new Map<string, string>();
   storage.set(scope, rows);
   switch (method) {
+    case 'canvasSupported':
+      return canvasSupported;
+    case 'canvasMount':
+      mountedCanvas = args[0] as CanvasMountConfig;
+      return;
+    case 'canvasUpdate':
+      return;
+    case 'canvasFinish':
+      assert.equal(args[0], mountedCanvas?.sessionId);
+      mountedCanvas = undefined;
+      // Final Pencil event still in transit when the user closed the pane.
+      return [
+        {
+          revision: 1,
+          opsJson: JSON.stringify([
+            {
+              kind: 'add-stroke',
+              stroke: {
+                id: 'dot',
+                z: 0,
+                ink: 'pen',
+                color: '#261f1aff',
+                seed: 1,
+                createdMs: 1,
+                transform: [1, 0, 0, 1, 0, 0],
+                curve: 'uniform-cubic-v1',
+                points: [[500, 60000, 0, 32, 32, 1, 0.5, 0, 1, 1]],
+              },
+            },
+          ]),
+        },
+      ];
     case 'session':
       return null;
     case 'rows':
@@ -377,6 +411,74 @@ try {
   await button('Delete highlight everywhere').tap();
   await button('Delete annotation').tap();
   await page.getByText('Highlight unavailable').nth(1).waitFor();
+  await button('Back to library').click();
+  await button('Notes').click();
+  await button('New canvas').click();
+  await page.getByLabel('Name').fill('Long lecture');
+  await button('Create').click();
+  await button('Paper: Dots').waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('.canvas-stage')?.clientWidth,
+  );
+  assert.ok(mountedCanvas);
+  // A stale event from an earlier session must not consume a revision.
+  // Simulate out-of-order delivery of the transform before the final add.
+  await page.evaluate(({ docId, sessionId }) => {
+    for (const [session, revision] of [
+      ['old-session', 1],
+      [sessionId, 2],
+    ] as const) {
+      window.dispatchEvent(
+        new CustomEvent('ziegel-canvas', {
+          detail: {
+            type: 'local-ops',
+            docId,
+            sessionId: session,
+            revision,
+            opsJson: JSON.stringify([
+              {
+                kind: 'transform-stroke',
+                id: 'dot',
+                transform: [1, 0, 0, 1, 100, 0],
+              },
+            ]),
+          },
+        }),
+      );
+    }
+  }, mountedCanvas);
+  await button('Close canvas').click();
+  await button('Workspaces').click();
+  await button('Literature').waitFor();
+  canvasSupported = false;
+  await button('Literature').click();
+  await button('Notes').click();
+  assert.equal(await button('New canvas').count(), 0);
+  await button('Long lecture').click();
+  await page.getByText('Read only', { exact: true }).waitFor();
+  assert.equal(await button('Paper: Dots').count(), 0);
+  const scroll = page.locator('.canvas-fallback-scroll');
+  await scroll.waitFor();
+  await scroll.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.waitForFunction(() => {
+    const ink = document.querySelector<HTMLCanvasElement>(
+      '.canvas-fallback-sheet canvas:last-child',
+    );
+    if (!ink || ink.offsetTop === 0 || ink.height > innerHeight * 4)
+      return false;
+    const rect = ink.getBoundingClientRect();
+    const scale = rect.width / 1024;
+    return !!ink
+      .getContext('2d')
+      ?.getImageData(
+        600 * scale * devicePixelRatio,
+        (60000 * scale - ink.offsetTop) * devicePixelRatio,
+        1,
+        1,
+      ).data[3];
+  });
   assert.deepEqual(errors, []);
   console.log('Tablet and phone workspace passed.');
 } catch (e) {

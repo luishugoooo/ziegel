@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import {
     attachmentMenuLabel,
     formatAuthorName,
@@ -17,6 +17,7 @@
     Info,
     NotebookText,
     PanelLeft,
+    PenTool,
     Pin,
     PinOff,
     Plus,
@@ -25,6 +26,7 @@
   import { collectionTree, type Pin as PinKey, type Workspace, pdfFiles } from './workspace';
   import NameDialog from './NameDialog.svelte';
   import Tool from './Tool.svelte';
+  import Canvas from './Canvas.svelte';
   import Note from './Note.svelte';
   import type { Jump } from './Reader.svelte';
   import Reader from './Reader.svelte';
@@ -44,6 +46,10 @@
   let note = $state.raw('');
   let jump = $state.raw<Jump>();
   let library = $state.raw(true);
+  let canvasSupported = $state.raw(false);
+  onMount(() => {
+    void device.canvasSupported().then((supported) => (canvasSupported = supported)).catch(() => {});
+  });
   let notes = $state.raw(false);
   let filter = $state.raw('');
   let collection = $state.raw('');
@@ -57,7 +63,11 @@
   let reveal = $state.raw<{ id: string }>();
   let container = $state.raw<HTMLDivElement | null>(null);
   const needsCatalog = $derived(
-    Boolean((library && notes) || annotation || (note && $p.noteText(note)?.includes('[['))),
+    Boolean(
+      (library && notes) ||
+        annotation ||
+        (note && !$p.isCanvas(note) && $p.noteText(note)?.includes('[[')),
+    ),
   );
   $effect(() => {
     if (needsCatalog) void p.prepareCatalog();
@@ -86,6 +96,13 @@
     note = id;
     library = false;
   };
+  async function leaveWorkspace() {
+    if (note && p.isCanvas(note)) {
+      note = '';
+      await tick();
+    }
+    try { await p.drainCanvasSessions(); exit(); } catch (error) { p.fail(error); }
+  }
   function back() {
     if (annotation) annotation = undefined;
     else if (dialog) dialog = '';
@@ -96,7 +113,7 @@
       sourceId = '';
       jump = undefined;
       library = true;
-    } else exit();
+    } else void leaveWorkspace();
   }
   onMount(() => {
     const key = (e: KeyboardEvent) => {
@@ -176,7 +193,7 @@
   {#if library || !wide}
     <aside class={wide ? 'side' : ''}>
       <header>
-        <Tool label="Workspaces" icon={ChevronLeft} onclick={exit} />
+        <Tool label="Workspaces" icon={ChevronLeft} onclick={leaveWorkspace} />
         <strong>{$p.ref.name}</strong>
         {@render pin('all')}
         {#if wide}
@@ -189,7 +206,9 @@
           <button type="button" aria-pressed={notes} onclick={() => (notes = true)}> Notes </button>
           {#if $p.writable && data}
             {#if notes}
-              <span class="tool-spacer" aria-hidden="true"></span>
+              {#if canvasSupported}
+                <Tool label="New canvas" icon={PenTool} onclick={() => (dialog = 'canvas')} />
+              {/if}
             {:else}
               <Tool label="New collection" icon={FolderPlus} onclick={() => (dialog = 'collection')} />
             {/if}
@@ -243,11 +262,15 @@
           <p>Waiting for workspace data…</p>
         {:else}
           {#if notes}
-            {#if !$p.noteEntries.length}
+            {#if !$p.allNoteEntries.length}
               <p>No notes yet</p>
             {/if}
-            {#each $p.noteEntries as e}{const text = $derived($p.noteText(e.docId))}
-              {#if (text ?? e.name).toLowerCase().includes(term)}
+            {#each $p.allNoteEntries as e (e.docId)}
+              {const isCanvas = $derived(e.kind === 'canvas')}
+              {const searchable = $derived(
+                isCanvas ? $p.canvasTitle(e) : ($p.noteText(e.docId) ?? e.name),
+              )}
+              {#if searchable.toLowerCase().includes(term)}
                 <button
                   type="button"
                   class="entry"
@@ -256,8 +279,12 @@
                     if (compact()) sourceId = '';
                   }}
                 >
-                  <NotebookText size={18} />
-                  {$p.noteTitle(e)}
+                  {#if isCanvas}
+                    <PenTool size={18} />
+                  {:else}
+                    <NotebookText size={18} />
+                  {/if}
+                  {$p.entryTitle(e)}
                 </button>
               {/if}
             {/each}
@@ -386,18 +413,32 @@
       {#if note}
         <div class="notepane" style:--split={activeFile ? split + '%' : '100%'}>
           {#key note}
-            <Note
-              {reveal}
-              id={note}
-              workspace={p}
-              {confirmDelete}
-              open={openFromNote}
-              {show}
-              close={() => {
-                note = '';
-                if (!source) library = true;
-              }}
-            />
+            {#if $p.isCanvas(note)}
+              <Canvas
+                id={note}
+                workspace={p}
+                {canvasSupported}
+                suspended={Boolean(dialog || annotation || library)}
+                open={openFromNote}
+                close={() => {
+                  note = '';
+                  if (!source) library = true;
+                }}
+              />
+            {:else}
+              <Note
+                {reveal}
+                id={note}
+                workspace={p}
+                {confirmDelete}
+                open={openFromNote}
+                {show}
+                close={() => {
+                  note = '';
+                  if (!source) library = true;
+                }}
+              />
+            {/if}
           {/key}
         </div>
       {/if}
@@ -422,6 +463,15 @@
       }}
     />
   {/if}
+  {#if dialog === 'canvas'}
+    <NameDialog
+      title="New canvas"
+      close={() => (dialog = '')}
+      save={(name) => {
+        show($p.createCanvas(name));
+      }}
+    />
+  {/if}
   {#if dialog.startsWith('source:')}
     {#each data?.sources.filter((s) => s.id === dialog.slice(7)) as s (s.id)}
       <Metadata workspace={p} source={s} close={() => (dialog = '')} />
@@ -429,6 +479,7 @@
   {/if}
   {#if annotation}
     <Annotation
+      {canvasSupported}
       h={annotation.mark}
       confirmDelete={annotation.deleting}
       workspace={p}

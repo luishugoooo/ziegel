@@ -8,6 +8,12 @@ public final class ZiegelPencilModule: Module {
     Name("ZiegelPencil")
     Events("shortcut")
 
+    Function("setSuspended") { [weak self] (suspended: Bool) in
+      DispatchQueue.main.async {
+        self?.handler.setSuspended(suspended)
+      }
+    }
+
     OnStartObserving {
       DispatchQueue.main.async { [weak self] in
         guard let self, let view = self.appContext?.utilities?.currentViewController()?.view else { return }
@@ -27,11 +33,18 @@ public final class ZiegelPencilModule: Module {
 private final class PencilHandler: NSObject, UIPencilInteractionDelegate {
   private var interaction: UIPencilInteraction?
   private var shortcut: ((String) -> Void)?
+  private var suspended = false
+
+  func setSuspended(_ value: Bool) {
+    suspended = value
+    interaction?.isEnabled = !value
+  }
 
   func attach(to view: UIView, shortcut: @escaping (String) -> Void) {
     detach()
     let pencil = UIPencilInteraction()
     pencil.delegate = self
+    pencil.isEnabled = !suspended
     view.addInteraction(pencil)
     interaction = pencil
     self.shortcut = shortcut
@@ -46,6 +59,7 @@ private final class PencilHandler: NSObject, UIPencilInteractionDelegate {
   }
 
   func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+    guard !suspended else { return }
     switch UIPencilInteraction.preferredTapAction {
     case .switchEraser: shortcut?("eraser")
     case .switchPrevious: shortcut?("previous")

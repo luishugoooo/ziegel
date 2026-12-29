@@ -19,6 +19,7 @@ import type {
   SyncStorageAdapter,
   WebSocketFactory,
 } from './adapters.js';
+import { CanvasCrdtDoc } from './canvas-doc.js';
 import { SyncDocument } from './document.js';
 import { isSupportedAppSchema, isSupportedMetaDoc } from './projection.js';
 import { MetaCrdtDoc } from './schema.js';
@@ -196,9 +197,15 @@ interface Connection {
   deadline?: ReturnType<typeof setTimeout>;
 }
 
-function makeDocument(docId: string, local = false): SyncDocument {
+function makeDocument(
+  docId: string,
+  localKind?: 'text' | 'canvas',
+): SyncDocument {
   if (docId === META_DOC_ID) return new MetaCrdtDoc();
-  return local ? new TextCrdtDoc(docId) : new SyncDocument(docId);
+  if (localKind === 'canvas') return new CanvasCrdtDoc(docId);
+  return localKind === 'text'
+    ? new TextCrdtDoc(docId)
+    : new SyncDocument(docId);
 }
 
 export class SyncClient {
@@ -316,9 +323,12 @@ export class SyncClient {
   }
 
   /** Reconstructs the local replica, including edits queued before a restart. */
-  loadLocalDocument(docId: string): Promise<SyncDocument> {
+  loadLocalDocument(
+    docId: string,
+    kind: 'text' | 'canvas' = 'text',
+  ): Promise<SyncDocument> {
     return this.serialize(async () => {
-      const document = makeDocument(docId, true);
+      const document = makeDocument(docId, kind);
       try {
         const record = await this.options.storage.loadDocument(
           this.options.workspaceId,

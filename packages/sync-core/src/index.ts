@@ -1,4 +1,5 @@
 export * from './adapters.js';
+export * from './canvas-doc.js';
 export * from './client.js';
 export * from './history.js';
 export * from './merge.js';

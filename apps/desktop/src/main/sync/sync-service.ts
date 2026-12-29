@@ -1732,7 +1732,9 @@ export class SyncService {
   ) {
     const next = new Set(
       projectMetadata(meta)
-        .entries.filter((entry) => entry.kind === 'text')
+        .entries.filter(
+          (entry) => entry.kind === 'text' || entry.kind === 'canvas',
+        )
         .map((entry) => entry.docId),
     );
     const openFirst: string[] = [];
