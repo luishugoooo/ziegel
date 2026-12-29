@@ -84,6 +84,9 @@ const MemoizedPdfWebView = memo(function MemoizedPdfWebView({
       onContentProcessDidTerminate={onTerminate}
       onError={handleError}
       javaScriptEnabled
+      bounces={false}
+      overScrollMode="never"
+      allowsLinkPreview={false}
       onMessage={onMessage}
       style={style}
     />
@@ -136,8 +139,11 @@ export const PdfPane = memo(function PdfPane({
     source && attachment ? `${source.id}:${attachment.sha256}` : '';
 
   const send = useCallback((message: Record<string, unknown>) => {
+    const serialized = JSON.stringify(message)
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
     webRef.current?.injectJavaScript(
-      `window.__ziegelReceive && window.__ziegelReceive(${JSON.stringify(message)});true;`,
+      `window.__ziegelReceive && window.__ziegelReceive(${serialized});true;`,
     );
   }, []);
 
@@ -245,13 +251,16 @@ export const PdfPane = memo(function PdfPane({
         Array.isArray(msg.labels) ? (msg.labels as string[]) : null,
       );
     } else if (msg.type === 'highlight' && msg.highlight) {
+      const highlight = msg.highlight as SourceHighlight;
+      const remove = Boolean(msg.remove);
+      const latestSource =
+        workspace.projection?.workspace.sources.find(
+          (s) => s.id === source.id,
+        ) ?? source;
       try {
-        workspace.highlight(
-          source,
-          msg.highlight as SourceHighlight,
-          Boolean(msg.remove),
-        );
+        workspace.highlight(latestSource, highlight, remove);
       } catch (error) {
+        send({ type: 'highlight-failed', id: highlight.id, remove });
         workspace.fail(error);
       }
     } else if (msg.type === 'annotate' && msg.highlight) {

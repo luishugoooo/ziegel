@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import { chromium } from 'playwright-core';
 
 // A valid two-page PDF with selectable text and no external assets.
@@ -14,7 +15,10 @@ function samplePdf() {
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents ${n} 0 R >>`,
     );
   }
-  for (const line of ['Study design', 'Conclusions']) {
+  for (const line of [
+    'Study design and experimental protocol',
+    'Conclusions and future work',
+  ]) {
     const stream = `BT /F1 24 Tf 60 700 Td (${line}) Tj ET`;
     objects.push(
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
@@ -97,12 +101,52 @@ try {
   assert.ok(editMsg, 'Editor should emit UTF-16 edit ops');
   await editorPage.close();
 
-  // 2. Verify scoped PDF reader WebView (dist/pdf.html)
+  // 2. Verify scoped PDF reader WebView (dist/pdf.html) at 2x Retina DPR
+  //    and with `crypto.randomUUID` removed (matching iPadOS about:blank WKWebView).
   const pdfBytes = samplePdf();
-  const pdfPage = await browser.newPage({
+  const pdfContext = await browser.newContext({
     viewport: { width: 900, height: 800 },
+    deviceScaleFactor: 2,
   });
+  const pdfPage = await pdfContext.newPage();
+  const pdfErrors: string[] = [];
+  pdfPage.on('pageerror', (err) => pdfErrors.push(err.message));
+
+  const sourceState: SourceItem = {
+    id: 'src-1',
+    title: 'Sample Paper',
+    type: 'article',
+    citekey: 'sample2026',
+    authors: [],
+    tags: [],
+    collectionIds: [],
+    highlights: [],
+    attachments: [
+      {
+        kind: 'pdf',
+        path: 'sources/src-1.pdf',
+        name: 'sample.pdf',
+        sha256: 'a'.repeat(64),
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  let ensureCount = 0;
+  let deferHostEcho = false;
   const pdfMessages: Record<string, unknown>[] = [];
+  const pushSourceToWebView = async () => {
+    await pdfPage.evaluate(
+      (payload) => {
+        (
+          window as unknown as { __ziegelReceive(m: unknown): void }
+        ).__ziegelReceive(payload);
+      },
+      { type: 'set-source', source: sourceState, writable: true },
+    );
+  };
+
   await pdfPage.exposeFunction('hostPost', (raw: string) => {
     const msg = JSON.parse(raw) as Record<string, unknown>;
     pdfMessages.push(msg);
@@ -111,6 +155,7 @@ try {
       const args = Array.isArray(msg.args) ? msg.args : [];
       let result: unknown;
       if (msg.method === 'ensure') {
+        ensureCount++;
         result = pdfBytes.length;
       } else if (msg.method === 'chunk') {
         const offset = Number(args[1]);
@@ -125,9 +170,30 @@ try {
         },
         { type: 'rpc-result', id, result },
       );
+    } else if (msg.type === 'highlight' && msg.highlight) {
+      const h = msg.highlight as SourceHighlight;
+      if (msg.remove) {
+        sourceState.highlights = sourceState.highlights.filter(
+          (item) => item.id !== h.id,
+        );
+      } else {
+        sourceState.highlights = [
+          ...sourceState.highlights.filter((item) => item.id !== h.id),
+          h,
+        ];
+      }
+      if (!deferHostEcho) {
+        void pushSourceToWebView();
+      }
     }
   });
+
   await pdfPage.addInitScript(() => {
+    // Simulate non-secure iPadOS WKWebView (about:blank) where crypto.randomUUID is absent.
+    Object.defineProperty(crypto, 'randomUUID', {
+      value: undefined,
+      configurable: true,
+    });
     (
       window as unknown as {
         ReactNativeWebView: { postMessage(msg: string): void };
@@ -140,51 +206,351 @@ try {
       },
     };
   });
+
   const pdfHtml = fs.readFileSync(
     path.join(import.meta.dir, '../dist/pdf.html'),
     'utf8',
   );
   await pdfPage.goto('about:blank');
   await pdfPage.setContent(pdfHtml);
-  await pdfPage.evaluate(() => {
-    (
-      window as unknown as { __ziegelReceive(msg: unknown): void }
-    ).__ziegelReceive({
+  await pdfPage.evaluate(
+    (payload) => {
+      (
+        window as unknown as { __ziegelReceive(msg: unknown): void }
+      ).__ziegelReceive(payload);
+    },
+    {
       type: 'init',
       workspaceId: 'ws-1',
       writable: true,
-      source: {
-        id: 'src-1',
-        title: 'Sample Paper',
-        type: 'article',
-        citekey: 'sample2026',
-        authors: [],
-        tags: [],
-        collectionIds: [],
-        highlights: [],
-        attachments: [
-          {
-            kind: 'pdf',
-            path: 'sources/src-1.pdf',
-            name: 'sample.pdf',
-            sha256: 'a'.repeat(64),
-          },
-        ],
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-      },
-      attachment: {
-        kind: 'pdf',
-        path: 'sources/src-1.pdf',
-        name: 'sample.pdf',
-        sha256: 'a'.repeat(64),
-      },
-    });
-  });
-  await pdfPage.locator('.textLayer').first().waitFor({ timeout: 5000 });
+      source: sourceState,
+      attachment: sourceState.attachments[0],
+    },
+  );
+
+  await pdfPage.locator('.textLayer span').first().waitFor({ timeout: 5000 });
   const text = await pdfPage.locator('.textLayer').first().textContent();
   assert.ok(text?.includes('Study design'), 'PDF text layer should render');
-  await pdfPage.close();
+
+  // 2a. Verify default Apple Pencil mode is selection highlighting (`Highlight text`).
+  const defaultToolPressed = await pdfPage
+    .locator('[aria-label="Highlight text"]')
+    .getAttribute('aria-pressed');
+  assert.equal(
+    defaultToolPressed,
+    'true',
+    'Default mode must be text selection highlighting',
+  );
+
+  // 2b. Verify Apple Pencil drag-to-highlight creates live preview and commits immediately
+  //     with zero disappearance even while host round-trip is deferred.
+  deferHostEcho = true;
+  const spanBox = await pdfPage
+    .locator('.textLayer span')
+    .first()
+    .boundingBox();
+  assert.ok(spanBox, 'First text span should have bounding box');
+
+  await pdfPage.evaluate(
+    ({ x1, x2, y }) => {
+      const target = document.querySelector('.textLayer span');
+      if (!target) throw new Error('Missing text span');
+      const fire = (type: string, clientX: number, buttons: number) =>
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 11,
+            pointerType: 'pen',
+            isPrimary: true,
+            button: 0,
+            buttons,
+            clientX,
+            clientY: y,
+          }),
+        );
+      fire('pointerdown', x1, 1);
+      fire('pointermove', (x1 + x2) / 2, 1);
+      fire('pointermove', x2, 1);
+    },
+    {
+      x1: spanBox.x + 4,
+      x2: spanBox.x + Math.min(spanBox.width - 4, 180),
+      y: spanBox.y + spanBox.height / 2,
+    },
+  );
+
+  await pdfPage.locator('.hl-preview').first().waitFor({ timeout: 2000 });
+  await pdfPage.evaluate(
+    ({ x2, y }) => {
+      const target = document.querySelector('.textLayer span');
+      if (!target) throw new Error('Missing text span');
+      target.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 11,
+          pointerType: 'pen',
+          isPrimary: true,
+          button: 0,
+          buttons: 0,
+          clientX: x2,
+          clientY: y,
+        }),
+      );
+    },
+    {
+      x2: spanBox.x + Math.min(spanBox.width - 4, 180),
+      y: spanBox.y + spanBox.height / 2,
+    },
+  );
+
+  // Immediately visible BEFORE host echoes set-source!
+  const immediateRects = await pdfPage
+    .locator('.hl-rect[data-highlight]')
+    .count();
+  assert.ok(
+    immediateRects >= 1,
+    'Text highlight must render immediately on Pencil lift before host echo',
+  );
+  assert.equal(
+    sourceState.highlights.length,
+    1,
+    'Host should receive persisted text highlight',
+  );
+  assert.ok(
+    sourceState.highlights[0].text.includes('Study'),
+    `Expected highlighted text to include "Study", got "${sourceState.highlights[0].text}"`,
+  );
+
+  // Echo host state back and confirm zero duplicates or disappearance.
+  deferHostEcho = false;
+  await pushSourceToWebView();
+  assert.equal(
+    await pdfPage.locator('.hl-rect[data-highlight]').count(),
+    immediateRects,
+    'Highlight should remain stably rendered after host echo',
+  );
+
+  // 2c. Verify native DOM text selection in `Select text` mode survives iOS touch selection collapse.
+  await pdfPage.locator('[aria-label="Select text"]').click();
+  await pdfPage.evaluate(() => {
+    const span = document.querySelector('.textLayer span');
+    const node = span?.firstChild;
+    if (!node) throw new Error('Missing text node');
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, Math.min(12, node.textContent?.length ?? 0));
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await pdfPage.locator('.selection-bar').waitFor({ timeout: 2000 });
+  // Simulate iOS collapsing selection right before click lands on swatch!
+  await pdfPage.evaluate(() => {
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await pdfPage
+    .locator('.selection-bar [aria-label="Highlight in sage"]')
+    .click();
+  assert.equal(
+    sourceState.highlights.length,
+    2,
+    'Native selection highlight should succeed even when selection collapses on tap',
+  );
+  assert.equal(sourceState.highlights[1].color, 'sage');
+  assert.ok(
+    (await pdfPage
+      .locator('.hl-rect[data-highlight][data-color="sage"]')
+      .count()) >= 1,
+    'Sage selection highlight should render in DOM',
+  );
+
+  // 2d. Verify freehand Pen stroke stays visible immediately on Pencil lift (zero disappearance)
+  //     and renders as crisp vector SVG (not a low-res raster ink canvas).
+  await pdfPage.locator('[aria-label="Pen"]').click();
+  deferHostEcho = true;
+  const pageBox = await pdfPage.locator('.surface').first().boundingBox();
+  assert.ok(pageBox, 'Page surface should have bounding box');
+
+  await pdfPage.evaluate(
+    ({ x, y }) => {
+      const surface = document.querySelector('.surface');
+      if (!surface) throw new Error('Missing surface');
+      const fire = (
+        type: string,
+        clientX: number,
+        clientY: number,
+        buttons: number,
+      ) =>
+        surface.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 22,
+            pointerType: 'pen',
+            isPrimary: true,
+            button: 0,
+            buttons,
+            clientX,
+            clientY,
+          }),
+        );
+      fire('pointerdown', x, y, 1);
+      fire('pointermove', x + 40, y + 18, 1);
+      fire('pointermove', x + 90, y + 26, 1);
+      fire('pointerup', x + 120, y + 30, 0);
+    },
+    { x: pageBox.x + 80, y: pageBox.y + 240 },
+  );
+
+  assert.equal(
+    await pdfPage.locator('canvas.ink').count(),
+    0,
+    'Legacy blurry raster ink canvas must not be used',
+  );
+  const immediateInkStrokes = await pdfPage
+    .locator('.ink-layer g[data-highlight] path.ink-stroke')
+    .count();
+  assert.equal(
+    immediateInkStrokes,
+    1,
+    'Pen stroke must stay immediately visible as crisp SVG after Pencil lift before host echo',
+  );
+  const penPath = await pdfPage
+    .locator('.ink-layer g[data-highlight] path.ink-stroke')
+    .first()
+    .getAttribute('d');
+  assert.ok(
+    penPath?.startsWith('M ') && penPath.length > 10,
+    'SVG pen stroke path should be populated',
+  );
+
+  deferHostEcho = false;
+  await pushSourceToWebView();
+  assert.equal(
+    await pdfPage
+      .locator('.ink-layer g[data-highlight] path.ink-stroke')
+      .count(),
+    1,
+    'Pen stroke should persist cleanly after host echo',
+  );
+
+  // 2e. Verify Eraser scrubs away the pen stroke immediately.
+  await pdfPage.locator('[aria-label="Stroke eraser"]').click();
+  await pdfPage.evaluate(
+    ({ x, y }) => {
+      const surface = document.querySelector('.surface');
+      if (!surface) throw new Error('Missing surface');
+      const fire = (
+        type: string,
+        clientX: number,
+        clientY: number,
+        buttons: number,
+      ) =>
+        surface.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 33,
+            pointerType: 'pen',
+            isPrimary: true,
+            button: 0,
+            buttons,
+            clientX,
+            clientY,
+          }),
+        );
+      fire('pointerdown', x, y, 1);
+      fire('pointermove', x + 50, y + 20, 1);
+      fire('pointerup', x + 50, y + 20, 0);
+    },
+    { x: pageBox.x + 80, y: pageBox.y + 240 },
+  );
+  assert.equal(
+    await pdfPage
+      .locator('.ink-layer g[data-highlight] path.ink-stroke')
+      .count(),
+    0,
+    'Eraser should immediately remove the pen stroke',
+  );
+
+  // 2f. Verify Undo restores the erased pen stroke immediately.
+  await pdfPage.locator('[aria-label="Undo"]').click();
+  assert.equal(
+    await pdfPage
+      .locator('.ink-layer g[data-highlight] path.ink-stroke')
+      .count(),
+    1,
+    'Undo should restore the erased pen stroke',
+  );
+
+  // 2g. Verify high-DPR rendering at 100% AND crisp high-DPR detail tile at deep zoom (300%)
+  //     with zero canvas blanking during zoom.
+  await pdfPage.waitForFunction(() => {
+    const c = document.querySelector(
+      '.paper-canvas',
+    ) as HTMLCanvasElement | null;
+    return Boolean(c && c.width > 1000);
+  });
+  const baseCanvas100 = await pdfPage.evaluate(() => {
+    const c = document.querySelector('.paper-canvas') as HTMLCanvasElement;
+    return {
+      width: c.width,
+      height: c.height,
+      cssWidth: c.getBoundingClientRect().width,
+    };
+  });
+  assert.ok(
+    baseCanvas100.width >= baseCanvas100.cssWidth * 1.9,
+    `Expected full 2x Retina backing store at 100% zoom, got ${baseCanvas100.width}px for ${baseCanvas100.cssWidth}px CSS`,
+  );
+
+  // Zoom in to 300% (1 -> 1.25 -> 1.5 -> 2 -> 2.5 -> 3)
+  for (let i = 0; i < 5; i++) {
+    await pdfPage.locator('[aria-label="Zoom in"]').click();
+  }
+  const zoomText = await pdfPage.locator('.zoom-readout').textContent();
+  assert.equal(zoomText?.trim(), '300%');
+
+  // Canvas must NOT have been blanked to 0x0 on zoom.
+  const midZoomWidth = await pdfPage.evaluate(() => {
+    const c = document.querySelector('.paper-canvas') as HTMLCanvasElement;
+    return c.width;
+  });
+  assert.ok(
+    midZoomWidth > 0,
+    'Double-buffered paper canvas must stay painted while zooming',
+  );
+
+  // Wait for settled high-DPR viewport detail tile at 300% zoom.
+  await pdfPage.waitForFunction(
+    () => {
+      const tile = document.querySelector(
+        '.tile-canvas',
+      ) as HTMLCanvasElement | null;
+      return Boolean(
+        tile && getComputedStyle(tile).display === 'block' && tile.width > 1000,
+      );
+    },
+    { timeout: 5000 },
+  );
+
+  assert.equal(
+    ensureCount,
+    1,
+    `PDF document must not reload on set-source / highlight updates (ensure called ${ensureCount} times)`,
+  );
+
+  assert.deepEqual(
+    pdfErrors,
+    [],
+    `Unexpected page errors in PDF WebView: ${pdfErrors.join('; ')}`,
+  );
+
+  await pdfContext.close();
 } finally {
   await browser.close();
 }

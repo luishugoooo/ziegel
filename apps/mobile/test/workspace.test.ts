@@ -19,7 +19,22 @@ import {
 import type { Device, Row } from '../src/api';
 import { EditorBridge } from '../src/workspace/editorBridge';
 import { pinnedSources, Workspace } from '../src/workspace/workspace';
-import { appendInkPoint, hit, rotate, turnRect } from '../workspace/geometry';
+import {
+  appendInkPoint,
+  highlightLineRects,
+  hit,
+  randomId,
+  rotate,
+  simplifyFreehandPoints,
+  strokeSvgPath,
+  strokesBoundingRect,
+  turnRect,
+} from '../workspace/geometry';
+import {
+  buildVisualLines,
+  findTargetLine,
+  type RunBox,
+} from '../workspace/pdf-selection';
 
 async function until(check: () => boolean) {
   const start = Date.now();
@@ -883,6 +898,97 @@ test('canvas notes create, edit, embed highlights, rollback invalid ops, and sur
   expect(loaded?.items).toHaveLength(1);
   expect(loaded?.items[0].highlightId).toBe(highlight.id);
   restored.close();
+});
+
+test('randomId generates valid UUID v4 even when crypto.randomUUID is unavailable', () => {
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  expect(randomId()).toMatch(uuidPattern);
+
+  const original = crypto.randomUUID;
+  Object.defineProperty(crypto, 'randomUUID', {
+    value: undefined,
+    configurable: true,
+  });
+  try {
+    const a = randomId();
+    const b = randomId();
+    expect(a).toMatch(uuidPattern);
+    expect(b).toMatch(uuidPattern);
+    expect(a).not.toBe(b);
+  } finally {
+    Object.defineProperty(crypto, 'randomUUID', {
+      value: original,
+      configurable: true,
+    });
+  }
+});
+
+test('vector stroke simplification, SVG paths, bounds, and line rect merging produce valid PDF anchors', () => {
+  const dense = Array.from({ length: 20 }, (_, i) => ({
+    x: 0.1 + i * 0.02,
+    y: 0.2 + (i === 10 ? 0.05 : 0),
+  }));
+  const simplified = simplifyFreehandPoints(dense, 0.002, 1.3);
+  expect(simplified.length).toBeLessThan(dense.length);
+  expect(simplified[0]).toEqual({ x: 0.1, y: 0.2 });
+  expect(simplified.at(-1)).toEqual({ x: 0.48, y: 0.2 });
+
+  const path = strokeSvgPath(simplified, 0, 612, 792);
+  expect(path.startsWith('M ')).toBe(true);
+  expect(path).toContain(' Q ');
+
+  const bounds = strokesBoundingRect(
+    [{ style: 'pen', width: 0.0035, points: simplified }],
+    792 / 612,
+  );
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(1);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(1);
+
+  const merged = highlightLineRects(
+    [
+      { x: 0.1, y: 0.2, width: 0.15, height: 0.02 },
+      { x: 0.25, y: 0.201, width: 0.2, height: 0.019 },
+      { x: 0.1, y: 0.25, width: 0.3, height: 0.02 },
+    ],
+    1.3,
+  );
+  expect(merged).toHaveLength(2);
+  expect(merged[0].width).toBeCloseTo(0.35, 3);
+});
+
+test('visual line selection keeps drags within a column on multi-column layouts', () => {
+  const run = (
+    left: number,
+    right: number,
+    top: number,
+    bottom: number,
+  ): RunBox => ({
+    hitTarget: true,
+    orientation: 'horizontal',
+    ascending: true,
+    left,
+    right,
+    top,
+    bottom,
+    breakBefore: false,
+  });
+  const lines = buildVisualLines([
+    run(20, 200, 100, 116),
+    run(20, 180, 122, 138),
+    run(280, 460, 100, 116),
+    run(280, 460, 122, 138),
+  ]);
+  expect(lines).toHaveLength(4);
+  const leftLine = findTargetLine(lines, 100, 108, 'horizontal');
+  expect(leftLine?.inlineStart).toBe(20);
+  const rightLine = findTargetLine(lines, 350, 108, 'horizontal');
+  expect(rightLine?.inlineStart).toBe(280);
+  // Staying in left column near gap does not jump into right column.
+  const stayLeft = findTargetLine(lines, 215, 108, 'horizontal', leftLine);
+  expect(stayLeft?.inlineStart).toBe(20);
 });
 
 test('crossing WebView and remote edits retain UTF-16 offsets and converge', () => {
