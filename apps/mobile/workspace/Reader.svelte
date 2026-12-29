@@ -17,21 +17,19 @@
     type SourceItem,
   } from '@ziegel/shared';
   import {
-    AlignLeft,
-    Brush,
-    ChevronLeft,
-    ChevronRight,
+    ChevronDown,
+    ChevronUp,
     Copy,
     Eraser,
-    Fingerprint,
-    Hand,
-    Highlighter,
-    MessageSquare,
+    ListTree,
+    MessageSquarePlus,
     Minus,
-    PenLine,
+    Pen,
     Plus,
+    Pointer,
     Redo2,
     Search,
+    TextCursor,
     Undo2,
     X,
   } from 'lucide-svelte';
@@ -60,9 +58,11 @@
     type SelectionExtract,
     type TextPosition,
   } from './pdf-selection';
+  import FreehandHighlighterIcon from './FreehandHighlighterIcon.svelte';
   import type { Mode } from './Page.svelte';
   import Page from './Page.svelte';
   import Swatches from './Swatches.svelte';
+  import TextHighlightIcon from './TextHighlightIcon.svelte';
   import Tool from './Tool.svelte';
 
   interface Props {
@@ -1201,7 +1201,7 @@
   <div class="bar row topbar">
     <Tool
       label="Outline and annotations"
-      icon={AlignLeft}
+      icon={ListTree}
       active={panel === 'List'}
       onclick={() => toggle('List')}
     />
@@ -1260,13 +1260,13 @@
       </small>
       <Tool
         label="Previous match"
-        icon={ChevronLeft}
+        icon={ChevronUp}
         disabled={!hits.length}
         onclick={() => go(hits.findLast((n) => n < current) ?? hits[hits.length - 1])}
       />
       <Tool
         label="Next match"
-        icon={ChevronRight}
+        icon={ChevronDown}
         disabled={!hits.length}
         onclick={() => go(hits.find((n) => n > current) ?? hits[0])}
       />
@@ -1419,7 +1419,7 @@
       </button>
       <Tool
         label="Comment on selection"
-        icon={MessageSquare}
+        icon={MessageSquarePlus}
         onclick={() => {
           if (quote) add(quote.anchor, quote.text, true);
         }}
@@ -1436,14 +1436,14 @@
 
   {#if writable}
     <div class="bar row tools">
-      {#each [['text-highlight', Highlighter, 'Highlight text'], ['select', Hand, 'Select text'], ['highlighter', Brush, 'Freehand highlighter'], ['pen', PenLine, 'Pen'], ['eraser', Eraser, 'Stroke eraser']] as const as [m, icon, label] (m)}
+      {#each [['select', TextCursor, 'Select text'], ['text-highlight', TextHighlightIcon, 'Highlight text'], ['highlighter', FreehandHighlighterIcon, 'Freehand highlighter'], ['pen', Pen, 'Pen'], ['eraser', Eraser, 'Stroke eraser']] as const as [m, icon, label] (m)}
         <Tool {icon} {label} active={mode === m} onclick={() => chooseMode(m)} />
       {/each}
       <span class="sep" aria-hidden="true"></span>
       <Swatches {color} choose={(c) => (color = c)} />
       {#if isFreehandTool}
         <Tool
-          icon={Fingerprint}
+          icon={Pointer}
           label="Draw with finger"
           active={finger}
           onclick={() => (finger = !finger)}

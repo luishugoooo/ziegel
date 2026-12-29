@@ -514,7 +514,7 @@ export function AnnotationSheet({
             ]}
           >
             <Icon
-              name={item.kind === 'canvas' ? 'pencil.tip' : 'doc.text'}
+              name={item.kind === 'canvas' ? 'scribble.variable' : 'note.text'}
               size={15}
               color={theme.primary}
             />
@@ -556,7 +556,9 @@ export function AnnotationSheet({
                   ]}
                 >
                   <Icon
-                    name={item.kind === 'canvas' ? 'pencil.tip' : 'doc.text'}
+                    name={
+                      item.kind === 'canvas' ? 'scribble.variable' : 'note.text'
+                    }
                     size={13}
                     color={active ? theme.primary : theme.mutedForeground}
                   />

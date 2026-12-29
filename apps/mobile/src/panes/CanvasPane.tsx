@@ -24,7 +24,7 @@ import {
   type ZiegelCanvasViewHandle,
 } from '../../modules/ziegel-canvas';
 import type { Jump } from '../api';
-import { Icon } from '../components/Icon';
+import { Icon, type IconName } from '../components/Icon';
 import { IconButton } from '../components/Ui';
 import { useTheme } from '../theme';
 import {
@@ -50,6 +50,13 @@ const paperLabels: Record<CanvasPaper, string> = {
   ruled: 'Ruled',
   grid: 'Grid',
   plain: 'Plain',
+};
+
+const paperIcons: Record<CanvasPaper, IconName> = {
+  dots: 'circle.grid.3x3',
+  ruled: 'text.justify',
+  grid: 'squareshape.split.3x3',
+  plain: 'squareshape',
 };
 
 export const CanvasPane = memo(function CanvasPane({
@@ -339,7 +346,11 @@ export const CanvasPane = memo(function CanvasPane({
                 },
               ]}
             >
-              <Icon name="square.grid.2x2" size={14} color={theme.foreground} />
+              <Icon
+                name={paperIcons[canvasFile.paper]}
+                size={14}
+                color={theme.foreground}
+              />
               <Text style={[styles.paperText, { color: theme.foreground }]}>
                 {paperLabels[canvasFile.paper]}
               </Text>

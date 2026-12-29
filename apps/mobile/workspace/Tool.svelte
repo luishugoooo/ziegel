@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { X } from 'lucide-svelte';
+  import type { Component } from 'svelte';
   let {
     icon: Icon,
     label,
@@ -7,7 +8,7 @@
     onclick,
     disabled,
   }: {
-    icon: typeof X;
+    icon: typeof X | Component<{ size?: number; strokeWidth?: number }>;
     label: string;
     active?: boolean;
     onclick: () => void;
@@ -16,5 +17,5 @@
 </script>
 
 <button type="button" class="tool" aria-label={label} title={label} aria-pressed={active} {disabled} {onclick}>
-  <Icon size={20} strokeWidth={1.7} />
+  <Icon size={19} strokeWidth={1.75} />
 </button>

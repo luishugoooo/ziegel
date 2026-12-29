@@ -6,21 +6,28 @@ const SymbolView = getZiegelSymbolView();
 export type IconName =
   | 'chevron.left'
   | 'chevron.right'
-  | 'arrow.left'
+  | 'chevron.down'
   | 'sidebar.left'
   | 'book'
-  | 'doc.text'
-  | 'pencil.tip'
+  | 'book.closed'
+  | 'globe'
+  | 'doc'
+  | 'note.text'
+  | 'note.text.badge.plus'
+  | 'scribble.variable'
+  | 'pencil.tip.crop.circle.badge.plus'
   | 'plus'
   | 'folder.badge.plus'
   | 'doc.badge.plus'
-  | 'text.badge.plus'
-  | 'pin'
-  | 'pin.slash'
+  | 'arrow.down.circle'
+  | 'arrow.down.circle.fill'
   | 'info.circle'
   | 'arrow.uturn.backward'
   | 'arrow.uturn.forward'
-  | 'square.grid.2x2'
+  | 'circle.grid.3x3'
+  | 'text.justify'
+  | 'squareshape.split.3x3'
+  | 'squareshape'
   | 'eye'
   | 'chevron.left.forwardslash.chevron.right'
   | 'xmark'
@@ -28,28 +35,33 @@ export type IconName =
   | 'cloud'
   | 'folder'
   | 'magnifyingglass'
-  | 'icloud.and.arrow.down'
-  | 'checkmark'
-  | 'chevron.down';
+  | 'checkmark';
 
 const fallbackGlyphs: Record<IconName, string> = {
   'chevron.left': '‹',
   'chevron.right': '›',
-  'arrow.left': '←',
+  'chevron.down': '▾',
   'sidebar.left': '◧',
   book: '📖',
-  'doc.text': '📄',
-  'pencil.tip': '✎',
+  'book.closed': '📕',
+  globe: '🌐',
+  doc: '📄',
+  'note.text': '📝',
+  'note.text.badge.plus': '+📝',
+  'scribble.variable': '〰',
+  'pencil.tip.crop.circle.badge.plus': '+✎',
   plus: '+',
   'folder.badge.plus': '+📁',
   'doc.badge.plus': '+📄',
-  'text.badge.plus': '+📝',
-  pin: '📌',
-  'pin.slash': '✕',
+  'arrow.down.circle': '↓',
+  'arrow.down.circle.fill': '⬇',
   'info.circle': 'ⓘ',
   'arrow.uturn.backward': '↶',
   'arrow.uturn.forward': '↷',
-  'square.grid.2x2': '⊞',
+  'circle.grid.3x3': '⋮⋮⋮',
+  'text.justify': '☰',
+  'squareshape.split.3x3': '⊞',
+  squareshape: '□',
   eye: '◉',
   'chevron.left.forwardslash.chevron.right': '</>',
   xmark: '✕',
@@ -57,9 +69,22 @@ const fallbackGlyphs: Record<IconName, string> = {
   cloud: '☁',
   folder: '▤',
   magnifyingglass: '⌕',
-  'icloud.and.arrow.down': '↓',
   checkmark: '✓',
-  'chevron.down': '▾',
+};
+
+const widthFactors: Partial<Record<IconName, number>> = {
+  'chevron.left': 0.9,
+  'chevron.right': 0.9,
+  'chevron.down': 1.15,
+  checkmark: 1.15,
+  'folder.badge.plus': 1.55,
+  eye: 1.55,
+  'chevron.left.forwardslash.chevron.right': 1.7,
+};
+
+const heightFactors: Partial<Record<IconName, number>> = {
+  checkmark: 1.15,
+  'chevron.down': 1.15,
 };
 
 export function Icon({
@@ -74,13 +99,15 @@ export function Icon({
   weight?: 'light' | 'regular' | 'medium' | 'semibold' | 'bold';
 }) {
   if (SymbolView) {
+    const width = Math.ceil(size * (widthFactors[name] ?? 1.42));
+    const height = Math.ceil(size * (heightFactors[name] ?? 1.42));
     return (
       <SymbolView
         name={name}
         size={size}
         weight={weight}
         tintColor={color}
-        style={{ width: size + 2, height: size + 2 }}
+        style={{ width, height }}
       />
     );
   }
