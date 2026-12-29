@@ -20,6 +20,13 @@ export interface EditorOptions extends Omit<EditorViewConfig, 'state'> {
   bottomInset?: (view: EditorView) => number;
 }
 
+export function editorSearch(top = false) {
+  return search({
+    top,
+    scrollToMatch: (range) => EditorView.scrollIntoView(range, { y: 'center' }),
+  });
+}
+
 export function mountEditor(
   options: EditorOptions,
   language: Extension,
@@ -57,7 +64,7 @@ export function mountEditor(
       indentOnInput(),
       bracketMatching(),
       highlightSelectionMatches(),
-      search({ top: searchAtTop }),
+      editorSearch(searchAtTop),
       EditorView.lineWrapping,
       language,
       editorTheme,
