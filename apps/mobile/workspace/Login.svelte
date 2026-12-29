@@ -25,7 +25,8 @@
       const data = new FormData(e.currentTarget),
         email = String(data.get('email')).trim();
       try {
-        if (sent) done(await device.login(email, String(data.get('code'))));
+        if (sent)
+          done(await device.login(email, String(data.get('code')).trim()));
         else {
           await device.code(email);
           sent = true;
@@ -48,7 +49,7 @@
           name="code"
           required
           inputmode="numeric"
-          pattern="[0-9]{6}"
+          pattern={'\\s*[0-9]{6}\\s*'}
           autocomplete="one-time-code"
         />
       </label>

@@ -14,7 +14,7 @@ public final class ZiegelPencilModule: Module {
       }
     }
 
-    OnStartObserving {
+    OnStartObserving { [weak self] in
       DispatchQueue.main.async { [weak self] in
         guard let self, let view = self.appContext?.utilities?.currentViewController()?.view else { return }
         self.handler.attach(to: view) { [weak self] action in
@@ -22,7 +22,7 @@ public final class ZiegelPencilModule: Module {
         }
       }
     }
-    OnStopObserving {
+    OnStopObserving { [weak self] in
       DispatchQueue.main.async { [weak self] in
         self?.handler.detach()
       }

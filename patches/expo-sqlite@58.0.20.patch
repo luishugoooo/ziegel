@@ -1,0 +1,220 @@
+diff --git a/Package.swift b/Package.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e3f25e586e4a4aeaba862404f179d87356dcd1f
+--- /dev/null
++++ b/Package.swift
+@@ -0,0 +1,51 @@
++// swift-tools-version: 6.2
++import PackageDescription
++
++let sqliteDefines: [CSetting] = [
++  .define("HAVE_USLEEP", to: "1"),
++  .define("SQLITE_ENABLE_LOCKING_STYLE", to: "0"),
++  .define("SQLITE_ENABLE_BYTECODE_VTAB", to: "1"),
++  .define("SQLITE_TEMP_STORE", to: "2"),
++  .define("SQLITE_ENABLE_SESSION", to: "1"),
++  .define("SQLITE_ENABLE_PREUPDATE_HOOK", to: "1"),
++  .define("SQLITE_ENABLE_MATH_FUNCTIONS", to: "1"),
++  .define("SQLITE_ENABLE_API_ARMOR", to: "1"),
++  .define("SQLITE_ENABLE_FTS4", to: "1"),
++  .define("SQLITE_ENABLE_FTS3_PARENTHESIS", to: "1"),
++  .define("SQLITE_ENABLE_FTS5", to: "1")
++]
++
++let package = Package(
++  name: "expo-sqlite",
++  platforms: [
++    .iOS("16.4")
++  ],
++  products: [
++    .library(name: "ExpoSQLite", targets: ["ExpoSQLite"])
++  ],
++  dependencies: [
++    .package(path: "../ExpoModulesCoreHeaders")
++  ],
++  targets: [
++    .target(
++      name: "ExpoSQLite_c",
++      path: "vendor/sqlite3",
++      publicHeadersPath: ".",
++      cSettings: sqliteDefines
++    ),
++    .target(
++      name: "ExpoSQLite",
++      dependencies: [
++        .product(name: "ExpoModulesCoreHeaders", package: "ExpoModulesCoreHeaders"),
++        "ExpoSQLite_c"
++      ],
++      path: "ios",
++      exclude: ["ExpoSQLite.podspec", "Tests", "Benchmarks", "vec.xcframework"],
++      linkerSettings: [
++        .linkedFramework("Foundation"),
++        .linkedFramework("UIKit")
++      ]
++    )
++  ],
++  swiftLanguageModes: [.v5]
++)
+diff --git a/ios/AtomicInteger.swift b/ios/AtomicInteger.swift
+index ae46eb0a0e2b4b8f38d9f76d6731d0753e811f06..7a2aa6e221b56f8f22f96a951e20b5fe216162b4 100644
+--- a/ios/AtomicInteger.swift
++++ b/ios/AtomicInteger.swift
+@@ -1,3 +1,4 @@
++import Foundation
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ internal final class AtomicInteger {
+diff --git a/ios/NativeDatabase.swift b/ios/NativeDatabase.swift
+index d413d74bf66d8a4b88a66f8bff116bf8d0ae3f08..41fe61dca7374c34eb6514a5efb697778efd3c35 100644
+--- a/ios/NativeDatabase.swift
++++ b/ios/NativeDatabase.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ // `@unchecked Sendable`: the `@JS(.concurrent)` members send `self` off the JavaScript thread, which
+ // Swift 6 mode allows only for a `Sendable` shared object.
+diff --git a/ios/NativeSession.swift b/ios/NativeSession.swift
+index 5e26d7a4f5c5962f785d6d4e415c6ae7482fd2c7..9ef92f9e1555ee15b817e3a1f6731cc74dd9f808 100644
+--- a/ios/NativeSession.swift
++++ b/ios/NativeSession.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ // `@unchecked Sendable`: the `@JS(.concurrent)` members send `self` off the JavaScript thread, which
+ // Swift 6 mode allows only for a `Sendable` shared object.
+diff --git a/ios/NativeStatement.swift b/ios/NativeStatement.swift
+index 2d132bb2188249351a06249b497ff68687406524..f84d737020624f040ab08880f5b2cbb8681ef339 100644
+--- a/ios/NativeStatement.swift
++++ b/ios/NativeStatement.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ // `@unchecked Sendable`: the `@JS(.concurrent)` members send `self` off the JavaScript thread, which
+ // Swift 6 mode allows only for a `Sendable` shared object.
+diff --git a/ios/SQLiteBindValue.swift b/ios/SQLiteBindValue.swift
+index 0ea4692a5f7917f26182362fe3db14a1d8d41649..8429c605eb5a0c22c3cdf41450e8cab0fc82621f 100644
+--- a/ios/SQLiteBindValue.swift
++++ b/ios/SQLiteBindValue.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ /// A bind parameter as it comes from JavaScript: `number | string | boolean | bigint | ArrayBuffer`.
+ /// `null` arrives as `nil` of the optional around it.
+diff --git a/ios/SQLiteColumnValue.swift b/ios/SQLiteColumnValue.swift
+index 8313cef8433dcb575963eeb4cba39b8f82a88f53..c3af0cb8d30a7e4eb399650d102d351cdaf7f7a7 100644
+--- a/ios/SQLiteColumnValue.swift
++++ b/ios/SQLiteColumnValue.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ /// A column value as it goes to JavaScript: `number | string | ArrayBuffer`. `NULL` goes as `nil` of
+ /// the optional around it.
+diff --git a/ios/SQLiteModule.swift b/ios/SQLiteModule.swift
+index bdb90ef61b5ae7b47a10c9fd961e666749e5c9b1..598bcc43896db08275a28c4c2ba20a50876a9322 100644
+--- a/ios/SQLiteModule.swift
++++ b/ios/SQLiteModule.swift
+@@ -1,6 +1,9 @@
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ import ExpoModulesCore
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ 
+ private let MEMORY_DB_NAME = ":memory:"
+ 
+diff --git a/ios/SQLiteResult.swift b/ios/SQLiteResult.swift
+index adf043122e5dd7a4fbebf081c5d594a09bf8ba02..7190de48128eb2363a3656fc5603adcb6c7da183 100644
+--- a/ios/SQLiteResult.swift
++++ b/ios/SQLiteResult.swift
+@@ -1,3 +1,6 @@
++#if canImport(ExpoSQLite_c)
++import ExpoSQLite_c
++#endif
+ // Copyright 2026-present 650 Industries. All rights reserved.
+ 
+ // Capture a statement's error while SQLite's recursive connection mutex still protects it.
+diff --git a/ios/URL+FilePath.swift b/ios/URL+FilePath.swift
+index f0569bc33f6b093caf1768ae2fe36e6aa13cfca8..831b0728f9cbf68c7643bd88275e7c94790b5a70 100644
+--- a/ios/URL+FilePath.swift
++++ b/ios/URL+FilePath.swift
+@@ -1,3 +1,4 @@
++import Foundation
+ // Copyright 2015-present 650 Industries. All rights reserved.
+ 
+ internal extension URL {
+diff --git a/vendor/sqlite3/ExpoSQLiteC.h b/vendor/sqlite3/ExpoSQLiteC.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..52b683b08d9779fb0d5abccb63eb01b8dad5bd93
+--- /dev/null
++++ b/vendor/sqlite3/ExpoSQLiteC.h
+@@ -0,0 +1,34 @@
++#ifndef HAVE_USLEEP
++#define HAVE_USLEEP 1
++#endif
++#ifndef SQLITE_ENABLE_LOCKING_STYLE
++#define SQLITE_ENABLE_LOCKING_STYLE 0
++#endif
++#ifndef SQLITE_ENABLE_BYTECODE_VTAB
++#define SQLITE_ENABLE_BYTECODE_VTAB 1
++#endif
++#ifndef SQLITE_TEMP_STORE
++#define SQLITE_TEMP_STORE 2
++#endif
++#ifndef SQLITE_ENABLE_SESSION
++#define SQLITE_ENABLE_SESSION 1
++#endif
++#ifndef SQLITE_ENABLE_PREUPDATE_HOOK
++#define SQLITE_ENABLE_PREUPDATE_HOOK 1
++#endif
++#ifndef SQLITE_ENABLE_MATH_FUNCTIONS
++#define SQLITE_ENABLE_MATH_FUNCTIONS 1
++#endif
++#ifndef SQLITE_ENABLE_API_ARMOR
++#define SQLITE_ENABLE_API_ARMOR 1
++#endif
++#ifndef SQLITE_ENABLE_FTS4
++#define SQLITE_ENABLE_FTS4 1
++#endif
++#ifndef SQLITE_ENABLE_FTS3_PARENTHESIS
++#define SQLITE_ENABLE_FTS3_PARENTHESIS 1
++#endif
++#ifndef SQLITE_ENABLE_FTS5
++#define SQLITE_ENABLE_FTS5 1
++#endif
++#include "sqlite3.h"
+diff --git a/vendor/sqlite3/module.modulemap b/vendor/sqlite3/module.modulemap
+new file mode 100644
+index 0000000000000000000000000000000000000000..772cd1551b65a0d8a51952cbc52f033f37ccb051
+--- /dev/null
++++ b/vendor/sqlite3/module.modulemap
+@@ -0,0 +1,4 @@
++module ExpoSQLite_c {
++  header "ExpoSQLiteC.h"
++  export *
++}
