@@ -1,4 +1,10 @@
 import type { ChangeSet } from '@codemirror/state';
+import {
+  type CanvasFile,
+  type CanvasOp,
+  type CanvasPaper,
+  canvasBounds,
+} from '@ziegel/canvas';
 import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import { noteHeading, noteLinkId } from '@ziegel/editor/markdown/syntax';
 import {
@@ -6,6 +12,7 @@ import {
   assertValidHighlight,
   canEmbedHighlight,
   highlightEmbedInsertion,
+  isLegalFilenameSegment,
   type NoteSummary,
   noteFromSourceMarkdown,
   type SourceHighlight,
@@ -15,6 +22,7 @@ import {
   WORKSPACE_FORMAT_VERSION,
 } from '@ziegel/shared';
 import {
+  CanvasCrdtDoc,
   isSupportedAppSchema,
   type ManifestEntry,
   MetaCrdtDoc,
@@ -69,12 +77,25 @@ export function pinnedSources(projection: WorkspaceProjection, pins: Pin[]) {
 }
 const uid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
-type Doc = TextCrdtDoc | MetaCrdtDoc;
+type Doc = TextCrdtDoc | CanvasCrdtDoc | MetaCrdtDoc;
+export type CanvasUpdateSource = 'local' | 'remote';
+
+function sanitizeCanvasStem(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 80);
+  if (cleaned && isLegalFilenameSegment(`${cleaned}.zcanvas`)) return cleaned;
+  return 'Untitled';
+}
 
 export class Workspace {
   readonly storage: Storage;
   readonly scope: string;
   readonly notes = new Map<string, TextCrdtDoc>();
+  readonly canvases = new Map<string, CanvasCrdtDoc>();
   noteImages = new Map<string, string>();
   pageLabels = new Map<string, string[] | null>();
   setPageLabels(hash: string, labels: string[] | null) {
@@ -90,6 +111,9 @@ export class Workspace {
   private readonly noteListeners = new Set<
     (id: string, value: string) => void
   >();
+  private readonly canvasListeners = new Set<
+    (id: string, file: CanvasFile, source: CanvasUpdateSource) => void
+  >();
   private meta = new MetaCrdtDoc();
   projection?: WorkspaceProjection;
   private client?: SyncClient;
@@ -97,7 +121,30 @@ export class Workspace {
   role: WorkspaceRole;
   private loading = new Map<string, Promise<void>>();
   private noteIds = new Set<string>();
+  private canvasIds = new Set<string>();
   private activeId?: string;
+  private activeCanvasId?: string;
+  private canvasHolds = new Map<string, number>();
+  private finishingCanvases = new Set<Promise<void>>();
+  finishCanvasSession(task: Promise<void>) {
+    this.finishingCanvases.add(task);
+    void task
+      .catch((error) => this.fail(error))
+      .finally(() => this.finishingCanvases.delete(task));
+  }
+  async drainCanvasSessions() {
+    await Promise.all(this.finishingCanvases);
+    if (this.saving && !this.writeError) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = this.subscribe(() => {
+          if (!this.saving || this.writeError) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+    }
+  }
   // A text index supports search, backlinks and note titles without keeping
   // one live WASM replica per result. Populate it only for note workflows.
   private catalog = new Map<string, string>();
@@ -277,8 +324,33 @@ export class Workspace {
                 if (!this.notes.has(key)) note.free();
               }
               this.changed();
+            } else if (this.canvasIds.has(key)) {
+              const existing = this.canvases.get(key);
+              const canvas = existing ?? new CanvasCrdtDoc(key);
+              try {
+                canvas.import(snapshot);
+                if (recovery) canvas.import(recovery);
+                if (!existing)
+                  for (const entry of this.storage.pending.values())
+                    if (entry.docId === key) canvas.import(entry.payload);
+                if (
+                  key === this.activeCanvasId ||
+                  existing ||
+                  this.canvasHolds.has(key)
+                ) {
+                  this.receiveCanvas(canvas, 'remote');
+                }
+              } finally {
+                if (!this.canvases.has(key)) canvas.free();
+              }
+              this.changed();
             }
-            if (key !== this.activeId) void this.client?.unsubscribe(key);
+            if (
+              key !== this.activeId &&
+              key !== this.activeCanvasId &&
+              !this.canvasHolds.has(key)
+            )
+              void this.client?.unsubscribe(key);
             this.pumpCatalog();
           }
         },
@@ -323,6 +395,13 @@ export class Workspace {
       if (this.activeId === id) this.activeId = undefined;
       this.release(id);
     }
+    const previousCanvases = this.canvasIds;
+    this.canvasIds = new Set(this.canvasEntries.map((e) => e.docId));
+    for (const id of previousCanvases) {
+      if (this.canvasIds.has(id)) continue;
+      if (this.activeCanvasId === id) this.activeCanvasId = undefined;
+      this.releaseCanvas(id);
+    }
     if (this.catalogRequested) {
       for (const id of this.noteIds) if (!previous.has(id)) this.queued.add(id);
       this.pumpCatalog();
@@ -340,6 +419,32 @@ export class Workspace {
           e.path.endsWith('.md'),
       ) ?? []
     );
+  }
+  get canvasEntries() {
+    return (
+      this.projection?.entries.filter(
+        (e) =>
+          e.kind === 'canvas' &&
+          e.path.startsWith('notes/') &&
+          e.path.toLowerCase().endsWith('.zcanvas'),
+      ) ?? []
+    );
+  }
+  get allNoteEntries() {
+    return [...this.noteEntries, ...this.canvasEntries].sort((a, b) =>
+      this.entryTitle(a).localeCompare(this.entryTitle(b)),
+    );
+  }
+  isCanvas(docId: string) {
+    return this.canvasIds.has(docId);
+  }
+  canvasTitle({ name }: Pick<ManifestEntry, 'name'>) {
+    return name.replace(/\.zcanvas$/i, '');
+  }
+  entryTitle(entry: ManifestEntry) {
+    return entry.kind === 'canvas'
+      ? this.canvasTitle(entry)
+      : this.noteTitle(entry);
   }
   noteTitle({ docId, name }: ManifestEntry) {
     return this.noteHeaders.get(docId)?.title || name.replace(/\.md$/, '');
@@ -380,6 +485,26 @@ export class Workspace {
     };
     this.noteListeners.add(listener);
     return () => this.noteListeners.delete(listener);
+  }
+  private receiveCanvas(doc: CanvasCrdtDoc, source: CanvasUpdateSource) {
+    this.canvases.set(doc.docId, doc);
+    const file = doc.toCanvasFile();
+    for (const listener of this.canvasListeners)
+      listener(doc.docId, file, source);
+  }
+  watchCanvas(
+    id: string,
+    update: (file: CanvasFile, source: CanvasUpdateSource) => void,
+  ) {
+    const listener = (
+      key: string,
+      file: CanvasFile,
+      source: CanvasUpdateSource,
+    ) => {
+      if (key === id) update(file, source);
+    };
+    this.canvasListeners.add(listener);
+    return () => this.canvasListeners.delete(listener);
   }
   noteText(id: string) {
     return this.catalog.get(id);
@@ -450,6 +575,76 @@ export class Workspace {
     this.activeId = undefined;
     this.release(id);
   }
+  async openCanvas(id: string) {
+    if (this.closed || !this.canvasIds.has(id))
+      throw new Error('Canvas unavailable.');
+    if (this.activeCanvasId && this.activeCanvasId !== id)
+      this.releaseCanvas(this.activeCanvasId);
+    this.activeCanvasId = id;
+    await this.loadCanvas(id);
+    if (this.closed || this.activeCanvasId !== id) return;
+    await this.client?.subscribe(id, { priority: true });
+    this.changed();
+  }
+  closeCanvas(id: string) {
+    if (this.activeCanvasId !== id) return;
+    this.activeCanvasId = undefined;
+    this.releaseCanvas(id);
+  }
+  // Native teardown and background embeds can outlive the active pane.
+  holdCanvas(id: string) {
+    this.canvasHolds.set(id, (this.canvasHolds.get(id) ?? 0) + 1);
+    return () => {
+      const remaining = (this.canvasHolds.get(id) ?? 1) - 1;
+      if (remaining > 0) this.canvasHolds.set(id, remaining);
+      else {
+        this.canvasHolds.delete(id);
+        if (id !== this.activeCanvasId) this.releaseCanvas(id);
+      }
+    };
+  }
+  private releaseCanvas(id: string) {
+    if (this.canvasHolds.has(id) && this.canvasIds.has(id)) return;
+    if (!this.closed) void this.client?.unsubscribe(id);
+    if (this.saving && this.canvasIds.has(id)) return;
+    this.canvases.get(id)?.free();
+    this.canvases.delete(id);
+    this.tails.delete(id);
+  }
+  private loadCanvas(id: string): Promise<void> {
+    if (this.canvases.has(id)) return Promise.resolve();
+    const key = `canvas:${id}`;
+    const existing = this.loading.get(key);
+    if (existing) return existing;
+    const pending = this.restoreCanvas(id).finally(() =>
+      this.loading.delete(key),
+    );
+    this.loading.set(key, pending);
+    return pending;
+  }
+  private async restoreCanvas(id: string, retain = false) {
+    const [record, tail] = await Promise.all([
+      this.storage.loadDocument(this.ref.id, id),
+      this.session ? [] : this.storage.loadTail(id),
+    ]);
+    if (this.closed || !this.canvasIds.has(id) || this.canvases.has(id)) return;
+    if (
+      !record &&
+      ![...this.storage.pending.values()].some((e) => e.docId === id)
+    )
+      return;
+    const doc = new CanvasCrdtDoc(id);
+    try {
+      this.restore(doc, record);
+      for (const update of tail) doc.import(update);
+      if (retain || this.activeCanvasId === id) {
+        this.tails.set(id, tail);
+        this.receiveCanvas(doc, 'remote');
+      }
+    } finally {
+      if (!this.canvases.has(id)) doc.free();
+    }
+  }
   private release(id: string) {
     if (!this.closed) void this.client?.unsubscribe(id);
     if (this.saving && this.noteIds.has(id)) return;
@@ -493,7 +688,8 @@ export class Workspace {
     this.changed();
   }
   close() {
-    if (this.saving) throw new Error('Wait for local changes to save.');
+    if (this.saving || this.canvasHolds.size)
+      throw new Error('Wait for local changes to save.');
     this.closed = true;
     this.client?.stop();
     this.catalog.clear();
@@ -501,6 +697,8 @@ export class Workspace {
     this.meta.free();
     for (const note of this.notes.values()) note.free();
     this.notes.clear();
+    for (const canvas of this.canvases.values()) canvas.free();
+    this.canvases.clear();
   }
   private preference(key: string, value: string) {
     void this.device
@@ -584,9 +782,12 @@ export class Workspace {
       this.writeError = `Changes unsaved. Tap to retry. ${String(error)}`;
     } finally {
       this.writing = false;
-      if (!this.saving)
+      if (!this.saving) {
         for (const id of this.notes.keys())
           if (id !== this.activeId) this.release(id);
+        for (const id of this.canvases.keys())
+          if (id !== this.activeCanvasId) this.releaseCanvas(id);
+      }
       this.changed();
     }
   }
@@ -634,7 +835,10 @@ export class Workspace {
           });
         }
         this.pendingUpdates.push(...batch);
-      } else if (docs.length === 1 && docs[0] instanceof TextCrdtDoc) {
+      } else if (
+        docs.length === 1 &&
+        (docs[0] instanceof TextCrdtDoc || docs[0] instanceof CanvasCrdtDoc)
+      ) {
         const doc = docs[0],
           id = doc.docId;
         const tail = [
@@ -679,14 +883,18 @@ export class Workspace {
       // Only reconstruct on failure. Forking at the pre-edit version preserves
       // earlier queued changes and removes the rejected ops from the log.
       for (const [i, doc] of docs.entries()) {
-        // A newly created note hasn't been published and can just be discarded.
+        // A newly created document hasn't been published and can just be discarded.
         if (doc instanceof TextCrdtDoc && !this.notes.has(doc.docId)) continue;
+        if (doc instanceof CanvasCrdtDoc && !this.canvases.has(doc.docId))
+          continue;
         const before = doc.loro.forkAt(doc.loro.vvToFrontiers(versions[i]));
         try {
           const restored =
             doc instanceof MetaCrdtDoc
               ? new MetaCrdtDoc()
-              : new TextCrdtDoc(doc.docId);
+              : doc instanceof CanvasCrdtDoc
+                ? new CanvasCrdtDoc(doc.docId)
+                : new TextCrdtDoc(doc.docId);
           try {
             restored.loro.import(before.export({ mode: 'snapshot' }));
           } catch (restoreError) {
@@ -694,7 +902,10 @@ export class Workspace {
             throw restoreError;
           }
           if (restored instanceof MetaCrdtDoc) this.meta = restored;
-          else this.notes.set(doc.docId, restored);
+          else if (restored instanceof CanvasCrdtDoc) {
+            this.canvases.set(doc.docId, restored);
+            this.receiveCanvas(restored, 'remote');
+          } else this.notes.set(doc.docId, restored);
           doc.free();
         } finally {
           before.free();
@@ -847,6 +1058,125 @@ export class Workspace {
       throw error;
     }
     return doc.docId;
+  }
+  createCanvas(title: string, paper: CanvasPaper = 'dots') {
+    const doc = new CanvasCrdtDoc(uid());
+    const stem = sanitizeCanvasStem(title);
+    const taken = new Set(
+      this.canvasEntries.map((entry) => entry.name.toLowerCase()),
+    );
+    let filename = `${stem}.zcanvas`;
+    let suffix = 2;
+    while (taken.has(filename.toLowerCase())) {
+      filename = `${stem} ${suffix++}.zcanvas`;
+    }
+    try {
+      this.edit(
+        [this.meta, doc],
+        () => {
+          this.addFile('notes', {
+            kind: 'canvas',
+            name: filename,
+            docId: doc.docId,
+          });
+          doc.markInitialized({ id: doc.docId, paper });
+        },
+        undefined,
+        () => {
+          if (this.activeCanvasId) this.releaseCanvas(this.activeCanvasId);
+          this.activeCanvasId = doc.docId;
+          this.canvases.set(doc.docId, doc);
+          this.receiveCanvas(doc, 'local');
+          void this.client?.subscribe(doc.docId);
+        },
+      );
+    } catch (error) {
+      if (!this.canvases.has(doc.docId)) doc.free();
+      throw error;
+    }
+    return doc.docId;
+  }
+  editCanvas(
+    id: string,
+    ops: readonly CanvasOp[],
+    source: CanvasUpdateSource = 'local',
+  ) {
+    const doc = this.canvases.get(id);
+    if (!doc) throw new Error('Canvas unavailable.');
+    if (!ops.length) return;
+    this.edit(
+      [doc],
+      () => doc.applyOps(ops),
+      undefined,
+      () => this.receiveCanvas(doc, source),
+    );
+  }
+  async embedHighlightInCanvas(
+    id: string,
+    h: SourceHighlight,
+    signal?: AbortSignal,
+  ) {
+    const release = this.holdCanvas(id);
+    try {
+      if (!this.canvases.has(id)) await this.restoreCanvas(id, true);
+      // A manifest entry can arrive before this device has ever opened the
+      // canvas. Fetch it without displacing the active editor.
+      if (
+        !this.canvases.has(id) &&
+        this.canvasIds.has(id) &&
+        this.client &&
+        this.state.status === 'ready'
+      ) {
+        signal?.throwIfAborted();
+        const client = this.client;
+        await new Promise<void>((resolve, reject) => {
+          const finish = (error?: unknown) => {
+            clearTimeout(timer);
+            unsubscribe();
+            signal?.removeEventListener('abort', abort);
+            if (error) reject(error);
+            else resolve();
+          };
+          const abort = () => finish(new Error('Cancelled'));
+          const unsubscribe = this.watchCanvas(id, () => finish());
+          const timer = setTimeout(
+            () => finish(new Error('Canvas unavailable.')),
+            15000,
+          );
+          signal?.addEventListener('abort', abort, { once: true });
+          void client.subscribe(id, { priority: true }).catch(finish);
+        });
+      }
+      signal?.throwIfAborted();
+      const doc = this.canvases.get(id);
+      if (!doc || !this.canvasIds.has(id))
+        throw new Error('Canvas unavailable.');
+      const current = this.projection?.workspace.sources
+        .find((s) => s.id === h.sourceId)
+        ?.highlights.find((mark) => mark.id === h.id);
+      if (!current || !canEmbedHighlight(current))
+        throw new Error('Highlight unavailable.');
+      const file = doc.toCanvasFile();
+      const bounds = canvasBounds(file);
+      const y = bounds ? Math.ceil(bounds.maxY + 48) : 64;
+      const item = {
+        id: uid(),
+        z: doc.nextItemZ(),
+        kind: 'highlight' as const,
+        highlightId: h.id,
+        x: Math.min(64, file.width * 0.1),
+        y,
+        width: Math.min(380, file.width * 0.8),
+      };
+      this.edit(
+        [doc],
+        () => doc.upsertItem(item),
+        undefined,
+        () => this.receiveCanvas(doc, 'local'),
+      );
+    } finally {
+      release();
+    }
   }
   // A failed destination read must leave the note beside the PDF editable.
   async embedInNote(id: string, h: SourceHighlight, signal?: AbortSignal) {

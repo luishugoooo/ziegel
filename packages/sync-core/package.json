@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@ziegel-app/sync-protocol": "workspace:*",
+    "@ziegel/canvas": "workspace:*",
     "@ziegel/shared": "workspace:*",
     "loro-crdt": "catalog:"
   }

@@ -62,10 +62,13 @@ export function syncPath(root: string, path: string, folder = false) {
   return workspacePath(root, path, undefined, { directory: folder });
 }
 
-export function syncFileKind(path: string): 'text' | 'blob' | undefined {
+export function syncFileKind(
+  path: string,
+): 'text' | 'canvas' | 'blob' | undefined {
   const ext = posix.extname(path).toLowerCase();
   if (path.startsWith('typst/')) return ext === '.typ' ? 'text' : 'blob';
   if (path.startsWith('notes/') && ext === '.md') return 'text';
+  if (path.startsWith('notes/') && ext === '.zcanvas') return 'canvas';
   if (/^notes\/assets\/[^/]+$/.test(path) && ext === '.png') return 'blob';
   if (attachmentKindForPath(path)) return 'blob';
 }
@@ -142,6 +145,7 @@ export class WorkspaceProjector {
     repair: boolean | ProjectionJournal = false,
     checkCheckout: () => Promise<void> = async () => {},
     allowMissing = false,
+    readCanvas?: (docId: string) => Promise<TextProjection | undefined>,
   ): Promise<SyncProjectionUpdate> {
     this.needsRetry = false;
     const { root } = this.storage;
@@ -325,6 +329,14 @@ export class WorkspaceProjector {
                 docId,
                 frontiers: text.frontiers,
               });
+          } else if (kind === 'canvas') {
+            const canvas = await readCanvas?.(docId);
+            if (canvas)
+              await write(path, validate, canvas.content, {
+                kind,
+                docId,
+                frontiers: canvas.frontiers,
+              });
           } else if ('blobId' in entry) {
             const { blobId } = entry;
             const { changed, actual } = await inspect(path, absolute, blobId);
@@ -369,7 +381,7 @@ export class WorkspaceProjector {
         projection.entries
           .filter(
             (entry) =>
-              entry.kind === 'text' &&
+              (entry.kind === 'text' || entry.kind === 'canvas') &&
               entry.path.startsWith('notes/') &&
               next.files[entry.path]?.docId === entry.docId,
           )

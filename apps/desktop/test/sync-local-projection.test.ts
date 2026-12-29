@@ -14,6 +14,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  createEmptyCanvasFile,
+  parseCanvasFile,
+  serializeCanvasFile,
+} from '@ziegel/canvas';
+import {
   appendAttachment,
   formatHighlightEmbed,
   type SourceHighlight,
@@ -21,6 +26,7 @@ import {
 } from '@ziegel/shared';
 import {
   APP_SCHEMA_VERSION,
+  CanvasCrdtDoc,
   MetaCrdtDoc,
   projectMetadata,
   TextCrdtDoc,
@@ -292,6 +298,57 @@ test('repairs an interrupted projection before parsing WorkspaceManager metadata
   expect(await storage.listOutbox(snapshot.workspace.meta.id)).toHaveLength(
     count,
   );
+});
+
+test('canvas disk edits remove observed cards and preserve concurrent remote additions and moves', async () => {
+  const path = 'notes/ideas.zcanvas';
+  const absolute = join(root, path);
+  const original = createEmptyCanvasFile({ id: 'ideas' });
+  const card = {
+    kind: 'highlight' as const,
+    id: 'first',
+    highlightId: 'h',
+    x: 10,
+    y: 30,
+    width: 250,
+    z: 0,
+  };
+  original.items.push(card, { ...card, id: 'second', z: 1 });
+  await writeFile(absolute, serializeCanvasFile(original));
+  await enable();
+  const id = textAt(path);
+  const remote = new CanvasCrdtDoc(id);
+  const snapshot = await active().exportTextSnapshot(id);
+  if (!snapshot) throw new Error('Missing canvas');
+  remote.import(snapshot);
+  const before = remote.versionVector();
+  try {
+    remote.moveItem('second', { x: 75, y: 80, width: 350 });
+    remote.upsertItem({ ...card, id: 'third', z: 2 });
+    await writeFile(
+      absolute,
+      serializeCanvasFile({ ...original, items: original.items.slice(1) }),
+    );
+    await active().applyRemoteTextUpdate(
+      manager,
+      id,
+      remote.exportUpdates(before),
+    );
+    await until(async () => {
+      const file = parseCanvasFile(await readFile(absolute, 'utf8'));
+      return (
+        file.items.length === 2 &&
+        file.items[0].x === 75 &&
+        file.items[1].id === 'third'
+      );
+    });
+    expect(parseCanvasFile(await readFile(absolute, 'utf8')).items[0].id).toBe(
+      'second',
+    );
+  } finally {
+    before.free();
+    remote.free();
+  }
 });
 
 test('ingests external text and structural edits, keeps empty folders, and ignores projections', async () => {

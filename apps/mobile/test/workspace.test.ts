@@ -805,3 +805,81 @@ test('mobile image import targets projected notes/assets winner and deletion acc
   mixedReplica.close();
   mixedDoc.free();
 });
+
+test('canvas notes create, edit, embed highlights, rollback invalid ops, and survive restart without polluting Markdown catalog', async () => {
+  const { device } = memory();
+  const p = new Workspace(ref, null, device, () => {});
+  await p.open(true);
+  const srcId = p.importPdf(file);
+  const s = p.projection?.workspace.sources[0];
+  if (!s) throw new Error('Missing source');
+  p.highlight(s, { ...highlight, sourceId: srcId });
+  await until(() => !p.saving);
+
+  const canvasId = p.createCanvas('Lecture 1: Proofs', 'dots');
+  const duplicateId = p.createCanvas('Lecture 1: Proofs', 'ruled');
+  expect(p.canvasEntries).toHaveLength(2);
+  expect(p.noteEntries).toHaveLength(0);
+  expect(p.canvasEntries.map((e) => e.name).sort()).toEqual([
+    'Lecture 1 Proofs 2.zcanvas',
+    'Lecture 1 Proofs.zcanvas',
+  ]);
+  expect(p.isCanvas(canvasId)).toBe(true);
+  expect(p.isCanvas(duplicateId)).toBe(true);
+
+  await p.openCanvas(canvasId);
+  p.editCanvas(canvasId, [
+    {
+      kind: 'add-stroke',
+      stroke: {
+        id: '11111111-1111-4111-8111-111111111111',
+        z: 0,
+        ink: 'fountain',
+        color: '#261f1aff',
+        semanticColor: 'ink',
+        seed: 7,
+        createdMs: 1_700_000_000_000,
+        transform: [1, 0, 0, 1, 0, 0],
+        curve: 'uniform-cubic-v1',
+        points: [
+          [20, 40, 0, 4, 2, 1, 0.5, 0.4, 1.1, 1],
+          [80, 90, 16, 5, 2, 1, 0.6, 0.4, 1.1, 1],
+        ],
+      },
+    },
+    { kind: 'set-paper', paper: 'grid' },
+  ]);
+
+  // Invalid op must roll back cleanly without corrupting existing strokes.
+  expect(() =>
+    p.editCanvas(canvasId, [
+      {
+        kind: 'transform-stroke',
+        id: '11111111-1111-4111-8111-111111111111',
+        transform: [0, 0, 0, 0, 0, 0],
+      },
+    ]),
+  ).toThrow();
+
+  const savedSource = p.projection?.workspace.sources[0];
+  if (!savedSource) throw new Error('Missing source');
+  await p.embedHighlightInCanvas(canvasId, savedSource.highlights[0]);
+
+  await p.prepareCatalog();
+  expect(p.noteText(canvasId)).toBeUndefined();
+  expect(p.noteSummaries).toHaveLength(0);
+
+  await until(() => !p.saving);
+  p.close();
+
+  const restored = new Workspace(ref, null, device, () => {});
+  await restored.open();
+  await restored.openCanvas(canvasId);
+  const loaded = restored.canvases.get(canvasId)?.toCanvasFile();
+  expect(loaded?.paper).toBe('grid');
+  expect(loaded?.strokes).toHaveLength(1);
+  expect(loaded?.strokes[0].id).toBe('11111111-1111-4111-8111-111111111111');
+  expect(loaded?.items).toHaveLength(1);
+  expect(loaded?.items[0].highlightId).toBe(highlight.id);
+  restored.close();
+});

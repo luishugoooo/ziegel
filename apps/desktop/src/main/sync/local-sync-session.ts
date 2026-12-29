@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { parseCanvasFile } from '@ziegel/canvas';
 import {
   assertValidWorkspaceFileData,
   isValidSourceItem,
@@ -14,6 +15,7 @@ import {
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
+  CanvasCrdtDoc,
   type DurableDocument,
   type FileRevisionAuthor,
   type FileRevisionFrontier,
@@ -103,7 +105,7 @@ export type LocalSyncEvent =
       next: string | null;
     };
 
-type SyncDoc = MetaCrdtDoc | TextCrdtDoc;
+type SyncDoc = MetaCrdtDoc | TextCrdtDoc | CanvasCrdtDoc;
 type Versions = Map<SyncDoc, ReturnType<SyncDoc['versionVector']>>;
 
 function hashContent(content: string | Uint8Array) {
@@ -196,6 +198,7 @@ export class LocalSyncSession {
   private readonly pendingSources = new Map<string, string>();
   private closed = false;
   private readonly texts = new Map<string, TextCrdtDoc>();
+  private readonly canvases = new Map<string, CanvasCrdtDoc>();
   private metadata: MetaCrdtDoc;
   private metaCache?: CachedMetaProjection;
   private readonly projector: WorkspaceProjector;
@@ -348,6 +351,12 @@ export class LocalSyncSession {
         if (docId === META_DOC_ID) continue;
         const cursor = await storage.loadDocument(id, docId);
         if (!cursor) continue;
+        if (session.docKind(docId) === 'canvas') {
+          const doc = new CanvasCrdtDoc(docId);
+          session.canvases.set(docId, doc);
+          doc.import(cursor.snapshot);
+          continue;
+        }
         const doc = new TextCrdtDoc(docId);
         session.texts.set(docId, doc);
         const normalization = doc.importWithNormalization(cursor.snapshot);
@@ -636,6 +645,36 @@ export class LocalSyncSession {
     if (this.warnings.has(key)) return;
     this.warnings.add(key);
     this.emit({ type: 'warning', workspaceId: this.workspaceId, warning });
+  }
+
+  private docKind(docId: string): 'text' | 'canvas' {
+    return this.metaCacheEntry().entriesByDocId.get(docId)?.kind === 'canvas'
+      ? 'canvas'
+      : 'text';
+  }
+
+  private async canvas(
+    docId: string,
+    create = false,
+  ): Promise<CanvasCrdtDoc | undefined> {
+    let doc = this.canvases.get(docId);
+    if (doc) return doc;
+    const record = await this.storage.loadDocument(this.workspaceId, docId);
+    doc = this.canvases.get(docId);
+    if (doc) return doc;
+    if (!record && !create) return;
+    doc = new CanvasCrdtDoc(docId);
+    try {
+      if (record) {
+        doc.import(record.snapshot);
+        this.rememberCursor(docId, record);
+      }
+      this.canvases.set(docId, doc);
+      return doc;
+    } catch (error) {
+      doc.free();
+      throw error;
+    }
   }
 
   private async text(
@@ -1021,6 +1060,8 @@ export class LocalSyncSession {
       this.metaCache = undefined;
       for (const text of this.texts.values()) text.free();
       this.texts.clear();
+      for (const canvas of this.canvases.values()) canvas.free();
+      this.canvases.clear();
       this.pendingSources.clear();
     }
   }
@@ -1424,8 +1465,14 @@ export class LocalSyncSession {
     frame?: ReplicaCommit,
     onDelta?: (_delta: Uint8Array) => void,
   ): Promise<ReplicaCursor> {
+    const isCanvasDoc =
+      docId !== META_DOC_ID && this.docKind(docId) === 'canvas';
     const originalDoc =
-      docId === META_DOC_ID ? this.meta : await this.text(docId, true);
+      docId === META_DOC_ID
+        ? this.meta
+        : isCanvasDoc
+          ? await this.canvas(docId, true)
+          : await this.text(docId, true);
     if (!originalDoc) throw new Error('Missing sync document');
     let doc = originalDoc;
     const before = originalDoc.versionVector();
@@ -1459,7 +1506,9 @@ export class LocalSyncSession {
               const recovery =
                 docId === META_DOC_ID
                   ? new MetaCrdtDoc()
-                  : new TextCrdtDoc(docId);
+                  : isCanvasDoc
+                    ? new CanvasCrdtDoc(docId)
+                    : new TextCrdtDoc(docId);
               try {
                 recovery.import(originalDoc.exportSnapshot());
                 if (oldCursor.recoverySnapshot)
@@ -1472,10 +1521,14 @@ export class LocalSyncSession {
             doc =
               docId === META_DOC_ID
                 ? new MetaCrdtDoc()
-                : new TextCrdtDoc(docId);
+                : isCanvasDoc
+                  ? new CanvasCrdtDoc(docId)
+                  : new TextCrdtDoc(docId);
             if (doc instanceof MetaCrdtDoc) {
               this.metadata = doc;
               this.metaCache = undefined;
+            } else if (doc instanceof CanvasCrdtDoc) {
+              this.canvases.set(docId, doc);
             } else this.texts.set(docId, doc);
           }
           cursor.serverVersion = [];
@@ -1588,6 +1641,8 @@ export class LocalSyncSession {
         if (originalDoc instanceof MetaCrdtDoc) {
           this.metadata = originalDoc;
           this.metaCache = undefined;
+        } else if (originalDoc instanceof CanvasCrdtDoc) {
+          this.canvases.set(docId, originalDoc);
         } else this.texts.set(docId, originalDoc);
       } else {
         this.rollback(versions, true);
@@ -1717,7 +1772,7 @@ export class LocalSyncSession {
       | {
           path: string;
           status: 'changed';
-          kind: 'text' | 'blob';
+          kind: 'text' | 'canvas' | 'blob';
           absolute: string;
           hash: string;
           bytes?: Buffer;
@@ -1757,7 +1812,10 @@ export class LocalSyncSession {
             return { path, status: 'unchanged' };
           }
         }
-        const bytes = kind === 'text' ? await readFile(absolute) : undefined;
+        const bytes =
+          kind === 'text' || kind === 'canvas'
+            ? await readFile(absolute)
+            : undefined;
         const hash = bytes
           ? hashContent(bytes)
           : await computeFileSha256(absolute);
@@ -1826,6 +1884,36 @@ export class LocalSyncSession {
           getManifest().ensure(path, kind, blob.sha256, blob.size);
           for (const [sourcePath, waitingFor] of this.pendingSources) {
             if (waitingFor === path) metadata.add(sourcePath);
+          }
+        } else if (kind === 'canvas') {
+          const parsed = parseCanvasFile(bytes?.toString('utf8') ?? '');
+          const { docId } = getManifest().ensure(path, 'canvas');
+          const doc = await this.canvas(docId, true);
+          if (!doc) continue;
+          if (!versions.has(doc)) versions.set(doc, doc.versionVector());
+          const baseline =
+            observed?.text?.docId === docId
+              ? observed.text.frontiers
+              : previous?.docId === docId
+                ? previous.frontiers
+                : undefined;
+          // Compute disk changes on the version the file was written from.
+          // Concurrent remote inserts, moves and deletes survive the merge.
+          const fork = doc.loro.forkAt(baseline ?? doc.loro.frontiers());
+          const edited = new CanvasCrdtDoc(docId);
+          try {
+            edited.import(fork.export({ mode: 'snapshot' }));
+            const from = edited.versionVector();
+            try {
+              edited.importCanvasFile(parsed);
+              doc.import(edited.exportUpdates(from));
+              text = { docId, frontiers: edited.loro.frontiers() };
+            } finally {
+              from.free();
+            }
+          } finally {
+            edited.free();
+            fork.free();
           }
         } else {
           const { docId } = getManifest().ensure(path, kind);
@@ -2068,7 +2156,9 @@ export class LocalSyncSession {
       if (
         (doc instanceof MetaCrdtDoc
           ? this.metadata
-          : this.texts.get(doc.docId)) !== doc
+          : doc instanceof CanvasCrdtDoc
+            ? this.canvases.get(doc.docId)
+            : this.texts.get(doc.docId)) !== doc
       )
         continue;
       if (!discardPending && !hasDocChanged(doc, version)) continue;
@@ -2082,7 +2172,9 @@ export class LocalSyncSession {
       const restored =
         doc instanceof MetaCrdtDoc
           ? new MetaCrdtDoc()
-          : new TextCrdtDoc(doc.docId);
+          : doc instanceof CanvasCrdtDoc
+            ? new CanvasCrdtDoc(doc.docId)
+            : new TextCrdtDoc(doc.docId);
       try {
         restored.import(snapshot);
       } catch (error) {
@@ -2092,6 +2184,8 @@ export class LocalSyncSession {
       if (restored instanceof MetaCrdtDoc) {
         this.metadata = restored;
         this.metaCache = undefined;
+      } else if (restored instanceof CanvasCrdtDoc) {
+        this.canvases.set(doc.docId, restored);
       } else this.texts.set(doc.docId, restored);
       doc.free();
     }
@@ -2178,7 +2272,7 @@ export class LocalSyncSession {
     for (const docId of changedDocs) {
       if (docId === META_DOC_ID) continue;
       const entry = nextCached.entriesByDocId.get(docId);
-      if (entry?.kind === 'text') {
+      if (entry?.kind === 'text' || entry?.kind === 'canvas') {
         mark(entry.path, entry.docId);
         if (next.workspace.noteCollectionIds[entry.path]?.length)
           mark(WORKSPACE_FILE_PATH, META_DOC_ID);
@@ -2286,6 +2380,14 @@ export class LocalSyncSession {
           throw new Error('Git is updating this workspace.');
       },
       !this.canPush,
+      async (docId) => {
+        const doc = await this.canvas(docId);
+        if (doc)
+          return {
+            content: doc.toCanonicalJson(),
+            frontiers: doc.loro.frontiers(),
+          };
+      },
     );
   }
 }

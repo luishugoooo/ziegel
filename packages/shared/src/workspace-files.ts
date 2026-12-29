@@ -43,6 +43,7 @@ export async function fileInfo(path: string) {
 
 export type WorkspaceFileKind =
   | 'notes'
+  | 'canvas'
   | 'typst'
   | 'typstFile'
   | 'typstFolder'
@@ -55,6 +56,7 @@ export type WorkspaceFileKind =
   | 'cache';
 const fileKinds: Record<WorkspaceFileKind, [string, string?]> = {
   notes: ['notes', '.md'],
+  canvas: ['notes', '.zcanvas'],
   typst: ['typst', '.typ'],
   typstFile: ['typst'],
   typstFolder: ['typst'],

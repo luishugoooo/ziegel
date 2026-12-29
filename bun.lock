@@ -39,6 +39,7 @@
         "@types/node": "^24.19.5",
         "@types/yauzl": "^3.4.0",
         "@ziegel-app/sync-protocol": "workspace:*",
+        "@ziegel/canvas": "workspace:*",
         "@ziegel/cli": "workspace:*",
         "@ziegel/editor": "workspace:*",
         "@ziegel/shared": "workspace:*",
@@ -90,6 +91,7 @@
         "@fontsource-variable/inter": "^6.0.1",
         "@fontsource-variable/source-serif-4": "^6.0.1",
         "@ziegel-app/sync-protocol": "workspace:*",
+        "@ziegel/canvas": "workspace:*",
         "@ziegel/editor": "workspace:*",
         "@ziegel/shared": "workspace:*",
         "@ziegel/sync-core": "workspace:*",
@@ -142,6 +144,10 @@
         "vite": "^8.4.6",
       },
     },
+    "packages/canvas": {
+      "name": "@ziegel/canvas",
+      "version": "0.1.0",
+    },
     "packages/cli": {
       "name": "@ziegel/cli",
       "version": "0.1.0",
@@ -189,6 +195,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@ziegel-app/sync-protocol": "workspace:*",
+        "@ziegel/canvas": "workspace:*",
         "@ziegel/shared": "workspace:*",
         "loro-crdt": "catalog:",
       },
@@ -1028,6 +1035,8 @@
     "@xmldom/xmldom": ["@xmldom/xmldom@0.8.15", "", {}, "sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA=="],
 
     "@ziegel-app/sync-protocol": ["@ziegel-app/sync-protocol@workspace:packages/sync-protocol"],
+
+    "@ziegel/canvas": ["@ziegel/canvas@workspace:packages/canvas"],
 
     "@ziegel/cli": ["@ziegel/cli@workspace:packages/cli"],
 

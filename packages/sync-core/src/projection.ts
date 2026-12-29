@@ -84,7 +84,8 @@ function readEntry(node: LoroTreeNode): ManifestEntry | undefined {
   const { docId, name, kind, blob } = node.data.toJSON();
   if (!isLogicalName(docId) || docId === META_DOC_ID || !isLogicalName(name))
     return;
-  if (kind === 'folder' || kind === 'text') return { docId, name, kind };
+  if (kind === 'folder' || kind === 'text' || kind === 'canvas')
+    return { docId, name, kind };
   if (kind !== 'blob' || !blob || typeof blob !== 'object') return;
   const { blobId, sizeBytes } = blob as {
     blobId?: unknown;
@@ -195,7 +196,10 @@ function projectManifest(
         stack.push({ nodes: children, parentPath: path });
       else if (children.length)
         warn(node.id, 'Children of a file were quarantined');
-      if (entry.kind === 'text' && path.startsWith('notes/')) {
+      if (
+        (entry.kind === 'text' || entry.kind === 'canvas') &&
+        path.startsWith('notes/')
+      ) {
         const ids = readMemberships(node.data, 'noteCollectionIds').filter(
           (id) => collectionIds.has(id),
         );

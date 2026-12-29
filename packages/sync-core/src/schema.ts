@@ -27,12 +27,12 @@ import {
 export const APP_SCHEMA_VERSION = 2;
 
 export type ManifestEntry = { docId: string; name: string } & (
-  | { kind: 'folder' | 'text' }
+  | { kind: 'folder' | 'text' | 'canvas' }
   | { kind: 'blob'; blobId: string; sizeBytes?: number }
 );
 type BootstrapEntry =
   | (Omit<Extract<ManifestEntry, { kind: 'blob' }>, 'name'> & { path: string })
-  | { path: string; docId: string; kind: 'folder' | 'text' };
+  | { path: string; docId: string; kind: 'folder' | 'text' | 'canvas' };
 type CollectionTree = 'collections' | 'noteCollections';
 
 function setFields(map: LoroMap, fields: object): void {
@@ -240,7 +240,10 @@ export class MetaCrdtDoc extends SyncDocument {
         if (
           !isLogicalName(docId) ||
           !isLogicalName(name) ||
-          (kind !== 'folder' && kind !== 'text' && kind !== 'blob')
+          (kind !== 'folder' &&
+            kind !== 'text' &&
+            kind !== 'canvas' &&
+            kind !== 'blob')
         )
           continue;
         if (rootLevel) {
@@ -299,8 +302,9 @@ export class MetaCrdtDoc extends SyncDocument {
 
   setNoteMembership(id: TreeID, collectionId: string, present: boolean): void {
     const node = nodeData(this.manifest, id);
-    if (node.get('kind') !== 'text')
-      throw new Error('Expected text manifest node');
+    const kind = node.get('kind');
+    if (kind !== 'text' && kind !== 'canvas')
+      throw new Error('Expected note or canvas manifest node');
     changeMembership(node, 'noteCollectionIds', collectionId, present);
   }
 
@@ -561,7 +565,10 @@ export class MetaCrdtDoc extends SyncDocument {
       usedIds.add(file.docId);
       const id = doc.createManifestEntry({ ...file, name }, parent?.id);
       nodes.set(path, { id, docId: file.docId, kind: file.kind });
-      if (file.kind === 'text' && path.startsWith('notes/')) {
+      if (
+        (file.kind === 'text' || file.kind === 'canvas') &&
+        path.startsWith('notes/')
+      ) {
         for (const collectionId of workspace.noteCollectionIds[path] ?? [])
           doc.setNoteMembership(id, collectionId, true);
       }
