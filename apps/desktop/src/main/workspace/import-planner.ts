@@ -920,7 +920,7 @@ export async function bulkImportIntoWorkspace(
         policy !== 'keep-both' &&
         importedNotes.some((n) => Boolean(n.stableKey))
       ) {
-        for (const notePath of await listFiles(target.path)) {
+        for (const notePath of await listFiles(target.path, 'notes', false)) {
           const text = await readIfPresent(
             await workspacePath(target.path, notePath, 'notes'),
           ).catch(() => undefined);

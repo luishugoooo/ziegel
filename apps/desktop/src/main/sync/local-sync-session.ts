@@ -1175,7 +1175,17 @@ export class LocalSyncSession {
           break;
         case 'note:written':
         case 'typst:fileWritten':
-          await text(event.path, event.content);
+          if (
+            event.type === 'note:written' &&
+            event.path.toLowerCase().endsWith('.zcanvas')
+          ) {
+            const node = manifest.ensure(event.path, 'canvas');
+            const doc = await this.canvas(node.docId, true);
+            if (!doc) throw new Error('Canvas unavailable.');
+            if (!versions.has(doc)) versions.set(doc, doc.versionVector());
+            doc.importCanvasFile(parseCanvasFile(event.content));
+            paths.add(event.path);
+          } else await text(event.path, event.content);
           if (event.type === 'note:written' && event.collectionIds)
             manifest.noteMemberships(
               event.path,
@@ -1193,7 +1203,9 @@ export class LocalSyncSession {
             )
               paths.add(entry.path);
           if (event.type === 'note:moved') {
-            await text(event.newPath, event.content);
+            if (!event.newPath.toLowerCase().endsWith('.zcanvas')) {
+              await text(event.newPath, event.content);
+            }
           } else if (
             event.kind === 'typst' &&
             manifest.get(event.newPath)?.kind !== 'text'

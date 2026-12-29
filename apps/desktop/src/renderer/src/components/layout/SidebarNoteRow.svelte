@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { NoteSummary } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
-  import { ChevronRight, NotebookText } from 'lucide-svelte';
+  import { ChevronRight, NotebookText, PenTool } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
   import { renameNote, deleteNote, openCopyToWorkspace } from '../../lib/stores/modals.svelte';
   import { collectionPath } from '../../lib/sources';
@@ -18,6 +18,9 @@
     collectionId?: string;
   } = $props();
 
+  let isCanvas = $derived(
+    note.kind === 'canvas' || note.path.toLowerCase().endsWith('.zcanvas'),
+  );
   let tab = $derived({ kind: 'note' as const, notePath: note.path });
   let selected = $derived(
     workbench.layout.activeTab?.kind === 'note' &&
@@ -33,6 +36,16 @@
       .map(({ id }) => ({ id, label: collectionPath(noteCollections, id) }))
       .sort((a, b) => a.label.localeCompare(b.label));
   });
+
+  function exportCanvasSvg() {
+    const workspaceId = workbench.workspace.snapshot?.workspace.meta.id;
+    const path = note.path;
+    if (!workspaceId) return;
+    void workbench.workspace.run(async () => {
+      const saved = await window.ziegel.notes.exportCanvasSvg(workspaceId, path);
+      if (saved) workbench.workspace.notify('Exported canvas as SVG', 'success');
+    });
+  }
 
   function exportMarkdown() {
     const workspaceId = workbench.workspace.snapshot?.workspace.meta.id;
@@ -102,11 +115,19 @@
           });
         }}
       >
-        <NotebookText
-          size={14}
-          strokeWidth={1.75}
-          class="shrink-0 text-muted-foreground"
-        />
+        {#if isCanvas}
+          <PenTool
+            size={14}
+            strokeWidth={1.75}
+            class="shrink-0 text-muted-foreground"
+          />
+        {:else}
+          <NotebookText
+            size={14}
+            strokeWidth={1.75}
+            class="shrink-0 text-muted-foreground"
+          />
+        {/if}
         <span class="min-w-0 flex-1 truncate">{note.title}</span>
       </button>
     {/snippet}
@@ -149,20 +170,26 @@
             Remove from collection
           </ContextMenu.Item>
         {/if}
-        <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
-          Export as Markdown…
-        </ContextMenu.Item>
-        <ContextMenu.Item
-          class={menuItem}
-          onSelect={() =>
-            openCopyToWorkspace({
-              kind: 'notes',
-              notePaths: [note.path],
-              label: note.title,
-            })}
-        >
-          Copy to workspace…
-        </ContextMenu.Item>
+        {#if isCanvas}
+          <ContextMenu.Item class={menuItem} onSelect={exportCanvasSvg}>
+            Export as SVG…
+          </ContextMenu.Item>
+        {:else}
+          <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
+            Export as Markdown…
+          </ContextMenu.Item>
+        {/if}
+          <ContextMenu.Item
+            class={menuItem}
+            onSelect={() =>
+              openCopyToWorkspace({
+                kind: 'notes',
+                notePaths: [note.path],
+                label: note.title,
+              })}
+          >
+            Copy to workspace…
+          </ContextMenu.Item>
         <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
           Rename…
         </ContextMenu.Item>
@@ -178,7 +205,7 @@
           class={cn(menuItem, 'text-destructive')}
           onSelect={() => deleteNote(note)}
         >
-          Delete note…
+          {isCanvas ? 'Delete canvas…' : 'Delete note…'}
         </ContextMenu.Item>
       {/if}
     </ContextMenu.Content>

@@ -2084,3 +2084,56 @@ test('bulk bootstrap and one watcher batch enforce live source and highlight uni
     await session.close();
   }
 });
+
+test('canvas summaries, memberships, renames and deletion survive sync projection', async () => {
+  const path = 'notes/Draft.zcanvas';
+  const next = 'notes/Final.zcanvas';
+  const file = createEmptyCanvasFile({ id: 'lab' });
+  for (const id of ['one', 'two'])
+    file.items.push({
+      id,
+      kind: 'highlight',
+      z: 0,
+      highlightId: 'h',
+      x: 30,
+      y: 20,
+      width: 200,
+    });
+  const raw = serializeCanvasFile(file);
+  await writeFile(join(root, path), raw);
+  const collection = await manager.addNoteCollection({ name: 'Lab' });
+  await enable();
+  const docId = textAt(path);
+  expect(await manager.listNotes()).toMatchObject([
+    {
+      path,
+      kind: 'canvas',
+      title: 'Draft',
+      linkId: 'lab',
+      highlightIds: ['h'],
+    },
+  ]);
+  await expect(manager.writeNote(path, '# not ink')).rejects.toThrow();
+  await expect(manager.renameNote(path, 'notes/Final.md')).rejects.toThrow();
+  await expect(manager.readNote('notes/../Final.zcanvas')).rejects.toThrow();
+  await manager.updateNoteCollections(path, [collection.id]);
+  expect(await manager.renameNote(path, next)).toMatchObject({
+    path: next,
+    title: 'Final',
+    collectionIds: [collection.id],
+    highlightIds: ['h'],
+  });
+  expect(textAt(next)).toBe(docId);
+  expect(await manager.readNote(next)).toBe(raw);
+  expect(active().getProjection().workspace.noteCollectionIds[next]).toEqual([
+    collection.id,
+  ]);
+  await manager.deleteNote(next);
+  expect(await manager.listNotes()).toEqual([]);
+  expect(active().getProjection().workspace.noteCollectionIds).toEqual({});
+  expect(
+    active()
+      .getProjection()
+      .entries.some((e) => e.docId === docId),
+  ).toBe(false);
+});

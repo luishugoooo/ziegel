@@ -316,7 +316,7 @@ export function safeFilenameStem(raw: string, fallback: string): string {
 export async function availableCaseInsensitiveCopyPath(
   root: string,
   path: string,
-  kind: 'sources' | 'notes' | 'assets',
+  kind: 'sources' | 'notes' | 'canvas' | 'assets',
   usedLower: Set<string>,
   suffix: string,
 ) {

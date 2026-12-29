@@ -214,13 +214,15 @@ export function deleteSource(source: SourceItem) {
 }
 
 export function deleteNote(note: NoteSummary) {
+  const isCanvas =
+    note.kind === 'canvas' || note.path.toLowerCase().endsWith('.zcanvas');
   confirm(
-    'Delete note?',
-    'Delete note',
+    isCanvas ? 'Delete canvas?' : 'Delete note?',
+    isCanvas ? 'Delete canvas' : 'Delete note',
     () =>
-      `Delete “${note.title}”? This removes the Markdown file from the workspace.`,
+      `Delete “${note.title}”? This removes the ${isCanvas ? 'canvas' : 'Markdown'} file from the workspace.`,
     () => window.ziegel.notes.delete(note.path),
-    'Note deleted',
+    isCanvas ? 'Canvas deleted' : 'Note deleted',
   );
 }
 
@@ -333,12 +335,22 @@ export function newCollection({
 }
 
 export function renameNote(note: NoteSummary) {
-  const initial = note.path.slice('notes/'.length).replace(/\.md$/i, '');
-  requestName('Rename note', 'Note name', 'Rename', initial, async (value) => {
-    const nextPath = `notes/${value.replace(/\.md$/i, '')}.md`;
-    if (nextPath === note.path) return true;
-    return await workbench.renameNote(note.path, nextPath);
-  });
+  const isCanvas =
+    note.kind === 'canvas' || note.path.toLowerCase().endsWith('.zcanvas');
+  const ext = isCanvas ? '.zcanvas' : '.md';
+  const extRe = isCanvas ? /\.zcanvas$/i : /\.md$/i;
+  const initial = note.path.slice('notes/'.length).replace(extRe, '');
+  requestName(
+    isCanvas ? 'Rename canvas' : 'Rename note',
+    isCanvas ? 'Canvas name' : 'Note name',
+    'Rename',
+    initial,
+    async (value) => {
+      const nextPath = `notes/${value.replace(extRe, '')}${ext}`;
+      if (nextPath === note.path) return true;
+      return await workbench.renameNote(note.path, nextPath);
+    },
+  );
 }
 
 export function newTypstFile(parentFolder = 'typst') {

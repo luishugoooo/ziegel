@@ -40,8 +40,6 @@
     Undo2,
     X,
   } from 'lucide-svelte';
-  import { device } from './bridge';
-  import type { Workspace } from './workspace';
   import Tool from './Tool.svelte';
   const formats = [
     ...Object.entries(inlineFormats).map(
@@ -52,53 +50,56 @@
   ] as const;
   type Panel = 'Cite' | 'Insert highlight' | 'Link note';
   interface Props {
-    workspace: Workspace;
     view: EditorView;
     parent: EditorView;
     context: NoteContext;
     marks: ReturnType<typeof markdownFormattingState>;
     cite: MarkdownCitationContext | null;
     dismiss: () => void;
+    prepareCatalog: () => void;
+    pickNoteImage: () => Promise<{ asset: string; name: string } | null>;
+    notify: (message: string) => void;
   }
-  let { workspace, view, parent, context, marks, cite, dismiss }: Props = $props();
+  let {
+    view,
+    parent,
+    context,
+    marks,
+    cite,
+    dismiss,
+    prepareCatalog,
+    pickNoteImage,
+    notify,
+  }: Props = $props();
   let panel = $state.raw<Panel>();
   let query = $state.raw('');
-  const active = $derived(panel ?? (cite ? 'Cite' : undefined));
-  const filter = $derived(panel ? query : (cite?.query ?? ''));
   let search = $state.raw<HTMLInputElement | null>(null);
+  const active = $derived(cite ? 'Cite' : panel);
   $effect(() => {
     if (!active) return;
     function close() {
-      dismiss();
       panel = undefined;
-      query = '';
+      dismiss();
     }
     function back(event: Event) {
       if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
-      if (document.querySelector('dialog[open]')) return;
       event.stopImmediatePropagation();
       close();
     }
     const dom = view.dom;
     dom.addEventListener('pointerdown', close);
     window.addEventListener('keydown', back, true);
-    window.addEventListener('ziegel-back', back, true);
     return () => {
       dom.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', back, true);
-      window.removeEventListener('ziegel-back', back, true);
     };
   });
   function toggle(next?: Panel) {
-    if (next === 'Link note') void workspace.prepareCatalog();
-    // The cell owns its completion list. Moving focus to a separate picker
-    // would commit the cell and redirect the insertion to the parent note.
+    if (next === 'Link note') prepareCatalog();
     if (view !== parent && (next === 'Cite' || next === 'Link note')) {
       const { from, to } = view.state.selection.main;
       const before = view.state.sliceDoc(Math.max(0, from - 1), from);
       const after = view.state.sliceDoc(to, to + 1);
-      // A word before @ suppresses completion. One after it becomes part of
-      // the key and would be deleted when the user picks a citation.
       const prefix = next === 'Cite' && /[\p{L}\p{N}_.@]/u.test(before) ? ' ' : '';
       const trigger = prefix + (next === 'Cite' ? '@' : '[[');
       const suffix = next === 'Cite' && /[\p{L}\p{N}_]/u.test(after) ? ' ' : '';
@@ -137,24 +138,30 @@
   async function image() {
     toggle();
     try {
-      const file = await device.pick('png');
-      if (!file || !view.dom.isConnected || view.state.readOnly) return;
       const pos = view.state.selection.main.head;
       const path = view.state.field(noteContext).notePath;
       if (!path || !canInsertNoteImage(view.state, pos)) {
-        workspace.fail('Place the cursor in the note to insert an image.');
+        notify('Place the cursor in the note to insert an image.');
         return;
       }
-      const asset = workspace.importNoteImage(file);
-      const markdown = formatNoteImage(path, asset, file.name);
-      insert(formatNoteImageInsert(view.state, pos, [markdown]), {
-        from: pos,
-        to: pos,
+      const picked = await pickNoteImage();
+      if (!picked || !view.dom.isConnected || view.state.readOnly) return;
+      const currentPos = view.state.selection.main.head;
+      const currentPath = view.state.field(noteContext).notePath;
+      if (!currentPath || !canInsertNoteImage(view.state, currentPos)) {
+        notify('Place the cursor in the note to insert an image.');
+        return;
+      }
+      const markdown = formatNoteImage(currentPath, picked.asset, picked.name);
+      insert(formatNoteImageInsert(view.state, currentPos, [markdown]), {
+        from: currentPos,
+        to: currentPos,
       });
     } catch (error) {
-      workspace.fail(error);
+      notify(error instanceof Error ? error.message : String(error));
     }
   }
+  const filter = $derived(cite ? cite.query : query);
   const historyState = $derived.by(() => {
     void marks;
     return parent.state;

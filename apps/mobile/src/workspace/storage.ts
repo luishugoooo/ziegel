@@ -4,7 +4,7 @@ import type {
   SyncStorageAdapter,
 } from '@ziegel/sync-core';
 import { fromByteArray, toByteArray } from 'base64-js';
-import type { Device, Row } from '../src/api';
+import type { Device, Row } from '../api';
 
 function encode(value: unknown) {
   return JSON.stringify(value, (_, v) =>

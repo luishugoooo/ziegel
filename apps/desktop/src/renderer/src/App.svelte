@@ -21,6 +21,7 @@
   import ToastStack from './components/layout/ToastStack.svelte';
   import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
   import NoteEditor from './components/notes/NoteEditor.svelte';
+  import CanvasViewer from './components/notes/CanvasViewer.svelte';
   import SourceReader from './components/reader/SourceReader.svelte';
   import BibliographyDialog from './components/sources/BibliographyDialog.svelte';
   import AddSourceDialog from './components/sources/AddSourceDialog.svelte';
@@ -606,18 +607,28 @@
               {/if}
             {/snippet}
             {#snippet renderNote(notePath, instanceId)}
-              <NoteEditor
-                {instanceId}
-                {notePath}
-                sources={workbench.workspace.sources}
-                citationSources={workbench.workspace.citationSources}
-                onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane, attachmentSha256) => workbench.jumpToLocation(sourceId, { page, highlightId, attachmentSha256 }, { target: inCurrentPane ? 'focused' : 'sibling' })}
-                onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
-                onAddSource={() => openAddSource('identifier')}
-                onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}
-                onOpenHistory={(path) => void openFileHistory(path)}
-                onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
-              />
+              {#if notePath.toLowerCase().endsWith('.zcanvas')}
+                <CanvasViewer
+                  {instanceId}
+                  {notePath}
+                  sources={workbench.workspace.sources}
+                  onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane, attachmentSha256) => workbench.jumpToLocation(sourceId, { page, highlightId, attachmentSha256 }, { target: inCurrentPane ? 'focused' : 'sibling' })}
+                  onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
+                />
+              {:else}
+                <NoteEditor
+                  {instanceId}
+                  {notePath}
+                  sources={workbench.workspace.sources}
+                  citationSources={workbench.workspace.citationSources}
+                  onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane, attachmentSha256) => workbench.jumpToLocation(sourceId, { page, highlightId, attachmentSha256 }, { target: inCurrentPane ? 'focused' : 'sibling' })}
+                  onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
+                  onAddSource={() => openAddSource('identifier')}
+                  onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}
+                  onOpenHistory={(path) => void openFileHistory(path)}
+                  onNotify={(message, kind) => workbench.workspace.notify(message, kind)}
+                />
+              {/if}
             {/snippet}
             {#snippet renderTypst(filePath, instanceId)}
               <TypstEditor

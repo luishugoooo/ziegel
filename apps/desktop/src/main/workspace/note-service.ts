@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
+import { parseCanvasFile } from '@ziegel/canvas';
 import {
   annotationLinks,
   noteHeading,
@@ -34,9 +35,18 @@ import {
   WorkspaceDraft,
 } from './workspace-store';
 
+function isCanvasPath(path: string): boolean {
+  return extname(path).toLowerCase() === '.zcanvas';
+}
+
+function notePathKind(path: string): 'notes' | 'canvas' {
+  return isCanvasPath(path) ? 'canvas' : 'notes';
+}
+
 export async function listFiles(
   root: string,
   prefix = 'notes',
+  includeCanvases = true,
 ): Promise<string[]> {
   const info = await fileInfo(join(root, prefix));
   if (!info?.isDirectory()) return [];
@@ -46,9 +56,12 @@ export async function listFiles(
     if (entry.name.startsWith('.ziegel-')) continue;
     const path = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      files.push(...(await listFiles(root, path)));
-    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md') {
-      files.push(path);
+      files.push(...(await listFiles(root, path, includeCanvases)));
+    } else if (entry.isFile()) {
+      const ext = extname(entry.name).toLowerCase();
+      if (ext === '.md' || (includeCanvases && ext === '.zcanvas')) {
+        files.push(path);
+      }
     }
   }
   return files.sort((left, right) => left.localeCompare(right));
@@ -116,7 +129,12 @@ export class NoteService {
     content?: string,
     validNoteCollectionIds?: Set<string>,
   ): Promise<NoteSummary> {
-    const absolute = await workspacePath(workspace.path, path, 'notes');
+    const canvas = isCanvasPath(path);
+    const absolute = await workspacePath(
+      workspace.path,
+      path,
+      canvas ? 'canvas' : 'notes',
+    );
     const info =
       content === undefined
         ? await fileInfo(absolute)
@@ -128,12 +146,34 @@ export class NoteService {
       this.root === workspace.path ? this.content.get(path) : undefined;
     if (content !== undefined || !cached || cached.mtimeMs !== info?.mtimeMs) {
       const text = content ?? (await readFile(absolute, 'utf8'));
-      cached = {
-        mtimeMs: info?.mtimeMs ?? Date.now(),
-        ...noteLinkSummary(text),
-        title: noteHeading(text) ?? name,
-        updatedAt: (info?.mtime ?? new Date()).toISOString(),
-      };
+      if (canvas) {
+        let linkId: string | undefined;
+        let highlightIds: string[] | undefined;
+        try {
+          const parsed = parseCanvasFile(text);
+          if (parsed.id) linkId = parsed.id;
+          const ids = parsed.items
+            .filter((item) => item.kind === 'highlight')
+            .map((item) => item.highlightId);
+          if (ids.length) highlightIds = [...new Set(ids)];
+        } catch {
+          // Keep invalid canvas files visible in the sidebar rather than breaking listing.
+        }
+        cached = {
+          mtimeMs: info?.mtimeMs ?? Date.now(),
+          title: name,
+          ...(linkId ? { linkId } : {}),
+          ...(highlightIds ? { highlightIds } : {}),
+          updatedAt: (info?.mtime ?? new Date()).toISOString(),
+        };
+      } else {
+        cached = {
+          mtimeMs: info?.mtimeMs ?? Date.now(),
+          ...noteLinkSummary(text),
+          title: noteHeading(text) ?? name,
+          updatedAt: (info?.mtime ?? new Date()).toISOString(),
+        };
+      }
       if (this.root === workspace.path) this.content.set(path, cached);
     }
     const noteCollectionIds =
@@ -144,10 +184,11 @@ export class NoteService {
         noteCollectionIds.has(id),
       ),
     );
-    const summary = {
+    const summary: NoteSummary = {
       path,
       name,
       title: cached.title,
+      ...(canvas ? { kind: 'canvas' as const } : {}),
       ...(cached.linkId ? { linkId: cached.linkId } : {}),
       ...(cached.links?.length ? { links: cached.links } : {}),
       ...(cached.highlightIds?.length
@@ -186,7 +227,7 @@ export class NoteService {
         await workspacePath(
           this.commands.active(workspaceId).path,
           path,
-          'notes',
+          notePathKind(path),
         ),
         'utf8',
       ),
@@ -324,7 +365,11 @@ export class NoteService {
     return this.commands.run(async () => {
       const workspace = this.commands.active(workspaceId);
       this.commands.assertWritable(workspace);
-      const absolute = await workspacePath(workspace.path, path, 'notes');
+      const absolute = await workspacePath(
+        workspace.path,
+        path,
+        notePathKind(path),
+      );
       if (!(await fileInfo(absolute)))
         throw new Error(`Note not found: ${path}`);
       const draft = new WorkspaceDraft(workspace);
@@ -351,24 +396,29 @@ export class NoteService {
     newPath?: string,
   ) {
     this.commands.assertWritable(workspace);
-    const absolute = await workspacePath(workspace.path, path, 'notes');
+    const kind = notePathKind(path);
+    const absolute = await workspacePath(workspace.path, path, kind);
     if (!(await fileInfo(absolute))) {
       throw new Error(`File not found: ${path}`);
     }
     const files: FileChange[] = [{ path: absolute }];
     let content: string | undefined;
     if (newPath !== undefined) {
-      const destination = await workspacePath(workspace.path, newPath, 'notes');
+      const destination = await workspacePath(workspace.path, newPath, kind);
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
-      content = withNoteIdentity(
-        renameLeadingNoteHeading(
-          await readFile(absolute, 'utf8'),
-          basename(path, extname(path)),
-          basename(newPath, extname(newPath)),
-        ),
-        path,
-      );
+      const raw = await readFile(absolute, 'utf8');
+      content =
+        kind === 'canvas'
+          ? raw
+          : withNoteIdentity(
+              renameLeadingNoteHeading(
+                raw,
+                basename(path, extname(path)),
+                basename(newPath, extname(newPath)),
+              ),
+              path,
+            );
       files.push({ path: destination, content });
     }
     const draft = new WorkspaceDraft(workspace);
@@ -407,7 +457,7 @@ export class NoteService {
       const absolute = await workspacePath(
         this.commands.active().path,
         path,
-        'notes',
+        notePathKind(path),
       );
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error(`Note not found: ${path}`);
@@ -492,7 +542,7 @@ export async function planCitationNotes(
 ) {
   const workspaceId = workspace.data.meta.id;
   const planned: Array<{ path: string; content: string }> = [];
-  for (const notePath of await listFiles(workspace.path)) {
+  for (const notePath of await listFiles(workspace.path, 'notes', false)) {
     const absolute = await workspacePath(workspace.path, notePath, 'notes');
     const existing = await readIfPresent(absolute);
     if (existing === undefined) continue;

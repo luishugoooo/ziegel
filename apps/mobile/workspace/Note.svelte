@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import { EditorView } from '@codemirror/view';
   import { type MarkdownCitationContext, markdownCitationContext } from '@ziegel/editor/citations';
   import { renderNoteMath } from '@ziegel/editor/katex';
-  import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
+  import { EditorBridge } from '../src/workspace/editorBridge';
+  import { collabRemoteAnnotation } from '@ziegel/editor/loro';
   import {
     createMarkdownEditor,
     createNoteImageLoader,
@@ -15,53 +16,90 @@
     revealNoteHighlight,
   } from '@ziegel/editor/markdown';
   import { createNoteLinkIndex, noteTitleKey } from '@ziegel/editor/markdown/syntax';
-  import type { SourceHighlight, SourceItem } from '@ziegel/shared';
-  import { Eye, FileCode2, X } from 'lucide-svelte';
-  import { device, readBlob } from './bridge';
-  import type { Workspace } from './workspace';
-  import Tool from './Tool.svelte';
-  import type { Jump } from './Reader.svelte';
+  import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import NoteToolbar from './NoteToolbar.svelte';
-  interface Props {
-    workspace: Workspace;
-    reveal?: { id: string };
-    id: string;
-    open: (s: SourceItem, jump?: Jump, hash?: string) => void;
-    show: (id: string) => void;
-    confirmDelete: (highlight: SourceHighlight) => void;
-    close: () => void;
+  import { callHostRpc, onHostMessage, readHostBlob, sendToHost } from './webview-rpc';
+
+  interface EditorContextPayload {
+    workspaceId: string;
+    notePath?: string;
+    sources: SourceItem[];
+    noteCollections: Collection[];
+    noteSummaries: NoteSummary[];
+    noteImages: Array<[string, string]>;
+    pageLabels: Array<[string, string[] | null]>;
+    noteEntries: Array<{ docId: string; path: string }>;
   }
+
+  interface InitPayload {
+    docId: string;
+    text: string;
+    writable: boolean;
+    live: boolean;
+    context: EditorContextPayload;
+  }
+
   const access = new Compartment();
+  const bridge = new EditorBridge(false);
   function permissions(writable: boolean) {
     return [EditorState.readOnly.of(!writable), EditorView.editable.of(writable)];
   }
-  function currentHighlight(workspace: Workspace, sourceId: string, id: string) {
-    const source = workspace.projection?.workspace.sources.find((s) => s.id === sourceId);
-    const mark = source?.highlights.find((h) => h.id === id);
-    if (!source || !mark) throw new Error('Highlight unavailable.');
-    return { source, mark };
-  }
-  let { workspace, id, open, show, close, reveal, confirmDelete }: Props = $props();
+
   let parent = $state.raw<HTMLDivElement | null>(null);
   let editor = $state.raw<EditorView | null>(null);
+  let docId = $state.raw('');
+  let initialText = $state.raw<string | null>(null);
+  let writable = $state.raw(false);
   let live = $state.raw(true);
+  let ctxPayload = $state.raw<EditorContextPayload | null>(null);
   let marks = $state.raw<ReturnType<typeof markdownFormattingState>>();
   let cite = $state.raw<MarkdownCitationContext | null>(null);
   let cell = $state.raw<EditorView | null>(null);
+  let reveal = $state.raw<{ id: string; nonce: number } | null>(null);
   const dismiss = () => (cite = null);
-  $effect(() => {
-    const key = id;
-    void workspace.openNote(key).catch((error) => workspace.fail(error));
-    return () => workspace.closeNote(key);
+
+  onMount(() => {
+    const off = onHostMessage((raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const msg = raw as Record<string, unknown>;
+      if (msg.type === 'init') {
+        const init = msg as unknown as InitPayload;
+        docId = init.docId;
+        initialText = init.text;
+        writable = init.writable;
+        live = init.live;
+        ctxPayload = init.context;
+        cite = null;
+      } else if (msg.type === 'ack') {
+        bridge.acknowledge(msg.seen);
+      } else if (msg.type === 'remote-edits') {
+        const view = editor;
+        if (!view) return;
+        view.dispatch({
+          changes: bridge.receive(msg, view.state.doc.length),
+          annotations: [collabRemoteAnnotation.of(true), Transaction.addToHistory.of(false)],
+          filter: false,
+        });
+        sendToHost({ type: 'ack', docId, seen: msg.seq });
+      } else if (msg.type === 'set-writable' && typeof msg.writable === 'boolean') {
+        writable = msg.writable;
+      } else if (msg.type === 'set-live' && typeof msg.live === 'boolean') {
+        cite = null;
+        live = msg.live;
+      } else if (msg.type === 'set-context' && msg.context) {
+        ctxPayload = msg.context as EditorContextPayload;
+      } else if (msg.type === 'reveal-highlight' && typeof msg.id === 'string') {
+        reveal = { id: msg.id, nonce: Date.now() };
+      }
+    });
+    sendToHost({ type: 'ready' });
+    return off;
   });
-  const note = $derived($workspace.notes.get(id));
-  const projection = $derived($workspace.projection);
-  const entry = $derived($workspace.noteEntries.find((e) => e.docId === id));
-  const writable = $derived($workspace.writable && !!entry);
-  const noteCollections = $derived(projection?.workspace.noteCollections);
-  const summaries = $derived($workspace.noteSummaries);
+
   const links = $derived.by(() => {
-    const collections = new Map((noteCollections ?? []).map(({ id, name }) => [id, name]));
+    const summaries = ctxPayload?.noteSummaries ?? [];
+    const noteCollections = ctxPayload?.noteCollections ?? [];
+    const collections = new Map(noteCollections.map(({ id, name }) => [id, name]));
     const counts = new Map<string, number>();
     for (const { title } of summaries) {
       const key = noteTitleKey(title);
@@ -95,72 +133,84 @@
         ),
     };
   });
-  const images = $derived($workspace.noteImages);
+
+  const imageMap = $derived(new Map(ctxPayload?.noteImages ?? []));
+  const pageLabelsMap = $derived(new Map(ctxPayload?.pageLabels ?? []));
+
   const loadImage = $derived.by(() => {
     const abort = new AbortController();
+    const workspaceId = ctxPayload?.workspaceId ?? '';
     return {
       dispose: () => abort.abort(),
       load: createNoteImageLoader(async (path) => {
-        const hash = images.get(path);
-        if (!hash) throw new Error('Image unavailable.');
-        return readBlob(workspace.ref.id, hash, abort.signal, 'png');
+        const hash = imageMap.get(path);
+        if (!hash || !workspaceId) throw new Error('Image unavailable.');
+        return readHostBlob(workspaceId, hash, abort.signal, 'png');
       }),
     };
   });
   $effect(() => {
     return loadImage.dispose;
   });
+
   const context = $derived.by<NoteContext>(() => {
-    const sources = projection?.workspace.sources ?? [];
+    const sources = ctxPayload?.sources ?? [];
+    const entries = ctxPayload?.noteEntries ?? [];
     const jump: NoteContext['jump'] = (sourceId, page, highlightId, _, hash) => {
       const source = getSourceLookups(sources).byId.get(sourceId);
-      if (!source) return workspace.fail('Source unavailable.');
+      if (!source) {
+        sendToHost({ type: 'notify', message: 'Source unavailable.' });
+        return;
+      }
       const h = source.highlights.find((item) => item.id === highlightId);
       const target = h?.anchor.kind === 'pdf' ? h.anchor.page : page;
-      open(source, target ? { page: target, highlight: h?.id } : undefined, h?.attachmentSha256 ?? hash);
+      sendToHost({
+        type: 'jump',
+        sourceId,
+        page: target,
+        highlightId: h?.id,
+        hash: h?.attachmentSha256 ?? hash,
+      });
     };
     return {
       ...links,
       sources,
-      notePath: entry?.path,
+      notePath: ctxPayload?.notePath,
       livePreview: live,
       activeCitationFrom: cite?.from,
       loadImage: loadImage.load,
-      pageLabels: $workspace.pageLabels,
+      pageLabels: pageLabelsMap,
       jump,
       openReader: (sourceId) => jump(sourceId, undefined),
       openNote(path) {
-        const target = workspace.noteEntries.find((item) => item.path === path);
-        if (target) show(target.docId);
+        const target = entries.find((item) => item.path === path);
+        if (target) sendToHost({ type: 'open-note', docId: target.docId });
       },
       openExternal(url) {
-        void device.openExternal(url).catch((error) => workspace.fail(error));
+        sendToHost({ type: 'open-external', url });
       },
-      onNotify: (message) => workspace.fail(message),
+      onNotify: (message) => sendToHost({ type: 'notify', message }),
       highlights: {
         canEdit: (h) => h.anchor.kind === 'pdf',
-        async update(sourceId, id, changes) {
-          const { source, mark } = currentHighlight(workspace, sourceId, id);
-          workspace.highlight(source, {
-            ...mark,
-            ...changes,
-            updatedAt: new Date().toISOString(),
-          });
+        async update(sourceId, highlightId, changes) {
+          sendToHost({ type: 'update-highlight', sourceId, highlightId, changes });
         },
-        async delete(sourceId, id) {
-          confirmDelete(currentHighlight(workspace, sourceId, id).mark);
+        async delete(sourceId, highlightId) {
+          sendToHost({ type: 'delete-highlight', sourceId, highlightId });
         },
       },
     };
   });
+
   $effect(() => {
-    if (!note || !parent) return;
+    const currentDocId = docId;
+    if (!currentDocId || initialText === null || !parent) return;
     return untrack(() => {
-      if (!parent || !note) return;
+      if (!parent || initialText === null) return;
       const view = createMarkdownEditor({
-        parent: parent,
-        doc: note.text.toString(),
-        selection: { anchor: note.text.length },
+        parent,
+        doc: initialText,
+        selection: { anchor: initialText.length },
         nativeSelection: true,
         keyboardShortcuts: false,
         dragAndDrop: false,
@@ -178,22 +228,15 @@
         },
         extensions: [
           EditorView.contentAttributes.of({ 'aria-label': 'Markdown' }),
-          access.of(permissions(workspace.writable)),
+          access.of(permissions(writable)),
           EditorState.changeFilter.of(
-            (tr) => !tr.docChanged || (workspace.writable && !tr.startState.readOnly),
+            (tr) => !tr.docChanged || (writable && !tr.startState.readOnly),
           ),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
             const remote = update.transactions.some((tr) => tr.annotation(collabRemoteAnnotation));
             if (update.docChanged && !remote) {
-              try {
-                workspace.editNote(id, update.changes);
-              } catch (error) {
-                // The rejected edit's citation offsets are invalid in the restored note.
-                cite = null;
-                workspace.fail(error);
-                return;
-              }
+              sendToHost({ type: 'edits', docId: currentDocId, ...bridge.send(update.changes) });
             }
             if (cell) return;
             marks = markdownFormattingState(update.state);
@@ -205,24 +248,12 @@
       });
       editor = view;
       marks = markdownFormattingState(view.state);
-      const unsubscribe = workspace.watchNote(id, (value) => {
-        const before = view.state.doc.toString();
-        if (before === value) return;
-        view.dispatch({
-          changes: editorChange(before, value),
-          annotations: [collabRemoteAnnotation.of(true), Transaction.addToHistory.of(false)],
-          // Preserve the exact CRDT text, including changes to a hidden note identity.
-          filter: false,
-        });
-      });
       const viewport = window.visualViewport;
       const resize = () => {
         if (!viewport) return;
         const bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
         view.dom.closest<HTMLElement>('.note')?.style.setProperty('--keyboard', `${bottom}px`);
       };
-      // WKWebView can overlay the keyboard while Android resizes the layout.
-      // The toolbar and open pickers also reduce the visible editing area.
       const observer = new ResizeObserver(() => {
         view.requestMeasure();
         if (cell?.hasFocus) cell.dispatch({ scrollIntoView: true });
@@ -233,7 +264,6 @@
       viewport?.addEventListener('resize', resize);
       viewport?.addEventListener('scroll', resize);
       return () => {
-        unsubscribe();
         observer.disconnect();
         viewport?.removeEventListener('resize', resize);
         viewport?.removeEventListener('scroll', resize);
@@ -242,47 +272,45 @@
       };
     });
   });
+
   $effect(() => {
     const view = editor;
-    if (!view || !note) return;
+    if (!view || !docId) return;
     if (view.state.readOnly === writable) {
       view.dispatch({ effects: access.reconfigure(permissions(writable)) });
       cite = null;
     }
     refreshNotes(view, context);
   });
+
   $effect(() => {
-    if (!reveal || !note) return;
+    if (!reveal || !editor) return;
     live = true;
     cite = null;
+    const targetId = reveal.id;
     const frame = requestAnimationFrame(() => {
-      if (editor) revealNoteHighlight(editor, reveal!.id);
+      if (editor) revealNoteHighlight(editor, targetId);
     });
     return () => cancelAnimationFrame(frame);
   });
 </script>
 
 <section class="note">
-  <header>
-    <strong>Note</strong>
-    {#if !writable}
-      <small>Read only</small>
-    {/if}
-    <Tool
-      icon={live ? FileCode2 : Eye}
-      label={live ? 'Markdown source' : 'Live preview'}
-      onclick={() => {
-        cite = null;
-        live = !live;
-      }}
-    />
-    <Tool icon={X} label="Close note" onclick={close} />
-  </header>
-  {#if !note}
+  {#if !docId}
     <p>Waiting for this note to sync…</p>
   {/if}
   <div class="note-editor" bind:this={parent}></div>
   {#if writable && marks && editor}
-    <NoteToolbar view={cell ?? editor} parent={editor} {workspace} {context} {marks} {cite} {dismiss} />
+    <NoteToolbar
+      view={cell ?? editor}
+      parent={editor}
+      {context}
+      {marks}
+      {cite}
+      {dismiss}
+      prepareCatalog={() => sendToHost({ type: 'prepare-catalog' })}
+      pickNoteImage={() => callHostRpc<{ asset: string; name: string } | null>('pickNoteImage')}
+      notify={(message) => sendToHost({ type: 'notify', message })}
+    />
   {/if}
 </section>

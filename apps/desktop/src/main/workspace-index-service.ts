@@ -85,6 +85,13 @@ interface ActiveIndex {
 }
 
 function noteSearchDocument(path: string, content: string) {
+  if (extname(path).toLowerCase() === '.zcanvas') {
+    return {
+      path,
+      title: basename(path, extname(path)),
+      content: '',
+    };
+  }
   return {
     path,
     title:
@@ -1002,13 +1009,16 @@ export class WorkspaceIndexService {
         ),
         mapWithConcurrency(snapshot.notes, 16, async (note) => ({
           ...note,
-          content: await readFile(
-            await workspacePath(active.path, note.path, 'notes'),
-            'utf8',
-          ).catch((error) => {
-            if (!isMissing(error)) throw error;
-            return '';
-          }),
+          content:
+            note.kind === 'canvas'
+              ? ''
+              : await readFile(
+                  await workspacePath(active.path, note.path, 'notes'),
+                  'utf8',
+                ).catch((error) => {
+                  if (!isMissing(error)) throw error;
+                  return '';
+                }),
         })),
       ]);
       if (this.active !== active) return;

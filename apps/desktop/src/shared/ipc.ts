@@ -842,6 +842,7 @@ export interface ZiegelApi {
     list(): Promise<NoteSummary[]>;
     read(path: string): Promise<string>;
     exportMarkdown(workspaceId: string, path: string): Promise<boolean>;
+    exportCanvasSvg(workspaceId: string, path: string): Promise<boolean>;
     readImage(path: string): Promise<Uint8Array>;
     importImage(
       notePath: string,

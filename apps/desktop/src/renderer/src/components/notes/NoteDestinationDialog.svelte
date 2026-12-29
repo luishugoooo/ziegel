@@ -30,7 +30,10 @@
   let input = $state<HTMLInputElement | null>(null);
   const matches = $derived.by(() => {
     const term = query.trim().toLowerCase();
-    const options = workspace.noteLinkOptions;
+    const options = workspace.noteLinkOptions.filter(
+      ({ note }) =>
+        note.kind !== 'canvas' && !note.path.toLowerCase().endsWith('.zcanvas'),
+    );
     return term ? options.filter(({ note, detail }) =>
       `${note.title} ${detail} ${note.path}`.toLowerCase().includes(term)) : options;
   });

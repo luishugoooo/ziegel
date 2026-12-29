@@ -1,30 +1,22 @@
 import ExpoModulesCore
 import PencilKit
-import QuartzCore
 import UIKit
 
-/// Crisp tiled paper background rendered in logical canvas coordinates.
+/// A fixed viewport, so extending the document can never stretch previously drawn guides.
 private final class PaperBackgroundView: UIView {
-  override class var layerClass: AnyClass { CATiledLayer.self }
-
-  var paperStyle: String = "dots" {
-    didSet {
-      if oldValue != paperStyle {
-        setNeedsDisplay()
-      }
-    }
+  var paperStyle = "dots" {
+    didSet { if oldValue != paperStyle { setNeedsDisplay() } }
   }
+  private var origin = CGPoint.zero
+  private var zoom: CGFloat = 1
+  private var paperSize = CGSize.zero
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     isUserInteractionEnabled = false
+    contentMode = .redraw
     isOpaque = true
     backgroundColor = UIColor(red: 0xfb / 255.0, green: 0xf9 / 255.0, blue: 0xf5 / 255.0, alpha: 1.0)
-    if let tiled = layer as? CATiledLayer {
-      tiled.levelsOfDetail = 4
-      tiled.levelsOfDetailBias = 3
-      tiled.tileSize = CGSize(width: 512, height: 512)
-    }
   }
 
   @available(*, unavailable)
@@ -32,44 +24,50 @@ private final class PaperBackgroundView: UIView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  func update(origin: CGPoint, zoom: CGFloat, size: CGSize) {
+    guard origin.x.isFinite, origin.y.isFinite, zoom.isFinite, zoom > 0 else { return }
+    guard self.origin != origin || self.zoom != zoom || paperSize != size else { return }
+    self.origin = origin
+    self.zoom = zoom
+    paperSize = size
+    setNeedsDisplay()
+  }
+
   override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext() else { return }
-    ctx.setFillColor(UIColor(red: 0xfb / 255.0, green: 0xf9 / 255.0, blue: 0xf5 / 255.0, alpha: 1.0).cgColor)
+    backgroundColor?.setFill()
     ctx.fill(rect)
-
     guard paperStyle != "plain" else { return }
-    let spacing: CGFloat = 32.0
-    let guideColor = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 0.12).cgColor
-    let startX = floor(rect.minX / spacing) * spacing
-    let startY = floor(rect.minY / spacing) * spacing
-
+    let paper = CGRect(origin: origin, size: CGSize(
+      width: paperSize.width * zoom, height: paperSize.height * zoom
+    ))
+    let visible = paper.intersection(rect)
+    guard !visible.isNull, !visible.isEmpty else { return }
+    ctx.clip(to: visible)
+    let spacing = 32 * zoom
+    let guide = UIColor(red: 0x35 / 255.0, green: 0x2c / 255.0, blue: 0x25 / 255.0, alpha: 0.12).cgColor
+    let startX = origin.x + floor((visible.minX - origin.x) / spacing) * spacing
+    let startY = origin.y + floor((visible.minY - origin.y) / spacing) * spacing
     if paperStyle == "dots" {
-      ctx.setFillColor(guideColor)
-      var y = startY
-      while y <= rect.maxY {
-        var x = startX
-        while x <= rect.maxX {
-          ctx.fillEllipse(in: CGRect(x: x - 0.85, y: y - 0.85, width: 1.7, height: 1.7))
-          x += spacing
+      ctx.setFillColor(guide)
+      let radius = 0.85 * zoom
+      for y in stride(from: startY, through: visible.maxY + radius, by: spacing) {
+        for x in stride(from: startX, through: visible.maxX + radius, by: spacing) {
+          ctx.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
         }
-        y += spacing
       }
-    } else if paperStyle == "ruled" || paperStyle == "grid" {
-      ctx.setStrokeColor(guideColor)
-      ctx.setLineWidth(1.0)
+    } else {
+      ctx.setStrokeColor(guide)
+      ctx.setLineWidth(zoom)
       ctx.beginPath()
-      var y = startY
-      while y <= rect.maxY {
-        ctx.move(to: CGPoint(x: rect.minX, y: y))
-        ctx.addLine(to: CGPoint(x: rect.maxX, y: y))
-        y += spacing
+      for y in stride(from: startY, through: visible.maxY + zoom, by: spacing) {
+        ctx.move(to: CGPoint(x: visible.minX, y: y))
+        ctx.addLine(to: CGPoint(x: visible.maxX, y: y))
       }
       if paperStyle == "grid" {
-        var x = startX
-        while x <= rect.maxX {
-          ctx.move(to: CGPoint(x: x, y: rect.minY))
-          ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
-          x += spacing
+        for x in stride(from: startX, through: visible.maxX + zoom, by: spacing) {
+          ctx.move(to: CGPoint(x: x, y: visible.minY))
+          ctx.addLine(to: CGPoint(x: x, y: visible.maxY))
         }
       }
       ctx.strokePath()
@@ -157,6 +155,22 @@ private final class HighlightCardView: UIView {
       verticalFittingPriority: .fittingSizeLevel
     )
     frame = CGRect(x: card.x, y: card.y, width: targetWidth, height: max(56, ceil(fitting.height)))
+  }
+
+  func setRenderScale(_ targetScale: CGFloat) {
+    let clamped = min(6.0, max(1.0, targetScale))
+    applyScale(clamped, to: self)
+  }
+
+  private func applyScale(_ scale: CGFloat, to view: UIView) {
+    if abs(view.contentScaleFactor - scale) > 0.05 {
+      view.contentScaleFactor = scale
+      view.layer.contentsScale = scale
+      view.setNeedsDisplay()
+    }
+    for child in view.subviews {
+      applyScale(scale, to: child)
+    }
   }
 
   private static func highlightColor(_ name: String) -> UIColor {
@@ -278,8 +292,6 @@ public final class ZiegelCanvasView: ExpoView {
 @MainActor
 private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
   private weak var parent: ZiegelCanvasView?
-  private let scrollView = UIScrollView()
-  private let contentContainer = UIView()
   private let paperView = PaperBackgroundView()
   private let cardsView = UIView()
   private let canvasView = PKCanvasView()
@@ -313,57 +325,41 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     parent.isUserInteractionEnabled = true
     parent.isMultipleTouchEnabled = true
 
-    scrollView.delegate = self
-    scrollView.backgroundColor = UIColor(red: 0xfb / 255.0, green: 0xf9 / 255.0, blue: 0xf5 / 255.0, alpha: 1.0)
-    scrollView.minimumZoomScale = 0.5
-    scrollView.maximumZoomScale = 4.0
-    scrollView.bouncesZoom = true
-    scrollView.alwaysBounceVertical = true
-    scrollView.contentInsetAdjustmentBehavior = .never
-    scrollView.delaysContentTouches = false
-    scrollView.canCancelContentTouches = false
-    scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-
     let initialBounds = CGRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight)
-    contentContainer.frame = initialBounds
-    contentContainer.backgroundColor = .clear
-    contentContainer.isMultipleTouchEnabled = true
-
-    paperView.frame = initialBounds
+    parent.insertSubview(paperView, at: 0)
     cardsView.frame = initialBounds
     cardsView.backgroundColor = .clear
     cardsView.isUserInteractionEnabled = false
 
+    // Let PKCanvasView own zooming and scrolling natively so PencilKit's Metal
+    // tile renderer re-rasterizes both existing and new strokes at full Retina
+    // sharpness for every zoom scale. Never override viewForZooming(in:).
     canvasView.delegate = self
-    canvasView.frame = initialBounds
     canvasView.overrideUserInterfaceStyle = .light
     canvasView.isOpaque = false
     canvasView.backgroundColor = .clear
-    canvasView.isScrollEnabled = false
-    canvasView.minimumZoomScale = 1.0
-    canvasView.maximumZoomScale = 1.0
+    canvasView.isScrollEnabled = true
+    canvasView.minimumZoomScale = 0.5
+    canvasView.maximumZoomScale = 4.0
+    canvasView.bouncesZoom = true
+    canvasView.alwaysBounceVertical = true
     canvasView.contentInsetAdjustmentBehavior = .never
     canvasView.contentSize = initialBounds.size
     canvasView.drawingPolicy = .default
     canvasView.isMultipleTouchEnabled = true
     canvasView.isDrawingEnabled = false
 
-    contentContainer.addSubview(paperView)
-    contentContainer.addSubview(cardsView)
-    contentContainer.addSubview(canvasView)
-    scrollView.addSubview(contentContainer)
-    scrollView.contentSize = initialBounds.size
+    canvasView.insertSubview(cardsView, at: 0)
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
     cardPan.maximumNumberOfTouches = 1
     for gesture in [tap as UIGestureRecognizer, cardPan] {
       gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
       gesture.delegate = self
-      scrollView.addGestureRecognizer(gesture)
+      canvasView.addGestureRecognizer(gesture)
     }
-    scrollView.panGestureRecognizer.require(toFail: cardPan)
-    scrollView.panGestureRecognizer.require(toFail: canvasView.drawingGestureRecognizer)
-    parent.addSubview(scrollView)
+    canvasView.panGestureRecognizer.require(toFail: cardPan)
+    parent.addSubview(canvasView)
 
     configureToolPicker()
   }
@@ -390,18 +386,24 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
 
   func layout(in bounds: CGRect) {
     guard bounds.width > 0, bounds.height > 0, logicalWidth > 0 else { return }
-    scrollView.frame = bounds
+    paperView.frame = bounds
+    syncPaper()
+    guard !canvasView.isZooming, !canvasView.isZoomBouncing else { return }
+    if canvasView.frame != bounds {
+      canvasView.frame = bounds
+    }
     let fit = max(0.25, min(4.0, bounds.width / logicalWidth))
-    let currentScale = scrollView.zoomScale
+    let currentScale = canvasView.zoomScale
     let wasFitted = fitScale.map { abs(currentScale - $0) < 0.001 } ?? true
-    let top = (currentScale.isFinite && currentScale > 0) ? (scrollView.contentOffset.y / currentScale) : 0
-    scrollView.minimumZoomScale = min(0.5, fit)
-    if wasFitted {
-      scrollView.zoomScale = fit
-      scrollView.contentOffset = CGPoint(x: 0, y: max(0, top * fit))
+    let top = (currentScale.isFinite && currentScale > 0) ? (canvasView.contentOffset.y / currentScale) : 0
+    canvasView.minimumZoomScale = min(0.5, fit)
+    if wasFitted && abs(currentScale - fit) > 0.001 {
+      canvasView.zoomScale = fit
+      canvasView.contentOffset = CGPoint(x: 0, y: max(0, top * fit))
     }
     fitScale = fit
-    centerContentHorizontally()
+    resizeLogicalContent()
+    updateCardRenderScale(canvasView.zoomScale)
     ensureVerticalGrowth(extraLogicalY: 0)
   }
 
@@ -420,6 +422,14 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   }
 
   func setSession(docId: String, sessionId: String, writable: Bool, pickerVisible: Bool) {
+    if self.sessionId != sessionId {
+      revision = 0
+      pendingEvents.removeAll()
+      pendingRemoteOps.removeAll()
+      pendingSnapshot = nil
+      isUserDrawing = false
+      ready = false
+    }
     self.docId = docId
     self.sessionId = sessionId
     self.writable = writable
@@ -441,6 +451,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
 
   func setPaper(_ paper: String) {
     paperView.paperStyle = paper
+    syncPaper()
   }
 
   func loadSnapshot(json: String, clearUndo: Bool) {
@@ -497,6 +508,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
         cardViews[card.id] = view
       }
     }
+    updateCardRenderScale(canvasView.zoomScale)
     ensureVerticalGrowth(extraLogicalY: 0)
   }
 
@@ -550,6 +562,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
 
   func replay(redo: Bool) {
     guard ready, writable, !isUserDrawing else { return }
+    captureDrawing()
     let ops = reconciler.replay(redo: redo)
     if !ops.isEmpty {
       applyDrawing(reconciler.rebuildDrawing())
@@ -601,50 +614,77 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     return max(0, rect.maxY)
   }
 
-  func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-    guard scrollView === self.scrollView else { return nil }
-    return contentContainer
-  }
-
   func scrollViewDidZoom(_ scrollView: UIScrollView) {
-    guard scrollView === self.scrollView else { return }
+    guard scrollView === canvasView else { return }
+    syncBackgroundAndCards()
     centerContentHorizontally()
   }
 
   func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-    guard scrollView === self.scrollView, scale.isFinite, scale > 0 else { return }
-    let screenScale = parent?.window?.screen.scale ?? 2.0
-    canvasView.contentScaleFactor = min(6.0, max(1.0, screenScale * scale))
+    guard scrollView === canvasView, scale.isFinite, scale > 0 else { return }
+    syncBackgroundAndCards()
+    updateCardRenderScale(scale)
     centerContentHorizontally()
     ensureVerticalGrowth(extraLogicalY: 0)
   }
 
+  private func updateCardRenderScale(_ zoomScale: CGFloat) {
+    guard zoomScale.isFinite, zoomScale > 0 else { return }
+    let screenScale = parent?.window?.screen.scale ?? 2.0
+    let targetScale = min(6.0, max(1.0, screenScale * zoomScale))
+    for view in cardViews.values {
+      view.setRenderScale(targetScale)
+    }
+  }
+
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    guard scrollView === self.scrollView else { return }
+    guard scrollView === canvasView else { return }
+    syncPaper()
     ensureVerticalGrowth(extraLogicalY: 0)
   }
 
+  private func syncBackgroundAndCards() {
+    let scale = canvasView.zoomScale
+    guard scale.isFinite, scale > 0, logicalWidth > 0, logicalHeight > 0 else { return }
+    let logicalBounds = CGRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight)
+    let scaledCenter = CGPoint(x: logicalWidth * scale * 0.5, y: logicalHeight * scale * 0.5)
+    let scaleTransform = CGAffineTransform(scaleX: scale, y: scale)
+    syncPaper()
+    cardsView.transform = scaleTransform
+    cardsView.bounds = logicalBounds
+    cardsView.center = scaledCenter
+    canvasView.sendSubviewToBack(cardsView)
+  }
+
+  private func syncPaper() {
+    let offset = canvasView.contentOffset
+    paperView.update(
+      origin: CGPoint(x: -offset.x, y: -offset.y),
+      zoom: canvasView.zoomScale,
+      size: CGSize(width: logicalWidth, height: logicalHeight)
+    )
+  }
+
   private func centerContentHorizontally() {
-    let boundsWidth = scrollView.bounds.width
-    let contentWidth = scrollView.contentSize.width
+    let boundsWidth = canvasView.bounds.width
+    let contentWidth = canvasView.contentSize.width
     guard boundsWidth.isFinite, contentWidth.isFinite, boundsWidth > 0 else { return }
     let insetX = max(0, (boundsWidth - contentWidth) * 0.5)
-    if abs(scrollView.contentInset.left - insetX) > 0.5 {
-      scrollView.contentInset = UIEdgeInsets(top: 0, left: insetX, bottom: 0, right: insetX)
+    if abs(canvasView.contentInset.left - insetX) > 0.5 {
+      canvasView.contentInset = UIEdgeInsets(top: 0, left: insetX, bottom: 0, right: insetX)
     }
   }
 
   private func resizeLogicalContent() {
-    let scale = scrollView.zoomScale
+    let scale = canvasView.zoomScale
     guard scale.isFinite, scale > 0, logicalWidth > 0, logicalHeight > 0 else { return }
-    let logicalBounds = CGRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight)
-    contentContainer.bounds = logicalBounds
-    contentContainer.center = CGPoint(x: logicalWidth * scale * 0.5, y: logicalHeight * scale * 0.5)
-    paperView.frame = logicalBounds
-    cardsView.frame = logicalBounds
-    canvasView.frame = logicalBounds
-    canvasView.contentSize = logicalBounds.size
-    scrollView.contentSize = CGSize(width: logicalWidth * scale, height: logicalHeight * scale)
+    let nextSize = CGSize(width: logicalWidth * scale, height: logicalHeight * scale)
+    if abs(canvasView.contentSize.width - nextSize.width) > 0.5
+      || abs(canvasView.contentSize.height - nextSize.height) > 0.5
+    {
+      canvasView.contentSize = nextSize
+    }
+    syncBackgroundAndCards()
     centerContentHorizontally()
   }
 
@@ -670,19 +710,19 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
   }
 
   private func ensureVerticalGrowth(extraLogicalY: CGFloat) {
-    guard !isUpdatingContentSize else { return }
-    let scale = scrollView.zoomScale
-    guard scale.isFinite, scale > 0, scrollView.bounds.height > 0 else { return }
+    guard !isUpdatingContentSize, !canvasView.isZooming, !canvasView.isZoomBouncing else { return }
+    let scale = canvasView.zoomScale
+    guard scale.isFinite, scale > 0, canvasView.bounds.height > 0 else { return }
     let safeExtraY = extraLogicalY.isFinite ? max(0, extraLogicalY) : 0
-    let visibleBottom = max(0, (scrollView.contentOffset.y + scrollView.bounds.height) / scale)
-    let viewportHeight = max(512, scrollView.bounds.height / scale)
+    let visibleBottom = max(0, (canvasView.contentOffset.y + canvasView.bounds.height) / scale)
+    let viewportHeight = max(512, canvasView.bounds.height / scale)
     let cardBottom = cardViews.values
       .map { Self.finiteMaxY($0.frame) }
       .max() ?? 0
     let threshold = max(safeExtraY, cardBottom, visibleBottom) + viewportHeight
     guard threshold.isFinite else { return }
     let required = min(262_144, max(logicalHeight, ceil(threshold / 1024) * 1024))
-    if required > logicalHeight || contentContainer.bounds.width != logicalWidth {
+    if required > logicalHeight {
       isUpdatingContentSize = true
       logicalHeight = required
       resizeLogicalContent()
@@ -698,6 +738,7 @@ private final class CanvasHostController: NSObject, PKCanvasViewDelegate, UIGest
     captureDrawing()
     ready = false
     canvasView.isDrawingEnabled = false
+    cardPan.isEnabled = false
     handleWindowChange(attached: false)
     return pendingEvents
   }

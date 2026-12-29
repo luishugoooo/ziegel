@@ -1,6 +1,10 @@
 import ExpoModulesCore
 
 public final class ZiegelCanvasModule: Module {
+  // React detaches the view ref before effect cleanup. Keep the native session
+  // reachable by ID until JS has drained its last unacknowledged revisions.
+  @MainActor private var sessions: [String: ZiegelCanvasView] = [:]
+
   public func definition() -> ModuleDefinition {
     Name("ZiegelCanvas")
 
@@ -11,6 +15,12 @@ public final class ZiegelCanvasModule: Module {
       return false
     }
 
+    AsyncFunction("finishSession") { [weak self] (sessionId: String) -> [[String: Any]] in
+      MainActor.assumeIsolated {
+        self?.sessions.removeValue(forKey: sessionId)?.finishSession() ?? []
+      }
+    }.runOnQueue(.main)
+
     View(ZiegelCanvasView.self) {
       Events("onReady", "onLocalOps", "onHistoryChange", "onItemAction", "onError")
 
@@ -18,9 +28,10 @@ public final class ZiegelCanvasModule: Module {
 
       // Run view commands explicitly on the main queue so UIKit / PencilKit access
       // is isolated on MainActor and promises observe the completed edit.
-      AsyncFunction("setSession") {
+      AsyncFunction("setSession") { [weak self]
         (view: ZiegelCanvasView, docId: String, sessionId: String, writable: Bool, pickerVisible: Bool) in
         MainActor.assumeIsolated {
+          self?.sessions[sessionId] = view
           view.setSession(
             docId: docId,
             sessionId: sessionId,
@@ -52,10 +63,6 @@ public final class ZiegelCanvasModule: Module {
 
       AsyncFunction("acknowledge") { (view: ZiegelCanvasView, revision: Int) in
         MainActor.assumeIsolated { view.acknowledge(revision) }
-      }.runOnQueue(.main)
-
-      AsyncFunction("finishSession") { (view: ZiegelCanvasView) in
-        MainActor.assumeIsolated { view.finishSession() }
       }.runOnQueue(.main)
 
       AsyncFunction("undo") { (view: ZiegelCanvasView) in

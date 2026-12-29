@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import {
+  type CanvasFile,
+  parseCanvasFile,
+  serializeCanvasFile,
+} from '@ziegel/canvas';
+import {
   annotationReferences,
   findNoteLinks,
   inLiteralMarkdown,
@@ -978,29 +983,42 @@ export function copyToWorkspace(
           }
         }
 
-        const loadedNotes: Array<{ path: string; body: string }> = [];
+        const loadedNotes: Array<{
+          path: string;
+          body: string;
+          canvas?: CanvasFile;
+        }> = [];
         const embeddedHighlightsBySource = new Map<string, Set<string>>();
         const citedSourceIds = new Set<string>();
         const referencedAssets = new Set<string>();
 
         for (const notePath of orderedNotePaths) {
-          const absolute = await workspacePath(origin.path, notePath, 'notes');
+          const isCanvas = posix.extname(notePath).toLowerCase() === '.zcanvas';
+          const absolute = await workspacePath(
+            origin.path,
+            notePath,
+            isCanvas ? 'canvas' : 'notes',
+          );
           const raw = await readIfPresent(absolute);
           if (raw === undefined) {
             throw new Error(`Note not found: ${notePath}`);
           }
-          const body = raw.slice(noteIdentityHeader(raw).length);
-          loadedNotes.push({ path: notePath, body });
+          const canvas = isCanvas ? parseCanvasFile(raw) : undefined;
+          const body = canvas ? '' : raw.slice(noteIdentityHeader(raw).length);
+          loadedNotes.push({ path: notePath, body, canvas });
 
-          for (const embed of scanHighlightEmbeds(body)) {
-            const owner = originHighlightOwner.get(embed.id);
+          const highlights = canvas
+            ? canvas.items.map((item) => item.highlightId)
+            : scanHighlightEmbeds(body).map((embed) => embed.id);
+          for (const id of highlights) {
+            const owner = originHighlightOwner.get(id);
             if (!owner) continue;
             let set = embeddedHighlightsBySource.get(owner.source.id);
             if (!set) {
               set = new Set();
               embeddedHighlightsBySource.set(owner.source.id, set);
             }
-            set.add(embed.id);
+            set.add(id);
           }
 
           for (const { parsed } of noteSourceLinks(body)) {
@@ -1125,25 +1143,36 @@ export function copyToWorkspace(
           ),
         );
         for (const path of reserved) usedNotePaths.add(path);
-        for (const { path: originNotePath, body } of loadedNotes) {
+        for (const { path: originNotePath, body, canvas } of loadedNotes) {
           const target = await availableCaseInsensitiveCopyPath(
             destination.path,
             originNotePath,
-            'notes',
+            canvas ? 'canvas' : 'notes',
             usedNotePaths,
             'copy',
           );
-          const rewritten = rewriteCopiedNoteMarkdown(body, {
-            originNotePath,
-            destNotePath: target.path,
-            originWorkspaceId: origin.data.meta.id,
-            destWorkspaceId: destination.data.meta.id,
-            originSourcesByCitekey,
-            citekeyMap: session.keys,
-            sourceIdMap: session.sourceIdMap,
-            highlightIdMap: session.highlightIdMap,
-            assetPathMap,
-          });
+          const highlightIdMap = session.highlightIdMap;
+          const rewritten = canvas
+            ? serializeCanvasFile({
+                ...canvas,
+                id: randomUUID(),
+                items: canvas.items.map((item) => ({
+                  ...item,
+                  highlightId:
+                    highlightIdMap.get(item.highlightId) ?? item.highlightId,
+                })),
+              })
+            : rewriteCopiedNoteMarkdown(body, {
+                originNotePath,
+                destNotePath: target.path,
+                originWorkspaceId: origin.data.meta.id,
+                destWorkspaceId: destination.data.meta.id,
+                originSourcesByCitekey,
+                citekeyMap: session.keys,
+                sourceIdMap: session.sourceIdMap,
+                highlightIdMap: session.highlightIdMap,
+                assetPathMap,
+              });
 
           let destCollectionIds: string[] = [];
           if (placement.mode === 'target') {

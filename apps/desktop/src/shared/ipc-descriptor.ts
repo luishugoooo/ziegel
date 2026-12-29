@@ -137,6 +137,7 @@ export const ipcDescriptor = {
       list: 'ziegel:notes:list',
       read: 'ziegel:notes:read',
       exportMarkdown: 'ziegel:notes:exportMarkdown',
+      exportCanvasSvg: 'ziegel:notes:exportCanvasSvg',
       readImage: 'ziegel:notes:readImage',
       importImage: 'ziegel:notes:importImage',
       create: 'ziegel:notes:create',
