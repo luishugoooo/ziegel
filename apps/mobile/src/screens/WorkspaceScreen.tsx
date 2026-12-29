@@ -1,43 +1,39 @@
-import {
-  formatAuthorName,
-  type SourceHighlight,
-  type SourceItem,
-} from '@ziegel/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
-  FlatList,
-  PanResponder,
-  Pressable,
-  ScrollView,
+  type LayoutChangeEvent,
   StyleSheet,
-  Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { isNativeCanvasSupported } from '../../modules/ziegel-canvas';
 import type { Jump } from '../api';
-import { Icon } from '../components/Icon';
 import {
   AnnotationSheet,
   MetadataSheet,
   NameSheet,
   SourceNoteSheet,
 } from '../components/Sheets';
-import { ErrorBanner, IconButton } from '../components/Ui';
-import { device } from '../device';
+import { SplitDivider } from '../components/SplitDivider';
+import { WorkspaceErrorBanner } from '../components/Ui';
+import { WorkspaceSidebar } from '../components/WorkspaceSidebar';
 import { CanvasPane } from '../panes/CanvasPane';
 import { NotePane } from '../panes/NotePane';
 import { PdfPane } from '../panes/PdfPane';
 import { useTheme } from '../theme';
-import { useWorkspace } from '../workspace/useWorkspace';
 import {
-  collectionTree,
-  type Pin as PinKey,
-  pdfFiles,
-  type Workspace,
-} from '../workspace/workspace';
+  selectWorkspaceScreenState,
+  workspaceScreenStateEqual,
+} from '../workspace/paneSelectors';
+import {
+  clampSplitPct,
+  DEFAULT_SPLIT_PCT,
+  resolvePaneVisibility,
+  sidebarWidthForWindow,
+} from '../workspace/splitLayout';
+import { useWorkspaceSelector } from '../workspace/useWorkspace';
+import { pdfFiles, type Workspace } from '../workspace/workspace';
 
 export function WorkspaceScreen({
   workspace,
@@ -46,7 +42,6 @@ export function WorkspaceScreen({
   workspace: Workspace;
   onExit: () => void;
 }) {
-  useWorkspace(workspace);
   const theme = useTheme();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const compact = winWidth < 900 || winWidth < winHeight;
@@ -55,6 +50,7 @@ export function WorkspaceScreen({
   const [sourceId, setSourceId] = useState('');
   const [fileHash, setFileHash] = useState<string | undefined>();
   const [noteId, setNoteId] = useState('');
+  const [compactFocus, setCompactFocus] = useState<'pdf' | 'note'>('pdf');
   const [jump, setJump] = useState<Jump | undefined>();
   const [reveal, setReveal] = useState<{ id: string } | undefined>();
   const [libraryOpen, setLibraryOpen] = useState(true);
@@ -66,39 +62,61 @@ export function WorkspaceScreen({
     mark: SourceHighlight;
     deleting?: boolean;
   } | null>(null);
-  const [splitPct, setSplitPct] = useState(42);
-  const panesWidthRef = useRef(1);
-  const splitStartRef = useRef(42);
+  const [splitPct, setSplitPct] = useState(DEFAULT_SPLIT_PCT);
+  const [panesWidth, setPanesWidth] = useState(0);
 
-  const data = workspace.projection?.workspace;
-  const source = data?.sources.find((s) => s.id === sourceId);
-  const files = useMemo(() => (source ? pdfFiles(source) : []), [source]);
-  const activeFile = files.find((f) => f.sha256 === fileHash) ?? files[0];
-  const hasOpenPane = Boolean(activeFile || noteId);
+  const sourceIdRef = useRef(sourceId);
+  sourceIdRef.current = sourceId;
+  const noteIdRef = useRef(noteId);
+  noteIdRef.current = noteId;
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+
+  const { activePdfKey, activeNoteKind, noteHasWikiLink } =
+    useWorkspaceSelector(
+      workspace,
+      (ws) => selectWorkspaceScreenState(ws, sourceId, fileHash, noteId),
+      workspaceScreenStateEqual,
+    );
+
+  const hasPdf = Boolean(activePdfKey);
+  const hasNote = Boolean(noteId);
+  const hasOpenPane = hasPdf || hasNote;
+
+  const dialogSourceId =
+    dialog === 'from-source'
+      ? sourceId
+      : dialog.startsWith('source:')
+        ? dialog.slice(7)
+        : '';
+  const dialogSource = useWorkspaceSelector(workspace, (ws) =>
+    dialogSourceId
+      ? ws.projection?.workspace.sources.find((s) => s.id === dialogSourceId)
+      : undefined,
+  );
 
   const needsCatalog = Boolean(
-    (libraryOpen && tab === 'notes') ||
-      annotation ||
-      (noteId &&
-        !workspace.isCanvas(noteId) &&
-        workspace.noteText(noteId)?.includes('[[')),
+    (libraryOpen && tab === 'notes') || annotation || noteHasWikiLink,
   );
   useEffect(() => {
     if (needsCatalog) void workspace.prepareCatalog();
   }, [needsCatalog, workspace]);
 
   const leaveWorkspace = useCallback(async () => {
-    if (noteId && workspace.isCanvas(noteId)) {
+    const activeNote = noteIdRef.current;
+    if (activeNote && workspace.isCanvas(activeNote)) {
       setNoteId('');
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     try {
       await workspace.drainCanvasSessions();
-      onExit();
+      onExitRef.current();
     } catch (error) {
       workspace.fail(error);
     }
-  }, [noteId, workspace, onExit]);
+  }, [workspace]);
 
   const handleBack = useCallback(() => {
     if (annotation) {
@@ -109,12 +127,13 @@ export function WorkspaceScreen({
       setDialog('');
       return true;
     }
-    if (noteId) {
+    if (noteIdRef.current) {
       setNoteId('');
-      if (!source) setLibraryOpen(true);
+      if (sourceIdRef.current) setCompactFocus('pdf');
+      else setLibraryOpen(true);
       return true;
     }
-    if (source) {
+    if (sourceIdRef.current) {
       setSourceId('');
       setJump(undefined);
       setLibraryOpen(true);
@@ -122,7 +141,7 @@ export function WorkspaceScreen({
     }
     void leaveWorkspace();
     return true;
-  }, [annotation, dialog, noteId, source, leaveWorkspace]);
+  }, [annotation, dialog, leaveWorkspace]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', handleBack);
@@ -136,14 +155,19 @@ export function WorkspaceScreen({
         workspace.fail('This PDF is unavailable.');
         return;
       }
-      const changed = s.id !== sourceId;
+      const changed = s.id !== sourceIdRef.current;
       setSourceId(s.id);
       setFileHash(file.sha256);
       setJump(j);
+      setCompactFocus('pdf');
       setLibraryOpen(false);
-      if (compact || (!fromNote && !j && changed)) setNoteId('');
+      if (compactRef.current) {
+        if (!fromNote && !j) setNoteId('');
+      } else if (!fromNote && !j && changed) {
+        setNoteId('');
+      }
     },
-    [compact, sourceId, workspace],
+    [workspace],
   );
 
   const openSourceFromNote = useCallback(
@@ -154,594 +178,170 @@ export function WorkspaceScreen({
   const showNote = useCallback((id: string, highlightId?: string) => {
     setReveal(highlightId ? { id: highlightId } : undefined);
     setNoteId(id);
+    setCompactFocus('note');
     setLibraryOpen(false);
   }, []);
 
-  const status = workspace.saving
-    ? 'Saving…'
-    : !workspace.session
-      ? 'On this device'
-      : workspace.role === 'viewer'
-        ? 'Read only'
-        : workspace.state.status === 'ready'
-          ? workspace.storage.pending.size
-            ? 'Syncing…'
-            : 'Synced'
-          : workspace.state.status === 'backoff'
-            ? 'Offline'
-            : workspace.state.status;
-
-  const term = filter.trim().toLowerCase();
-  const collectionIds = useMemo(
-    () => (data && collection ? collectionTree(data, collection) : null),
-    [data, collection],
+  const handleOpenNoteFromSidebar = useCallback(
+    (id: string) => {
+      showNote(id);
+      if (compactRef.current) setSourceId('');
+    },
+    [showNote],
   );
 
-  const sources = useMemo(() => {
-    if (!data) return [];
-    const recent = (s: SourceItem) =>
-      Math.max(
-        0,
-        ...pdfFiles(s).map((f) => workspace.positions[f.sha256]?.at ?? 0),
-      );
-    return data.sources
-      .filter(
-        (s) =>
-          (!collectionIds ||
-            s.collectionIds.some((c) => collectionIds.has(c))) &&
-          [
-            s.title,
-            s.year,
-            s.citekey,
-            ...s.authors.map(formatAuthorName),
-            ...s.tags,
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(term),
-      )
-      .sort((a, b) => recent(b) - recent(a) || a.title.localeCompare(b.title));
-  }, [data, collectionIds, term, workspace.positions]);
+  const handleImportedPdf = useCallback((id: string, hash: string) => {
+    setSourceId(id);
+    setFileHash(hash);
+    setNoteId('');
+    setJump(undefined);
+    setCompactFocus('pdf');
+    setLibraryOpen(false);
+  }, []);
 
-  const noteEntries = useMemo(() => {
-    return workspace.allNoteEntries.filter((entry) => {
-      const searchable =
-        entry.kind === 'canvas'
-          ? workspace.canvasTitle(entry)
-          : (workspace.noteText(entry.docId) ?? entry.name);
-      return searchable.toLowerCase().includes(term);
-    });
-  }, [workspace.allNoteEntries, term, workspace]);
+  const handleSelectAttachment = useCallback((sha: string) => {
+    setFileHash(sha);
+    setJump(undefined);
+  }, []);
 
-  const bannerMessage =
-    workspace.writeError ||
-    workspace.error ||
-    workspace.pinError ||
-    ('reason' in workspace.state ? workspace.state.reason : '');
+  const handleBackToLibrary = useCallback(() => {
+    setSourceId('');
+    setNoteId('');
+    setLibraryOpen(true);
+  }, []);
 
-  const dividerResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: () => {
-        splitStartRef.current = splitPct;
-      },
-      onPanResponderMove: (_evt, gesture) => {
-        const w = Math.max(1, panesWidthRef.current);
-        const deltaPct = (-gesture.dx / w) * 100;
-        const next = Math.min(
-          62,
-          Math.max(28, splitStartRef.current + deltaPct),
-        );
-        setSplitPct(next);
-      },
-    }),
-  ).current;
+  const handleToggleLibrary = useCallback(() => {
+    setLibraryOpen((v) => !v);
+  }, []);
 
-  function renderPinButton(key: PinKey) {
-    if (!workspace.session) return null;
-    const active = workspace.pins.includes(key);
-    return (
-      <IconButton
-        icon={active ? 'pin.slash' : 'pin'}
-        label={active ? 'Unpin' : 'Keep offline'}
-        active={active}
-        size={15}
-        onPress={() => workspace.togglePin(key)}
-      />
+  const handleHideSidebar = useCallback(() => {
+    setLibraryOpen(false);
+  }, []);
+
+  const handleCreateNoteFromSource = useCallback(() => {
+    setDialog('from-source');
+  }, []);
+
+  const handleAnnotate = useCallback((mark: SourceHighlight) => {
+    setAnnotation({ mark });
+  }, []);
+
+  const handleConfirmDeleteHighlight = useCallback((mark: SourceHighlight) => {
+    setAnnotation({ mark, deleting: true });
+  }, []);
+
+  const handleCloseNote = useCallback(() => {
+    setNoteId('');
+    if (sourceIdRef.current) setCompactFocus('pdf');
+    else setLibraryOpen(true);
+  }, []);
+
+  const handleCommitSplit = useCallback((nextPct: number) => {
+    setSplitPct(nextPct);
+  }, []);
+
+  const handlePanesLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = event.nativeEvent.layout.width;
+    setPanesWidth((prev) =>
+      Math.abs(prev - nextWidth) >= 1 ? nextWidth : prev,
     );
-  }
+  }, []);
+
+  const handleLeavePress = useCallback(() => {
+    void leaveWorkspace();
+  }, [leaveWorkspace]);
 
   const showSidebar = libraryOpen || !hasOpenPane;
   const showPanes = hasOpenPane && (!compact || !libraryOpen);
-  const metadataSource = dialog.startsWith('source:')
-    ? data?.sources.find((s) => s.id === dialog.slice(7))
-    : undefined;
+  const {
+    showPdf,
+    showNote: showNotePane,
+    showSplit,
+  } = resolvePaneVisibility({
+    hasPdf,
+    hasNote,
+    compact,
+    compactFocus,
+  });
+  const effectiveSplitPct = clampSplitPct(splitPct, panesWidth);
+  const dockedSidebarWidth = sidebarWidthForWindow(winWidth);
+  const noteToggleLibrary = showPdf ? undefined : handleToggleLibrary;
+  const canvasSuspended = Boolean(
+    dialog || annotation || (compact && libraryOpen),
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: theme.background }]}>
-      {bannerMessage ? (
-        <ErrorBanner
-          message={bannerMessage}
-          onPress={() => {
-            if (workspace.writeError) workspace.retry();
-            else if (workspace.error) workspace.fail('');
-            else if (workspace.pinError) void workspace.fetchPins();
-            else workspace.fail('');
-          }}
-        />
-      ) : null}
+      <WorkspaceErrorBanner workspace={workspace} />
 
       <View style={styles.main}>
         {showSidebar ? (
-          <View
-            style={[
-              styles.sidebar,
-              hasOpenPane && !compact
-                ? styles.sidebarDocked
-                : styles.sidebarFull,
-              {
-                backgroundColor: theme.sidebar,
-                borderRightColor: theme.border,
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.sidebarHeader,
-                { borderBottomColor: theme.border },
-              ]}
-            >
-              <IconButton
-                icon="chevron.left"
-                label="Workspaces"
-                onPress={() => void leaveWorkspace()}
-              />
-              <Text
-                numberOfLines={1}
-                style={[styles.workspaceName, { color: theme.foreground }]}
-              >
-                {workspace.ref.name}
-              </Text>
-              {renderPinButton('all')}
-              {hasOpenPane ? (
-                <IconButton
-                  icon="sidebar.left"
-                  label="Hide library"
-                  onPress={() => setLibraryOpen(false)}
-                />
-              ) : null}
-            </View>
-
-            <View style={styles.toolbarRow}>
-              <View
-                style={[
-                  styles.segmented,
-                  {
-                    backgroundColor: theme.background,
-                    borderColor: theme.border,
-                  },
-                ]}
-              >
-                <Pressable
-                  onPress={() => setTab('library')}
-                  style={[
-                    styles.segItem,
-                    tab === 'library' && { backgroundColor: theme.accent },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.segText,
-                      {
-                        color:
-                          tab === 'library'
-                            ? theme.foreground
-                            : theme.mutedForeground,
-                      },
-                    ]}
-                  >
-                    Library
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setTab('notes')}
-                  style={[
-                    styles.segItem,
-                    tab === 'notes' && { backgroundColor: theme.accent },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.segText,
-                      {
-                        color:
-                          tab === 'notes'
-                            ? theme.foreground
-                            : theme.mutedForeground,
-                      },
-                    ]}
-                  >
-                    Notes
-                  </Text>
-                </Pressable>
-              </View>
-
-              {workspace.writable && data ? (
-                <View style={styles.actionGroup}>
-                  {tab === 'notes' ? (
-                    <>
-                      {canvasSupported ? (
-                        <IconButton
-                          icon="pencil.tip"
-                          label="New canvas"
-                          onPress={() => setDialog('canvas')}
-                        />
-                      ) : null}
-                      <IconButton
-                        icon="plus"
-                        label="New note"
-                        onPress={() => setDialog('note')}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <IconButton
-                        icon="folder.badge.plus"
-                        label="New collection"
-                        onPress={() => setDialog('collection')}
-                      />
-                      <IconButton
-                        icon="doc.badge.plus"
-                        label="Import PDF"
-                        onPress={() => {
-                          void device.pick('pdf').then((file) => {
-                            if (!file) return;
-                            const id = workspace.importPdf(file, collection);
-                            setSourceId(id);
-                            setFileHash(file.hash);
-                            setNoteId('');
-                            setJump(undefined);
-                            setLibraryOpen(false);
-                          });
-                        }}
-                      />
-                    </>
-                  )}
-                </View>
-              ) : null}
-            </View>
-
-            <View
-              style={[
-                styles.searchWrap,
-                {
-                  backgroundColor: theme.background,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <Icon
-                name="magnifyingglass"
-                size={14}
-                color={theme.mutedForeground}
-              />
-              <TextInput
-                value={filter}
-                onChangeText={setFilter}
-                placeholder={tab === 'notes' ? 'Find a note' : 'Find a source'}
-                placeholderTextColor={theme.mutedForeground}
-                clearButtonMode="while-editing"
-                style={[styles.searchInput, { color: theme.foreground }]}
-              />
-            </View>
-
-            {tab === 'library' && data && data.collections.length > 0 ? (
-              <View style={styles.collectionsRow}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.collectionsScroll}
-                >
-                  <Pressable
-                    onPress={() => setCollection('')}
-                    style={[
-                      styles.collectionChip,
-                      {
-                        borderColor: !collection ? theme.primary : theme.border,
-                        backgroundColor: !collection
-                          ? theme.accent
-                          : theme.background,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.collectionChipText,
-                        { color: theme.foreground },
-                      ]}
-                    >
-                      All
-                    </Text>
-                  </Pressable>
-                  {data.collections.map((c) => {
-                    const active = c.id === collection;
-                    return (
-                      <Pressable
-                        key={c.id}
-                        onPress={() => setCollection(active ? '' : c.id)}
-                        style={[
-                          styles.collectionChip,
-                          {
-                            borderColor: active ? theme.primary : theme.border,
-                            backgroundColor: active
-                              ? theme.accent
-                              : theme.background,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.collectionChipText,
-                            { color: theme.foreground },
-                          ]}
-                        >
-                          {c.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-                {workspace.session ? (
-                  <View style={styles.collectionPinSlot}>
-                    {collection
-                      ? renderPinButton(`collection:${collection}`)
-                      : null}
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            <View style={styles.listArea}>
-              {!data ? (
-                <Text
-                  style={[styles.emptyText, { color: theme.mutedForeground }]}
-                >
-                  Waiting for workspace data…
-                </Text>
-              ) : tab === 'notes' ? (
-                <FlatList
-                  data={noteEntries}
-                  keyExtractor={(item) => item.docId}
-                  keyboardShouldPersistTaps="handled"
-                  contentContainerStyle={styles.listContent}
-                  ListEmptyComponent={
-                    <Text
-                      style={[
-                        styles.emptyText,
-                        { color: theme.mutedForeground },
-                      ]}
-                    >
-                      No notes yet
-                    </Text>
-                  }
-                  renderItem={({ item }) => {
-                    const isCanvas = item.kind === 'canvas';
-                    const active = noteId === item.docId;
-                    return (
-                      <Pressable
-                        onPress={() => {
-                          showNote(item.docId);
-                          if (compact) setSourceId('');
-                        }}
-                        style={({ pressed }) => [
-                          styles.listRow,
-                          active && { backgroundColor: theme.accent },
-                          pressed && { backgroundColor: theme.accent },
-                        ]}
-                      >
-                        <Icon
-                          name={isCanvas ? 'pencil.tip' : 'doc.text'}
-                          size={16}
-                          color={active ? theme.primary : theme.mutedForeground}
-                        />
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.rowTitle,
-                            { color: theme.foreground },
-                            active && { fontWeight: '600' },
-                          ]}
-                        >
-                          {workspace.entryTitle(item)}
-                        </Text>
-                      </Pressable>
-                    );
-                  }}
-                />
-              ) : (
-                <FlatList
-                  data={sources}
-                  keyExtractor={(item) => item.id}
-                  keyboardShouldPersistTaps="handled"
-                  contentContainerStyle={styles.listContent}
-                  ListEmptyComponent={
-                    <Text
-                      style={[
-                        styles.emptyText,
-                        { color: theme.mutedForeground },
-                      ]}
-                    >
-                      {data.sources.length
-                        ? 'No matching sources'
-                        : 'Import a PDF to start reading.'}
-                    </Text>
-                  }
-                  renderItem={({ item: s }) => {
-                    const active = sourceId === s.id;
-                    const hasPdf = pdfFiles(s).length > 0;
-                    const metaLine = [
-                      s.authors.map(formatAuthorName).join(', '),
-                      s.year,
-                      !hasPdf ? 'No PDF' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ');
-                    return (
-                      <View
-                        style={[
-                          styles.sourceRow,
-                          active && { backgroundColor: theme.accent },
-                        ]}
-                      >
-                        <Pressable
-                          onPress={() => openSource(s)}
-                          style={styles.sourceMain}
-                        >
-                          <Icon
-                            name="book"
-                            size={16}
-                            color={
-                              active ? theme.primary : theme.mutedForeground
-                            }
-                          />
-                          <View style={styles.sourceText}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.rowTitle,
-                                { color: theme.foreground },
-                                active && { fontWeight: '600' },
-                              ]}
-                            >
-                              {s.title}
-                            </Text>
-                            {metaLine ? (
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  styles.rowMeta,
-                                  { color: theme.mutedForeground },
-                                ]}
-                              >
-                                {metaLine}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </Pressable>
-                        {hasPdf ? renderPinButton(`source:${s.id}`) : null}
-                        <IconButton
-                          icon="info.circle"
-                          label={`Details for ${s.title}`}
-                          size={15}
-                          onPress={() => setDialog(`source:${s.id}`)}
-                        />
-                      </View>
-                    );
-                  }}
-                />
-              )}
-            </View>
-
-            <View
-              style={[styles.sidebarFooter, { borderTopColor: theme.border }]}
-            >
-              {workspace.downloading ? (
-                <View style={styles.footerStatus}>
-                  <Icon
-                    name="icloud.and.arrow.down"
-                    size={14}
-                    color={theme.mutedForeground}
-                  />
-                  <Text
-                    style={[
-                      styles.footerText,
-                      { color: theme.mutedForeground },
-                    ]}
-                  >
-                    Downloading PDFs…
-                  </Text>
-                </View>
-              ) : (
-                <Text
-                  style={[styles.footerText, { color: theme.mutedForeground }]}
-                >
-                  {status}
-                </Text>
-              )}
-            </View>
-          </View>
+          <WorkspaceSidebar
+            workspace={workspace}
+            docked={hasOpenPane && !compact}
+            dockedWidth={dockedSidebarWidth}
+            hasOpenPane={hasOpenPane}
+            canvasSupported={canvasSupported}
+            sourceId={sourceId}
+            noteId={noteId}
+            tab={tab}
+            filter={filter}
+            collection={collection}
+            onChangeTab={setTab}
+            onChangeFilter={setFilter}
+            onChangeCollection={setCollection}
+            onLeaveWorkspace={handleLeavePress}
+            onHideSidebar={handleHideSidebar}
+            onOpenDialog={setDialog}
+            onOpenSource={openSource}
+            onOpenNote={handleOpenNoteFromSidebar}
+            onImportedPdf={handleImportedPdf}
+          />
         ) : null}
 
         {showPanes ? (
-          <View
-            style={styles.panes}
-            onLayout={(e) => {
-              panesWidthRef.current = e.nativeEvent.layout.width;
-            }}
-          >
-            {source && activeFile ? (
+          <View style={styles.panes} onLayout={handlePanesLayout}>
+            {showPdf ? (
               <View
                 style={[
                   styles.pane,
-                  noteId && !compact ? { flex: 100 - splitPct } : { flex: 1 },
+                  showSplit
+                    ? { flex: 100 - effectiveSplitPct }
+                    : styles.paneFull,
                 ]}
               >
                 <PdfPane
-                  key={source.id + activeFile.sha256}
+                  key={activePdfKey}
                   workspace={workspace}
-                  source={source}
-                  files={files}
-                  attachment={activeFile}
-                  status={status}
+                  sourceId={sourceId}
+                  fileHash={fileHash}
                   jump={jump}
-                  onSelectAttachment={(sha) => {
-                    setFileHash(sha);
-                    setJump(undefined);
-                  }}
-                  onBackToLibrary={() => {
-                    setSourceId('');
-                    setNoteId('');
-                    setLibraryOpen(true);
-                  }}
-                  onToggleLibrary={() => setLibraryOpen((v) => !v)}
-                  onCreateNoteFromSource={() => setDialog('from-source')}
-                  onAnnotate={(mark) => setAnnotation({ mark })}
+                  onSelectAttachment={handleSelectAttachment}
+                  onBackToLibrary={handleBackToLibrary}
+                  onToggleLibrary={handleToggleLibrary}
+                  onCreateNoteFromSource={handleCreateNoteFromSource}
+                  onAnnotate={handleAnnotate}
                 />
               </View>
             ) : null}
 
-            {activeFile && noteId && !compact ? (
-              <View
-                {...dividerResponder.panHandlers}
-                style={[styles.divider, { backgroundColor: theme.border }]}
-              />
-            ) : null}
-
-            {noteId ? (
+            {showNotePane ? (
               <View
                 style={[
                   styles.pane,
-                  activeFile && !compact ? { flex: splitPct } : { flex: 1 },
+                  showSplit ? { flex: effectiveSplitPct } : styles.paneFull,
                 ]}
               >
-                {workspace.isCanvas(noteId) ? (
+                {activeNoteKind === 'canvas' ? (
                   <CanvasPane
                     key={noteId}
                     workspace={workspace}
                     docId={noteId}
                     reveal={reveal}
-                    suspended={Boolean(
-                      dialog || annotation || (compact && libraryOpen),
-                    )}
-                    onToggleLibrary={
-                      !activeFile ? () => setLibraryOpen((v) => !v) : undefined
-                    }
+                    suspended={canvasSuspended}
+                    onToggleLibrary={noteToggleLibrary}
                     onOpenSource={openSourceFromNote}
-                    onClose={() => {
-                      setNoteId('');
-                      if (!source) setLibraryOpen(true);
-                    }}
+                    onClose={handleCloseNote}
                   />
                 ) : (
                   <NotePane
@@ -749,31 +349,32 @@ export function WorkspaceScreen({
                     workspace={workspace}
                     docId={noteId}
                     reveal={reveal}
-                    onToggleLibrary={
-                      !activeFile ? () => setLibraryOpen((v) => !v) : undefined
-                    }
+                    onToggleLibrary={noteToggleLibrary}
                     onOpenSource={openSourceFromNote}
-                    onShowNote={(id) => showNote(id)}
-                    onConfirmDeleteHighlight={(mark) =>
-                      setAnnotation({ mark, deleting: true })
-                    }
-                    onClose={() => {
-                      setNoteId('');
-                      if (!source) setLibraryOpen(true);
-                    }}
+                    onShowNote={showNote}
+                    onConfirmDeleteHighlight={handleConfirmDeleteHighlight}
+                    onClose={handleCloseNote}
                   />
                 )}
               </View>
+            ) : null}
+
+            {showSplit ? (
+              <SplitDivider
+                splitPct={effectiveSplitPct}
+                containerWidth={panesWidth}
+                onCommitSplit={handleCommitSplit}
+              />
             ) : null}
           </View>
         ) : null}
       </View>
 
-      {dialog === 'from-source' && source ? (
+      {dialog === 'from-source' && dialogSource ? (
         <SourceNoteSheet
           workspace={workspace}
-          source={source}
-          onShow={(id) => showNote(id)}
+          source={dialogSource}
+          onShow={showNote}
           onClose={() => setDialog('')}
         />
       ) : null}
@@ -805,10 +406,10 @@ export function WorkspaceScreen({
         />
       ) : null}
 
-      {metadataSource ? (
+      {dialog.startsWith('source:') && dialogSource ? (
         <MetadataSheet
           workspace={workspace}
-          source={metadataSource}
+          source={dialogSource}
           onClose={() => setDialog('')}
         />
       ) : null}
@@ -819,7 +420,7 @@ export function WorkspaceScreen({
           highlight={annotation.mark}
           confirmDelete={annotation.deleting}
           canvasSupported={canvasSupported}
-          onShow={(id, hlId) => showNote(id, hlId)}
+          onShow={showNote}
           onClose={() => setAnnotation(null)}
         />
       ) : null}
@@ -835,172 +436,15 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
   },
-  sidebar: {
-    borderRightWidth: StyleSheet.hairlineWidth,
-  },
-  sidebarDocked: {
-    width: 288,
-  },
-  sidebarFull: {
-    flex: 1,
-  },
-  sidebarHeader: {
-    height: 46,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  workspaceName: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  toolbarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingTop: 10,
-    paddingBottom: 6,
-  },
-  segmented: {
-    flex: 1,
-    flexDirection: 'row',
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 2,
-  },
-  segItem: {
-    flex: 1,
-    height: 28,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segText: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  actionGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  searchWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 10,
-    marginBottom: 8,
-    paddingHorizontal: 10,
-    height: 34,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    paddingVertical: 0,
-  },
-  collectionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 36,
-    paddingLeft: 10,
-    paddingRight: 6,
-    marginBottom: 8,
-  },
-  collectionPinSlot: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  collectionsScroll: {
-    alignItems: 'center',
-    gap: 6,
-    paddingRight: 8,
-  },
-  collectionChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  collectionChipText: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  listArea: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: 6,
-    paddingBottom: 16,
-  },
-  emptyText: {
-    fontSize: 13,
-    textAlign: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 28,
-  },
-  listRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-    borderRadius: 7,
-  },
-  sourceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 7,
-    paddingLeft: 10,
-    paddingRight: 4,
-  },
-  sourceMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 9,
-  },
-  sourceText: {
-    flex: 1,
-    gap: 2,
-  },
-  rowTitle: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  rowMeta: {
-    fontSize: 12,
-  },
-  sidebarFooter: {
-    height: 36,
-    justifyContent: 'center',
-    paddingHorizontal: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  footerStatus: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  footerText: {
-    fontSize: 12,
-  },
   panes: {
     flex: 1,
     flexDirection: 'row',
+    position: 'relative',
   },
   pane: {
     minWidth: 0,
   },
-  divider: {
-    width: 6,
+  paneFull: {
+    flex: 1,
   },
 });

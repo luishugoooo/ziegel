@@ -325,14 +325,20 @@ private final class CardSelectionOverlayView: UIView {
     addSubview(actionBar)
 
     let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+    let actionFont = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+    let fontTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = actionFont
+      return out
+    }
 
     var openConfig = UIButton.Configuration.plain()
     openConfig.image = UIImage(systemName: "arrow.up.right.square", withConfiguration: symbolConfig)
     openConfig.imagePadding = 5
     openConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
     openConfig.baseForegroundColor = UIColor(red: 0xa7 / 255.0, green: 0x44 / 255.0, blue: 0x30 / 255.0, alpha: 1.0)
+    openConfig.titleTextAttributesTransformer = fontTransformer
     openButton.configuration = openConfig
-    openButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
     openButton.addTarget(self, action: #selector(handleOpen), for: .touchUpInside)
 
     missingLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
@@ -353,8 +359,8 @@ private final class CardSelectionOverlayView: UIView {
     deleteConfig.imagePadding = 5
     deleteConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
     deleteConfig.baseForegroundColor = UIColor(red: 0xc0 / 255.0, green: 0x37 / 255.0, blue: 0x28 / 255.0, alpha: 1.0)
+    deleteConfig.titleTextAttributesTransformer = fontTransformer
     deleteButton.configuration = deleteConfig
-    deleteButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
     deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
 
     actionStack.axis = .horizontal

@@ -7,15 +7,9 @@ import {
   diffCanvasStrokes,
   serializeCanvasFile,
 } from '@ziegel/canvas';
-import {
-  formatAuthorName,
-  pdfPageLabel,
-  type SourceHighlight,
-  type SourceItem,
-  sourceAttachment,
-} from '@ziegel/shared';
+import type { SourceItem } from '@ziegel/shared';
 import { type NativeModule, requireOptionalNativeModule } from 'expo';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -33,7 +27,12 @@ import type { Jump } from '../api';
 import { Icon } from '../components/Icon';
 import { IconButton } from '../components/Ui';
 import { useTheme } from '../theme';
-import { useWorkspace } from '../workspace/useWorkspace';
+import {
+  canvasPaneStateEqual,
+  selectCanvasPaneState,
+} from '../workspace/paneSelectors';
+import { PANE_HEADER_HEIGHT } from '../workspace/splitLayout';
+import { useWorkspaceSelector } from '../workspace/useWorkspace';
 import type { Workspace } from '../workspace/workspace';
 
 type PencilModule = InstanceType<
@@ -44,6 +43,7 @@ type PencilModule = InstanceType<
 
 const pencilModule = requireOptionalNativeModule<PencilModule>('ZiegelPencil');
 const NativeCanvasView = getNativeCanvasView();
+const PAPER_PILL_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
 
 const paperLabels: Record<CanvasPaper, string> = {
   dots: 'Dots',
@@ -52,7 +52,7 @@ const paperLabels: Record<CanvasPaper, string> = {
   plain: 'Plain',
 };
 
-export function CanvasPane({
+export const CanvasPane = memo(function CanvasPane({
   workspace,
   docId,
   reveal,
@@ -69,7 +69,6 @@ export function CanvasPane({
   onOpenSource: (source: SourceItem, jump?: Jump, hash?: string) => void;
   onClose: () => void;
 }) {
-  useWorkspace(workspace);
   const theme = useTheme();
   const canvasSupported =
     isNativeCanvasSupported() && Boolean(NativeCanvasView);
@@ -90,79 +89,11 @@ export function CanvasPane({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
-  const entry = workspace.canvasEntries.find((e) => e.docId === docId);
-  const title = entry ? workspace.canvasTitle(entry) : 'Canvas';
-  const writable = canvasSupported && workspace.writable && Boolean(entry);
-  const sources = workspace.projection?.workspace.sources ?? [];
-  const pageLabels = workspace.pageLabels;
-
-  const cardsJson = useMemo(() => {
-    if (!canvasFile) return '[]';
-    const lookup = new Map<
-      string,
-      { source: SourceItem; highlight: SourceHighlight }
-    >();
-    for (const s of sources) {
-      for (const h of s.highlights) {
-        lookup.set(h.id, { source: s, highlight: h });
-      }
-    }
-    return JSON.stringify(
-      canvasFile.items.map((item) => {
-        const resolved = lookup.get(item.highlightId);
-        if (!resolved) {
-          return {
-            id: item.id,
-            z: item.z,
-            highlightId: item.highlightId,
-            x: item.x,
-            y: item.y,
-            width: item.width,
-            color: 'amber',
-            quote: '',
-            citation: '',
-            missing: true,
-          };
-        }
-        const { source, highlight } = resolved;
-        const author = source.authors[0]
-          ? formatAuthorName(source.authors[0])
-          : source.title;
-        let pageText = '';
-        if (highlight.anchor.kind === 'pdf') {
-          const attachment = sourceAttachment(
-            source,
-            highlight.attachmentSha256,
-          );
-          const labels =
-            attachment?.kind === 'pdf'
-              ? (pageLabels.get(attachment.sha256) ?? attachment.pageLabels)
-              : undefined;
-          pageText = `p. ${pdfPageLabel(highlight.anchor.page, labels)}`;
-        } else if (highlight.section?.trim()) {
-          pageText = highlight.section.trim();
-        } else if (highlight.anchor.kind === 'epub') {
-          pageText = `Ch. ${highlight.anchor.sectionIndex + 1}`;
-        }
-        const reference = [author, source.year].filter(Boolean).join(' ');
-        const citation = [reference, pageText].filter(Boolean).join(', ');
-        return {
-          id: item.id,
-          z: item.z,
-          highlightId: item.highlightId,
-          x: item.x,
-          y: item.y,
-          width: item.width,
-          color: highlight.color,
-          quote: highlight.text,
-          citation,
-          pageLabel: pageText || undefined,
-          annotation: highlight.annotation,
-          missing: false,
-        };
-      }),
-    );
-  }, [canvasFile, sources, pageLabels]);
+  const { title, writable, cardsJson } = useWorkspaceSelector(
+    workspace,
+    (ws) => selectCanvasPaneState(ws, docId, canvasFile, canvasSupported),
+    canvasPaneStateEqual,
+  );
 
   const enqueue = useCallback(
     (task: (handle: ZiegelCanvasViewHandle) => Promise<void>) => {
@@ -368,6 +299,7 @@ export function CanvasPane({
       <View
         style={[
           styles.header,
+          onToggleLibrary ? styles.headerWithLeading : styles.headerPlain,
           {
             backgroundColor: theme.sidebar,
             borderBottomColor: theme.border,
@@ -398,6 +330,7 @@ export function CanvasPane({
               accessibilityRole="button"
               accessibilityLabel={`Paper: ${paperLabels[canvasFile.paper]}`}
               onPress={cyclePaper}
+              hitSlop={PAPER_PILL_HIT_SLOP}
               style={({ pressed }) => [
                 styles.paperPill,
                 {
@@ -493,20 +426,25 @@ export function CanvasPane({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
   header: {
-    height: 46,
+    height: PANE_HEADER_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingLeft: 14,
+    gap: 4,
     paddingRight: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerWithLeading: {
+    paddingLeft: 8,
+  },
+  headerPlain: {
+    paddingLeft: 14,
   },
   title: {
     flex: 1,
@@ -520,9 +458,9 @@ const styles = StyleSheet.create({
   paperPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    height: 30,
+    gap: 6,
+    paddingHorizontal: 11,
+    height: 34,
     borderRadius: 6,
     borderWidth: 1,
   },
