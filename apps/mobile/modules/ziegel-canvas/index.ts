@@ -45,6 +45,7 @@ export interface ZiegelCanvasViewHandle {
 export interface ZiegelCanvasViewProps extends ViewProps {
   ref?: Ref<ZiegelCanvasViewHandle>;
   docId?: string;
+  onReady?: () => void;
   onLocalOps?: (event: { nativeEvent: ZiegelCanvasLocalOpsEvent }) => void;
   onHistoryChange?: (event: { nativeEvent: ZiegelCanvasHistoryEvent }) => void;
   onItemAction?: (event: { nativeEvent: ZiegelCanvasItemActionEvent }) => void;

@@ -18,7 +18,11 @@
       "!!**/out",
       "!!**/release",
       "!!**/.vite",
-      "!!**/.svelte-kit"
+      "!!**/.svelte-kit",
+      "!!**/.build",
+      "!!apps/mobile/.expo",
+      "!!apps/mobile/ios",
+      "!!apps/mobile/android"
     ]
   },
   "formatter": {

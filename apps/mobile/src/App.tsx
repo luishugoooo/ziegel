@@ -53,9 +53,21 @@ export default function App() {
   const canvasQueue = useRef(Promise.resolve());
   const mounting = useRef<{
     sessionId: string;
+    nativeMounted: boolean;
     resolve: (handle: ZiegelCanvasViewHandle) => void;
     reject: (error: Error) => void;
   } | null>(null);
+  function tryResolveMount() {
+    const pending = mounting.current;
+    if (
+      pending?.nativeMounted &&
+      pending.sessionId === canvasStateRef.current?.sessionId &&
+      canvasRef.current
+    ) {
+      mounting.current = null;
+      pending.resolve(canvasRef.current);
+    }
+  }
   function showCanvas(state: MountedCanvasState | null) {
     canvasStateRef.current = state;
     setCanvasState(state);
@@ -100,12 +112,12 @@ export default function App() {
     };
   }, [ownsPencil]);
 
-  // The WebView may send an update before React commits the overlay.
-  // Resolve the mount only once the ref for this session actually exists.
+  // Wait for both the React ref and Fabric's native UIView mount (onReady / onLayout)
+  // before calling Expo view AsyncFunctions on the native tag.
   useEffect(() => {
     const pending = mounting.current;
     if (
-      pending &&
+      pending?.nativeMounted &&
       pending.sessionId === canvasState?.sessionId &&
       canvasRef.current
     ) {
@@ -135,7 +147,12 @@ export default function App() {
         try {
           const handle = await new Promise<ZiegelCanvasViewHandle>(
             (resolve, reject) => {
-              mounting.current = { sessionId, resolve, reject };
+              mounting.current = {
+                sessionId,
+                nativeMounted: false,
+                resolve,
+                reject,
+              };
               showCanvas({ docId, sessionId, rect, writable, visible, paper });
             },
           );
@@ -322,6 +339,18 @@ export default function App() {
                 width: canvasState.rect.width,
                 height: canvasState.rect.height,
                 opacity: canvasState.visible ? 1 : 0,
+              }}
+              onReady={() => {
+                if (mounting.current?.sessionId === canvasState.sessionId) {
+                  mounting.current.nativeMounted = true;
+                  tryResolveMount();
+                }
+              }}
+              onLayout={() => {
+                if (mounting.current?.sessionId === canvasState.sessionId) {
+                  mounting.current.nativeMounted = true;
+                  tryResolveMount();
+                }
               }}
               onLocalOps={({ nativeEvent }) =>
                 emitCanvasEvent({ type: 'local-ops', ...nativeEvent })
