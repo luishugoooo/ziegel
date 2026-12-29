@@ -1,11 +1,18 @@
 import {
   attachmentMenuLabel,
-  type SourceAttachment,
   type SourceHighlight,
   type SourceItem,
 } from '@ziegel/shared';
 import { type NativeModule, requireOptionalNativeModule } from 'expo';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -17,9 +24,14 @@ import {
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Jump } from '../api';
 import { Icon } from '../components/Icon';
-import { IconButton } from '../components/Ui';
+import { IconButton, WorkspaceStatusText } from '../components/Ui';
 import { useTheme } from '../theme';
-import { useWorkspace } from '../workspace/useWorkspace';
+import {
+  pdfPaneStateEqual,
+  selectPdfPaneState,
+} from '../workspace/paneSelectors';
+import { PANE_HEADER_HEIGHT } from '../workspace/splitLayout';
+import { useWorkspaceSelector } from '../workspace/useWorkspace';
 import type { Workspace } from '../workspace/workspace';
 import { loadWebViewHtml } from './webviewAssets';
 import { readAttachment } from './webviewBridge';
@@ -30,12 +42,61 @@ const pencilModule =
     'ZiegelPencil',
   );
 
-export function PdfPane({
+const ORIGIN_WHITELIST = ['*'];
+const PICKER_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
+
+function shouldStartPdfLoad({ url }: { url: string }) {
+  return url === 'about:blank';
+}
+
+const MemoizedPdfWebView = memo(function MemoizedPdfWebView({
+  webRef,
+  html,
+  backgroundColor,
+  onMessage,
+  onError,
+  onTerminate,
+}: {
+  webRef: RefObject<WebView | null>;
+  html: string;
+  backgroundColor: string;
+  onMessage: (event: WebViewMessageEvent) => void;
+  onError: (description: string) => void;
+  onTerminate: () => void;
+}) {
+  const source = useMemo(() => ({ html }), [html]);
+  const style = useMemo(
+    () => [styles.webview, { backgroundColor }],
+    [backgroundColor],
+  );
+  const handleError = useCallback(
+    ({ nativeEvent }: { nativeEvent: { description: string } }) =>
+      onError(nativeEvent.description),
+    [onError],
+  );
+
+  return (
+    <WebView
+      ref={webRef}
+      source={source}
+      originWhitelist={ORIGIN_WHITELIST}
+      onShouldStartLoadWithRequest={shouldStartPdfLoad}
+      onContentProcessDidTerminate={onTerminate}
+      onError={handleError}
+      javaScriptEnabled
+      bounces={false}
+      overScrollMode="never"
+      allowsLinkPreview={false}
+      onMessage={onMessage}
+      style={style}
+    />
+  );
+});
+
+export const PdfPane = memo(function PdfPane({
   workspace,
-  source,
-  files,
-  attachment,
-  status,
+  sourceId,
+  fileHash,
   jump,
   onSelectAttachment,
   onBackToLibrary,
@@ -44,10 +105,8 @@ export function PdfPane({
   onAnnotate,
 }: {
   workspace: Workspace;
-  source: SourceItem;
-  files: SourceAttachment[];
-  attachment: SourceAttachment;
-  status: string;
+  sourceId: string;
+  fileHash?: string;
   jump?: Jump;
   onSelectAttachment: (sha256: string) => void;
   onBackToLibrary: () => void;
@@ -55,7 +114,11 @@ export function PdfPane({
   onCreateNoteFromSource: () => void;
   onAnnotate: (highlight: SourceHighlight) => void;
 }) {
-  useWorkspace(workspace);
+  const { source, files, attachment, writable } = useWorkspaceSelector(
+    workspace,
+    (ws) => selectPdfPaneState(ws, sourceId, fileHash),
+    pdfPaneStateEqual,
+  );
   const theme = useTheme();
   const webRef = useRef<WebView | null>(null);
   const [html, setHtml] = useState<string | null>(null);
@@ -63,18 +126,17 @@ export function PdfPane({
   const generation = useRef(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const initializedKeyRef = useRef('');
+  const lastSentRef = useRef<{
+    docKey: string;
+    source: SourceItem;
+    writable: boolean;
+  } | null>(null);
+  const jumpRef = useRef(jump);
+  jumpRef.current = jump;
+  const lastJumpRef = useRef<Jump | undefined>(undefined);
 
-  const docKey = `${source.id}:${attachment.sha256}`;
-  const initDataRef = useRef({
-    initialPosition: workspace.positions[attachment.sha256],
-    user: workspace.session?.user,
-    jump,
-  });
-  initDataRef.current = {
-    initialPosition: workspace.positions[attachment.sha256],
-    user: workspace.session?.user,
-    jump,
-  };
+  const docKey =
+    source && attachment ? `${source.id}:${attachment.sha256}` : '';
 
   const send = useCallback((message: Record<string, unknown>) => {
     const serialized = JSON.stringify(message)
@@ -107,45 +169,61 @@ export function PdfPane({
     return () => sub?.remove();
   }, [send]);
 
-  // Initialize on document change or push incremental source/writability updates.
+  // Initialize once per document and push set-source only when this source or writability changes.
   useEffect(() => {
-    if (!webReady) return;
+    if (!webReady || !source || !attachment || !docKey) return;
     if (initializedKeyRef.current !== docKey) {
       initializedKeyRef.current = docKey;
-      const { initialPosition, user, jump: initialJump } = initDataRef.current;
+      lastSentRef.current = { docKey, source, writable };
+      lastJumpRef.current = jumpRef.current;
       send({
         type: 'init',
         workspaceId: workspace.ref.id,
         source,
         attachment,
-        writable: workspace.writable,
-        initialPosition,
-        user,
-        jump: initialJump,
+        writable,
+        initialPosition: workspace.positions[attachment.sha256],
+        user: workspace.session?.user,
+        jump: jumpRef.current,
       });
-    } else {
-      send({
-        type: 'set-source',
-        source,
-        writable: workspace.writable,
-      });
+      return;
     }
-  }, [
-    webReady,
-    docKey,
-    source,
-    attachment,
-    workspace.writable,
-    workspace.ref.id,
-    send,
-  ]);
+    const last = lastSentRef.current;
+    if (
+      last &&
+      last.docKey === docKey &&
+      last.source === source &&
+      last.writable === writable
+    ) {
+      return;
+    }
+    lastSentRef.current = { docKey, source, writable };
+    send({
+      type: 'set-source',
+      source,
+      writable,
+    });
+  }, [webReady, docKey, source, attachment, writable, workspace, send]);
 
   useEffect(() => {
-    if (!webReady || initializedKeyRef.current !== docKey || !jump) return;
+    if (
+      !webReady ||
+      !docKey ||
+      initializedKeyRef.current !== docKey ||
+      !jump ||
+      jump === lastJumpRef.current
+    ) {
+      return;
+    }
+    lastJumpRef.current = jump;
     send({ type: 'jump', jump });
   }, [jump, webReady, docKey, send]);
 
-  async function handleMessage(event: WebViewMessageEvent) {
+  const handleMessageRef = useRef<(event: WebViewMessageEvent) => void>(
+    () => {},
+  );
+  handleMessageRef.current = (event: WebViewMessageEvent) => {
+    if (!source || !attachment) return;
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(event.nativeEvent.data) as Record<string, unknown>;
@@ -155,6 +233,7 @@ export function PdfPane({
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ready') {
       initializedKeyRef.current = '';
+      lastSentRef.current = null;
       setWebReady(++generation.current);
     } else if (
       msg.type === 'position' &&
@@ -193,26 +272,44 @@ export function PdfPane({
       const page = generation.current;
       const method = String(msg.method ?? '');
       const args = Array.isArray(msg.args) ? msg.args : [];
-      try {
-        const result = await readAttachment(
-          method,
-          args,
-          workspace.ref.id,
-          'pdf',
-          (hash) => hash === attachment.sha256,
-        );
-        if (generation.current === page)
-          send({ type: 'rpc-result', id, result });
-      } catch (error) {
-        if (generation.current !== page) return;
-        send({
-          type: 'rpc-result',
-          id,
-          error: error instanceof Error ? error.message : String(error),
+      const attachmentHash = attachment.sha256;
+      void readAttachment(
+        method,
+        args,
+        workspace.ref.id,
+        'pdf',
+        (hash) => hash === attachmentHash,
+      )
+        .then((result) => {
+          if (generation.current === page) {
+            send({ type: 'rpc-result', id, result });
+          }
+        })
+        .catch((error) => {
+          if (generation.current !== page) return;
+          send({
+            type: 'rpc-result',
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          });
         });
-      }
     }
-  }
+  };
+
+  const onWebViewMessage = useCallback((event: WebViewMessageEvent) => {
+    handleMessageRef.current(event);
+  }, []);
+  const onWebViewError = useCallback(
+    (description: string) => {
+      workspace.fail(description);
+    },
+    [workspace],
+  );
+  const onWebViewTerminate = useCallback(() => {
+    webRef.current?.reload();
+  }, []);
+
+  if (!source || !attachment) return null;
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -237,12 +334,15 @@ export function PdfPane({
         />
         {files.length > 1 ? (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Switch PDF attachment"
             onPress={() => setPickerOpen(true)}
-            style={[
+            hitSlop={PICKER_HIT_SLOP}
+            style={({ pressed }) => [
               styles.attachmentButton,
               {
                 borderColor: theme.border,
-                backgroundColor: theme.background,
+                backgroundColor: pressed ? theme.accent : theme.background,
               },
             ]}
           >
@@ -262,12 +362,12 @@ export function PdfPane({
             {source.title}
           </Text>
         )}
-        {workspace.session && status !== 'Synced' ? (
-          <Text style={[styles.status, { color: theme.mutedForeground }]}>
-            {status}
-          </Text>
-        ) : null}
-        {workspace.writable ? (
+        <WorkspaceStatusText
+          workspace={workspace}
+          hideWhenSynced
+          style={styles.status}
+        />
+        {writable ? (
           <IconButton
             icon="text.badge.plus"
             label="Create note from source"
@@ -282,21 +382,13 @@ export function PdfPane({
             <ActivityIndicator color={theme.primary} />
           </View>
         ) : (
-          <WebView
-            ref={webRef}
-            source={{ html }}
-            originWhitelist={['*']}
-            onShouldStartLoadWithRequest={({ url }) => url === 'about:blank'}
-            onContentProcessDidTerminate={() => webRef.current?.reload()}
-            onError={({ nativeEvent }) =>
-              workspace.fail(nativeEvent.description)
-            }
-            javaScriptEnabled
-            bounces={false}
-            overScrollMode="never"
-            allowsLinkPreview={false}
-            onMessage={(e) => void handleMessage(e)}
-            style={[styles.webview, { backgroundColor: theme.background }]}
+          <MemoizedPdfWebView
+            webRef={webRef}
+            html={html}
+            backgroundColor={theme.background}
+            onMessage={onWebViewMessage}
+            onError={onWebViewError}
+            onTerminate={onWebViewTerminate}
           />
         )}
       </View>
@@ -307,6 +399,13 @@ export function PdfPane({
           transparent
           animationType="fade"
           onRequestClose={() => setPickerOpen(false)}
+          supportedOrientations={[
+            'portrait',
+            'portrait-upside-down',
+            'landscape',
+            'landscape-left',
+            'landscape-right',
+          ]}
         >
           <Pressable
             style={[styles.pickerBackdrop, { backgroundColor: theme.overlay }]}
@@ -330,9 +429,9 @@ export function PdfPane({
                       onSelectAttachment(file.sha256);
                       setPickerOpen(false);
                     }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.pickerOption,
-                      active && { backgroundColor: theme.accent },
+                      (active || pressed) && { backgroundColor: theme.accent },
                     ]}
                   >
                     <Text
@@ -350,17 +449,17 @@ export function PdfPane({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
   header: {
-    height: 46,
+    height: PANE_HEADER_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -368,19 +467,21 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     fontWeight: '600',
+    paddingHorizontal: 4,
   },
   attachmentButton: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 30,
+    height: 34,
     paddingHorizontal: 10,
     borderRadius: 6,
     borderWidth: 1,
   },
   status: {
     fontSize: 12,
+    paddingHorizontal: 4,
   },
   body: {
     flex: 1,
@@ -406,8 +507,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 6,
     gap: 2,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
   },
   pickerOption: {
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 6,

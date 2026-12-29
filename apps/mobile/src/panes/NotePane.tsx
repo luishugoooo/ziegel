@@ -1,7 +1,15 @@
 import { ChangeSet } from '@codemirror/state';
 import { editorChange } from '@ziegel/editor/loro';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Jump } from '../api';
@@ -9,12 +17,66 @@ import { IconButton } from '../components/Ui';
 import { device } from '../device';
 import { useTheme } from '../theme';
 import { EditorBridge } from '../workspace/editorBridge';
-import { useWorkspace } from '../workspace/useWorkspace';
+import {
+  notePaneStateEqual,
+  selectNotePaneState,
+} from '../workspace/paneSelectors';
+import { PANE_HEADER_HEIGHT } from '../workspace/splitLayout';
+import { useWorkspaceSelector } from '../workspace/useWorkspace';
 import type { Workspace } from '../workspace/workspace';
 import { loadWebViewHtml } from './webviewAssets';
 import { readAttachment } from './webviewBridge';
 
-export function NotePane({
+const ORIGIN_WHITELIST = ['*'];
+
+function shouldStartNoteLoad({ url }: { url: string }) {
+  return url === 'about:blank';
+}
+
+const MemoizedNoteWebView = memo(function MemoizedNoteWebView({
+  webRef,
+  html,
+  backgroundColor,
+  onMessage,
+  onError,
+  onTerminate,
+}: {
+  webRef: RefObject<WebView | null>;
+  html: string;
+  backgroundColor: string;
+  onMessage: (event: WebViewMessageEvent) => void;
+  onError: (description: string) => void;
+  onTerminate: () => void;
+}) {
+  const source = useMemo(() => ({ html }), [html]);
+  const style = useMemo(
+    () => [styles.webview, { backgroundColor }],
+    [backgroundColor],
+  );
+  const handleError = useCallback(
+    ({ nativeEvent }: { nativeEvent: { description: string } }) =>
+      onError(nativeEvent.description),
+    [onError],
+  );
+
+  return (
+    <WebView
+      ref={webRef}
+      source={source}
+      originWhitelist={ORIGIN_WHITELIST}
+      onShouldStartLoadWithRequest={shouldStartNoteLoad}
+      onContentProcessDidTerminate={onTerminate}
+      onError={handleError}
+      javaScriptEnabled
+      hideKeyboardAccessoryView
+      keyboardDisplayRequiresUserAction={false}
+      onMessage={onMessage}
+      style={style}
+    />
+  );
+});
+
+export const NotePane = memo(function NotePane({
   workspace,
   docId,
   reveal,
@@ -33,7 +95,11 @@ export function NotePane({
   onConfirmDeleteHighlight: (highlight: SourceHighlight) => void;
   onClose: () => void;
 }) {
-  useWorkspace(workspace);
+  const noteState = useWorkspaceSelector(
+    workspace,
+    (ws) => selectNotePaneState(ws, docId),
+    notePaneStateEqual,
+  );
   const theme = useTheme();
   const webRef = useRef<WebView | null>(null);
   const [html, setHtml] = useState<string | null>(null);
@@ -43,36 +109,51 @@ export function NotePane({
   const initializedRef = useRef(false);
   const bridge = useRef(new EditorBridge(true));
   const baseline = useRef('');
+  const lastWritableRef = useRef<boolean | null>(null);
+  const lastLiveRef = useRef<boolean | null>(null);
+  const lastContextRef = useRef<unknown>(null);
 
-  const note = workspace.notes.get(docId);
-  const entries = workspace.noteEntries;
-  const entry = entries.find((e) => e.docId === docId);
-  const writable = workspace.writable && Boolean(entry);
-  const title = entry ? workspace.noteTitle(entry) : 'Note';
+  const {
+    hasNote,
+    writable,
+    title,
+    entryPath,
+    projection,
+    noteSummaries,
+    noteImages,
+    pageLabels,
+  } = noteState;
 
   const contextPayload = useMemo(() => {
-    const projection = workspace.projection;
+    const noteEntries =
+      projection?.entries
+        .filter(
+          (e) =>
+            e.kind === 'text' &&
+            e.path.startsWith('notes/') &&
+            e.path.endsWith('.md'),
+        )
+        .map((e) => ({
+          docId: e.docId,
+          path: e.path,
+        })) ?? [];
     return {
       workspaceId: workspace.ref.id,
-      notePath: entry?.path,
+      notePath: entryPath,
       sources: projection?.workspace.sources ?? [],
       noteCollections: projection?.workspace.noteCollections ?? [],
-      noteSummaries: workspace.noteSummaries,
-      noteImages: [...workspace.noteImages.entries()],
-      pageLabels: [...workspace.pageLabels.entries()],
-      noteEntries: entries.map((e) => ({
-        docId: e.docId,
-        path: e.path,
-      })),
+      noteSummaries,
+      noteImages: [...noteImages.entries()],
+      pageLabels: [...pageLabels.entries()],
+      noteEntries,
     };
   }, [
     workspace.ref.id,
-    workspace.projection,
-    workspace.noteSummaries,
-    workspace.noteImages,
-    workspace.pageLabels,
-    entries,
-    entry?.path,
+    entryPath,
+    projection,
+    noteSummaries,
+    noteImages,
+    pageLabels,
   ]);
 
   const send = useCallback((message: Record<string, unknown>) => {
@@ -101,10 +182,14 @@ export function NotePane({
   }, [workspace, docId]);
 
   useEffect(() => {
-    if (!webReady || !note || initializedRef.current) return;
+    const note = workspace.notes.get(docId);
+    if (!webReady || !hasNote || !note || initializedRef.current) return;
     initializedRef.current = true;
     bridge.current = new EditorBridge(true);
     baseline.current = note.text.toString();
+    lastWritableRef.current = writable;
+    lastLiveRef.current = live;
+    lastContextRef.current = contextPayload;
     send({
       type: 'init',
       docId,
@@ -113,10 +198,19 @@ export function NotePane({
       live,
       context: contextPayload,
     });
-  }, [webReady, note, docId, writable, live, contextPayload, send]);
+  }, [
+    workspace,
+    webReady,
+    hasNote,
+    docId,
+    writable,
+    live,
+    contextPayload,
+    send,
+  ]);
 
   useEffect(() => {
-    if (!webReady || !note) return;
+    if (!webReady || !hasNote) return;
     const unsubscribe = workspace.watchNote(docId, (value) => {
       if (!initializedRef.current || value === baseline.current) return;
       const changes = ChangeSet.of(
@@ -129,20 +223,25 @@ export function NotePane({
     return () => {
       unsubscribe();
     };
-  }, [workspace, docId, webReady, note, send]);
+  }, [workspace, docId, webReady, hasNote, send]);
 
   useEffect(() => {
-    if (!initializedRef.current) return;
+    if (!initializedRef.current || lastWritableRef.current === writable) return;
+    lastWritableRef.current = writable;
     send({ type: 'set-writable', writable });
   }, [writable, send]);
 
   useEffect(() => {
-    if (!initializedRef.current) return;
+    if (!initializedRef.current || lastLiveRef.current === live) return;
+    lastLiveRef.current = live;
     send({ type: 'set-live', live });
   }, [live, send]);
 
   useEffect(() => {
-    if (!initializedRef.current) return;
+    if (!initializedRef.current || lastContextRef.current === contextPayload) {
+      return;
+    }
+    lastContextRef.current = contextPayload;
     send({ type: 'set-context', context: contextPayload });
   }, [contextPayload, send]);
 
@@ -152,7 +251,10 @@ export function NotePane({
     send({ type: 'reveal-highlight', id: reveal.id });
   }, [reveal, send, webReady]);
 
-  async function handleMessage(event: WebViewMessageEvent) {
+  const handleMessageRef = useRef<(event: WebViewMessageEvent) => void>(
+    () => {},
+  );
+  handleMessageRef.current = (event: WebViewMessageEvent) => {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(event.nativeEvent.data) as Record<string, unknown>;
@@ -162,6 +264,9 @@ export function NotePane({
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ready') {
       initializedRef.current = false;
+      lastWritableRef.current = null;
+      lastLiveRef.current = null;
+      lastContextRef.current = null;
       setWebReady(++generation.current);
     } else if (
       (msg.type === 'edits' || msg.type === 'ack') &&
@@ -242,45 +347,61 @@ export function NotePane({
       const page = generation.current;
       const method = String(msg.method ?? '');
       const args = Array.isArray(msg.args) ? msg.args : [];
-      try {
-        let result: unknown;
-        if (method === 'ensure' || method === 'chunk') {
-          result = await readAttachment(
-            method,
-            args,
-            workspace.ref.id,
-            'png',
-            (hash) => [...workspace.noteImages.values()].includes(hash),
-          );
-        } else if (method === 'pickNoteImage') {
-          const file = await device.pick('png');
-          if (!file) {
-            result = null;
+      void (async () => {
+        try {
+          let result: unknown;
+          if (method === 'ensure' || method === 'chunk') {
+            result = await readAttachment(
+              method,
+              args,
+              workspace.ref.id,
+              'png',
+              (hash) => [...workspace.noteImages.values()].includes(hash),
+            );
+          } else if (method === 'pickNoteImage') {
+            const file = await device.pick('png');
+            if (!file) {
+              result = null;
+            } else {
+              const asset = workspace.importNoteImage(file);
+              result = { asset, name: file.name };
+            }
           } else {
-            const asset = workspace.importNoteImage(file);
-            result = { asset, name: file.name };
+            throw new Error(`Unknown editor RPC: ${method}`);
           }
-        } else {
-          throw new Error(`Unknown editor RPC: ${method}`);
+          if (generation.current === page)
+            send({ type: 'rpc-result', id, result });
+        } catch (error) {
+          if (generation.current !== page) return;
+          send({
+            type: 'rpc-result',
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-        if (generation.current === page)
-          send({ type: 'rpc-result', id, result });
-      } catch (error) {
-        if (generation.current !== page) return;
-        send({
-          type: 'rpc-result',
-          id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      })();
     }
-  }
+  };
+
+  const onWebViewMessage = useCallback((event: WebViewMessageEvent) => {
+    handleMessageRef.current(event);
+  }, []);
+  const onWebViewError = useCallback(
+    (description: string) => {
+      workspace.fail(description);
+    },
+    [workspace],
+  );
+  const onWebViewTerminate = useCallback(() => {
+    webRef.current?.reload();
+  }, []);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <View
         style={[
           styles.header,
+          onToggleLibrary ? styles.headerWithLeading : styles.headerPlain,
           {
             backgroundColor: theme.sidebar,
             borderBottomColor: theme.border,
@@ -314,7 +435,7 @@ export function NotePane({
       </View>
 
       <View style={styles.body}>
-        {!html || !note ? (
+        {!html || !hasNote ? (
           <View style={styles.centered}>
             <ActivityIndicator color={theme.primary} />
             <Text style={[styles.hint, { color: theme.mutedForeground }]}>
@@ -322,39 +443,37 @@ export function NotePane({
             </Text>
           </View>
         ) : (
-          <WebView
-            ref={webRef}
-            source={{ html }}
-            originWhitelist={['*']}
-            onShouldStartLoadWithRequest={({ url }) => url === 'about:blank'}
-            onContentProcessDidTerminate={() => webRef.current?.reload()}
-            onError={({ nativeEvent }) =>
-              workspace.fail(nativeEvent.description)
-            }
-            javaScriptEnabled
-            hideKeyboardAccessoryView
-            keyboardDisplayRequiresUserAction={false}
-            onMessage={(e) => void handleMessage(e)}
-            style={[styles.webview, { backgroundColor: theme.background }]}
+          <MemoizedNoteWebView
+            webRef={webRef}
+            html={html}
+            backgroundColor={theme.background}
+            onMessage={onWebViewMessage}
+            onError={onWebViewError}
+            onTerminate={onWebViewTerminate}
           />
         )}
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
   header: {
-    height: 46,
+    height: PANE_HEADER_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingLeft: 14,
+    gap: 4,
     paddingRight: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerWithLeading: {
+    paddingLeft: 8,
+  },
+  headerPlain: {
+    paddingLeft: 14,
   },
   title: {
     flex: 1,

@@ -112,7 +112,8 @@
   let attempt = $state.raw(0);
 
   // Default Apple Pencil mode is selection highlighting (text-highlight).
-  let mode = $state.raw<Mode>(untrack(() => (writable ? 'text-highlight' : 'select')));
+  // `effectiveMode` forces `'select'` whenever the workspace is read-only.
+  let mode = $state.raw<Mode>('text-highlight');
   let previousMode = $state.raw<Mode>('pen');
   let color = $state.raw<HighlightColor>('amber');
   let finger = $state.raw(false);

@@ -512,6 +512,7 @@ export function AnnotationSheet({
                 <Pressable
                   key={item.id}
                   onPress={() => setSelectedDest(item.id)}
+                  hitSlop={3}
                   style={[
                     styles.destChip,
                     {
@@ -578,6 +579,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 8,
@@ -597,8 +599,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 7,
     borderWidth: 1,
     maxWidth: '100%',

@@ -9,9 +9,11 @@ import {
   CANVAS_BOTTOM_MARGIN,
   type CanvasBounds,
   type CanvasFile,
+  type CanvasHighlightItem,
   type CanvasPageMode,
   type CanvasPaper,
   type CanvasStroke,
+  type CanvasSvgHighlight,
   canvasPalette,
 } from './types.js';
 
@@ -47,6 +49,7 @@ export interface CanvasSvgOptions {
   crop?: boolean;
   padding?: number;
   stepPx?: number;
+  resolveHighlight?: (highlightId: string) => CanvasSvgHighlight | null;
 }
 
 export function resolveStrokeColor(
@@ -230,6 +233,155 @@ function escapeXmlAttr(value: string): string {
     .replaceAll('>', '&gt;');
 }
 
+function escapeXmlText(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function wrapSvgText(
+  text: string,
+  maxCharsPerLine: number,
+  maxLines: number,
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const limit = Math.max(8, Math.floor(maxCharsPerLine));
+  const words = cleaned.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= limit) {
+      current = next;
+      continue;
+    }
+    if (current) {
+      lines.push(current);
+      if (lines.length >= maxLines) {
+        const last = lines[maxLines - 1];
+        lines[maxLines - 1] = `${last.slice(0, Math.max(1, limit - 1))}…`;
+        return lines;
+      }
+      current = word;
+    } else {
+      lines.push(word.slice(0, limit));
+      if (lines.length >= maxLines) {
+        lines[maxLines - 1] =
+          `${lines[maxLines - 1].slice(0, Math.max(1, limit - 1))}…`;
+        return lines;
+      }
+      current = word.slice(limit);
+    }
+  }
+  if (current) {
+    if (lines.length >= maxLines) {
+      const last = lines[maxLines - 1];
+      lines[maxLines - 1] = `${last.slice(0, Math.max(1, limit - 1))}…`;
+    } else {
+      lines.push(current);
+    }
+  }
+  return lines;
+}
+
+function renderHighlightItemSvg(
+  item: CanvasHighlightItem,
+  resolved: CanvasSvgHighlight,
+  pageMode: CanvasPageMode,
+): { lines: string[]; height: number } {
+  const palette = canvasPalette[pageMode];
+  const dark = pageMode === 'night' || pageMode === 'adaptive-dark';
+  const cardFill = dark
+    ? 'rgba(41, 33, 28, 0.92)'
+    : pageMode === 'sepia'
+      ? 'rgba(235, 224, 203, 0.92)'
+      : 'rgba(245, 240, 233, 0.94)';
+  const cardStroke = dark
+    ? 'rgba(231, 224, 214, 0.16)'
+    : 'rgba(53, 44, 37, 0.14)';
+  const textColor = dark ? '#e7e0d6' : '#261f1a';
+  const mutedColor = dark ? '#a69d92' : '#5c5249';
+  const linkColor = dark ? '#d87b66' : '#a74430';
+  const accentColor = resolved.missing
+    ? mutedColor
+    : palette.semantic[resolved.color];
+
+  const padX = 12;
+  const padTop = 10;
+  const padBottom = 10;
+  const ruleOffsetX = 8;
+  const textX = item.x + ruleOffsetX + 3 + 9;
+  const contentWidth = Math.max(60, item.width - (ruleOffsetX + 3 + 9 + padX));
+
+  const trimmedQuote = resolved.quote.trim();
+  const quoteText = resolved.missing
+    ? 'Highlight unavailable'
+    : trimmedQuote
+      ? `“${trimmedQuote}”`
+      : '';
+  const quoteLines = quoteText
+    ? wrapSvgText(quoteText, contentWidth / 6.8, 6)
+    : [];
+  const citationLines = resolved.citation.trim()
+    ? wrapSvgText(resolved.citation.trim(), contentWidth / 6.0, 2)
+    : [];
+  const annotationLines = resolved.annotation?.trim()
+    ? wrapSvgText(resolved.annotation.trim(), contentWidth / 6.3, 4)
+    : [];
+
+  let cursorY = item.y + padTop;
+  const textParts: string[] = [];
+
+  if (quoteLines.length > 0) {
+    const styleAttr = resolved.missing
+      ? ` font-style="italic" fill="${escapeXmlAttr(mutedColor)}"`
+      : ` fill="${escapeXmlAttr(textColor)}"`;
+    for (let i = 0; i < quoteLines.length; i += 1) {
+      cursorY += i === 0 ? 12 : 17;
+      textParts.push(
+        `    <text x="${fmt(textX)}" y="${fmt(cursorY)}" font-family="Georgia, serif" font-size="13"${styleAttr}>${escapeXmlText(quoteLines[i])}</text>`,
+      );
+    }
+    cursorY += 6;
+  }
+
+  if (citationLines.length > 0) {
+    for (let i = 0; i < citationLines.length; i += 1) {
+      cursorY += i === 0 ? 11 : 14;
+      textParts.push(
+        `    <text x="${fmt(textX)}" y="${fmt(cursorY)}" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500" fill="${escapeXmlAttr(linkColor)}">${escapeXmlText(citationLines[i])}</text>`,
+      );
+    }
+    cursorY += 5;
+  }
+
+  if (annotationLines.length > 0) {
+    for (let i = 0; i < annotationLines.length; i += 1) {
+      cursorY += i === 0 ? 11 : 15;
+      textParts.push(
+        `    <text x="${fmt(textX)}" y="${fmt(cursorY)}" font-family="Inter, system-ui, sans-serif" font-size="12" fill="${escapeXmlAttr(mutedColor)}">${escapeXmlText(annotationLines[i])}</text>`,
+      );
+    }
+  }
+
+  const cardHeight = Math.max(52, cursorY - item.y + padBottom);
+  const dashAttr = resolved.missing ? ' stroke-dasharray="4 3"' : '';
+  return {
+    height: cardHeight,
+    lines: [
+      `  <g id="item-${escapeXmlAttr(item.id)}">`,
+      `    <rect x="${fmt(item.x)}" y="${fmt(item.y)}" width="${fmt(item.width)}" height="${fmt(cardHeight)}" rx="6" ry="6" fill="${escapeXmlAttr(cardFill)}" stroke="${escapeXmlAttr(cardStroke)}" stroke-width="1"${dashAttr}/>`,
+      `    <rect x="${fmt(item.x + ruleOffsetX)}" y="${fmt(item.y + 8)}" width="3" height="${fmt(Math.max(16, cardHeight - 16))}" rx="1.5" ry="1.5" fill="${escapeXmlAttr(accentColor)}"/>`,
+      ...textParts,
+      '  </g>',
+    ],
+  };
+}
+
 function renderPaperSvg(
   paper: CanvasPaper,
   minX: number,
@@ -281,7 +433,27 @@ export function renderCanvasSvg(
   const padding = options?.padding ?? 16;
   const palette = canvasPalette[pageMode];
 
-  const bounds = canvasBounds(file);
+  const renderedItemLines: string[] = [];
+  let maxItemHeight = 0;
+  if (options?.resolveHighlight && file.items.length > 0) {
+    const orderedItems = [...file.items].sort(compareCanvasOrder);
+    for (const item of orderedItems) {
+      const resolved = options.resolveHighlight(item.highlightId) ?? {
+        color: 'amber',
+        quote: '',
+        citation: '',
+        missing: true,
+      };
+      const rendered = renderHighlightItemSvg(item, resolved, pageMode);
+      renderedItemLines.push(...rendered.lines);
+      if (rendered.height > maxItemHeight) maxItemHeight = rendered.height;
+    }
+  }
+
+  const bounds = canvasBounds(
+    file,
+    maxItemHeight > 0 ? Math.max(140, maxItemHeight) : undefined,
+  );
   const minX = crop && bounds ? bounds.minX - padding : 0;
   const minY = crop && bounds ? bounds.minY - padding : 0;
   const width =
@@ -310,6 +482,10 @@ export function renderCanvasSvg(
         palette.guide,
       ),
     );
+  }
+
+  if (renderedItemLines.length > 0) {
+    lines.push(...renderedItemLines);
   }
 
   const ordered = [...file.strokes].sort(compareCanvasOrder);

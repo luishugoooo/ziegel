@@ -61,6 +61,14 @@ public final class ZiegelCanvasModule: Module {
         MainActor.assumeIsolated { view.setCards(json: json) }
       }.runOnQueue(.main)
 
+      AsyncFunction("getViewport") { (view: ZiegelCanvasView) -> [String: Double] in
+        MainActor.assumeIsolated { view.getViewport() }
+      }.runOnQueue(.main)
+
+      AsyncFunction("revealHighlight") { (view: ZiegelCanvasView, highlightId: String) in
+        MainActor.assumeIsolated { view.revealHighlight(highlightId) }
+      }.runOnQueue(.main)
+
       AsyncFunction("acknowledge") { (view: ZiegelCanvasView, revision: Int) in
         MainActor.assumeIsolated { view.acknowledge(revision) }
       }.runOnQueue(.main)

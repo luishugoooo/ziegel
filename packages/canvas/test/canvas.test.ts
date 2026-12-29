@@ -3,21 +3,30 @@ import {
   buildStrokeOutline,
   CANVAS_POINT_CHUNK_SIZE,
   type CanvasFile,
+  type CanvasHighlightItem,
   type CanvasPoint,
   type CanvasStroke,
   canvasBounds,
   canvasContentHeight,
+  clampHighlightPlacement,
+  computeNextHighlightPlacement,
   createEmptyCanvasFile,
   decodePointChunk,
+  diffCanvasItems,
   diffCanvasStrokes,
   encodePointChunk,
   evaluateUniformCubicBSpline,
+  hitTestCanvasItem,
+  hitTestResizeHandle,
   IDENTITY_AFFINE,
   isValidCanvasFile,
   joinPointChunks,
+  MAX_CANVAS_ITEM_WIDTH,
+  MIN_CANVAS_ITEM_WIDTH,
   parseCanvasFile,
   renderCanvas2D,
   renderCanvasSvg,
+  resizeHighlightPlacement,
   serializeCanvasFile,
   splitPointChunks,
 } from '../src/index.js';
@@ -352,4 +361,217 @@ test('rejects points that overflow Float32 and bounds work for large azimuths', 
     0.5,
   );
   expect(Math.abs(sample.azimuth)).toBeLessThanOrEqual(Math.PI);
+});
+
+describe('embedded highlight items: placement, resize, hit-testing, diffing, and SVG', () => {
+  test('diffs item additions, moves/resizes, header updates, deletions, and echoes', () => {
+    const item: CanvasHighlightItem = {
+      id: 'item-1',
+      z: 0,
+      kind: 'highlight',
+      highlightId: 'hl-1',
+      x: 48,
+      y: 64,
+      width: 380,
+    };
+    const moved: CanvasHighlightItem = { ...item, x: 120, y: 200, width: 460 };
+    const reordered: CanvasHighlightItem = { ...item, z: 3 };
+
+    expect(diffCanvasItems([item], [structuredClone(item)])).toEqual([]);
+    expect(diffCanvasItems([], [item])).toEqual([
+      { kind: 'upsert-item', item },
+    ]);
+    expect(diffCanvasItems([item], [moved])).toEqual([
+      {
+        kind: 'move-item',
+        id: item.id,
+        placement: { x: 120, y: 200, width: 460 },
+      },
+    ]);
+    expect(diffCanvasItems([item], [reordered])).toEqual([
+      { kind: 'upsert-item', item: reordered },
+    ]);
+    expect(diffCanvasItems([item], [])).toEqual([
+      { kind: 'delete-item', id: item.id },
+    ]);
+  });
+
+  test('clamps and resizes highlight card bounds cleanly from left and right edges', () => {
+    const clamped = clampHighlightPlacement(
+      { x: -20, y: -50, width: 40 },
+      1024,
+    );
+    expect(clamped).toEqual({ x: 0, y: 0, width: MIN_CANVAS_ITEM_WIDTH });
+
+    const tooWide = clampHighlightPlacement(
+      { x: 900, y: 100, width: 1200 },
+      1024,
+    );
+    expect(tooWide.width).toBe(MAX_CANVAS_ITEM_WIDTH);
+    expect(tooWide.x + tooWide.width).toBeLessThanOrEqual(1024);
+
+    // Resize right edge wider and clamp to right boundary / max width
+    const rightGrown = resizeHighlightPlacement(
+      { x: 100, y: 80, width: 320 },
+      'right',
+      200,
+      1024,
+    );
+    expect(rightGrown).toEqual({ x: 100, y: 80, width: 520 });
+
+    const rightShrunk = resizeHighlightPlacement(
+      { x: 100, y: 80, width: 320 },
+      'right',
+      -500,
+      1024,
+    );
+    expect(rightShrunk).toEqual({
+      x: 100,
+      y: 80,
+      width: MIN_CANVAS_ITEM_WIDTH,
+    });
+
+    // Resize left edge keeps right edge anchored
+    const leftMoved = resizeHighlightPlacement(
+      { x: 200, y: 80, width: 300 },
+      'left',
+      -80,
+      1024,
+    );
+    expect(leftMoved).toEqual({ x: 120, y: 80, width: 380 });
+    expect(leftMoved.x + leftMoved.width).toBe(500);
+
+    const leftClampedMin = resizeHighlightPlacement(
+      { x: 200, y: 80, width: 300 },
+      'left',
+      400,
+      1024,
+    );
+    expect(leftClampedMin.width).toBe(MIN_CANVAS_ITEM_WIDTH);
+    expect(leftClampedMin.x + leftClampedMin.width).toBe(500);
+  });
+
+  test('places newly embedded highlights cleanly inside viewport without stacking invisibly', () => {
+    const file = createEmptyCanvasFile({ width: 1024 });
+    const viewport = { minY: 400, maxY: 1000 };
+    const placements: CanvasHighlightItem[] = [];
+
+    for (let i = 0; i < 6; i += 1) {
+      const next = computeNextHighlightPlacement(
+        { ...file, items: placements },
+        { viewport },
+      );
+      expect(next.y).toBeGreaterThanOrEqual(viewport.minY);
+      expect(next.y).toBeLessThan(viewport.maxY);
+      expect(next.x).toBeGreaterThanOrEqual(0);
+      expect(next.x + next.width).toBeLessThanOrEqual(file.width);
+      for (const prev of placements) {
+        const sameOrigin =
+          Math.abs(prev.x - next.x) < 20 && Math.abs(prev.y - next.y) < 20;
+        expect(sameOrigin).toBe(false);
+      }
+      placements.push({
+        id: `item-${i}`,
+        z: i,
+        kind: 'highlight',
+        highlightId: `hl-${i}`,
+        ...next,
+      });
+    }
+
+    // Without viewport, new embed lands below existing strokes and items.
+    const below = computeNextHighlightPlacement({
+      ...file,
+      items: placements,
+      strokes: [makeStroke('s-low', 0, [makePoint(50, 1500)])],
+    });
+    expect(below.y).toBeGreaterThan(1500);
+  });
+
+  test('hit-tests overlapping cards front-to-back with exact-before-slop precedence and resize handles', () => {
+    const back = { id: 'back', z: 1, x: 100, y: 100, width: 300, height: 100 };
+    const front = {
+      id: 'front',
+      z: 2,
+      x: 200,
+      y: 120,
+      width: 300,
+      height: 100,
+    };
+
+    // Overlapping interior picks frontmost z
+    expect(hitTestCanvasItem([back, front], { x: 250, y: 150 }, 10)?.id).toBe(
+      'front',
+    );
+    // Point inside `back` but within slop of `front` still picks exact interior hit (`back`)
+    expect(hitTestCanvasItem([back, front], { x: 195, y: 150 }, 12)?.id).toBe(
+      'back',
+    );
+    // Point outside both but inside slop of `front` hits `front`
+    expect(hitTestCanvasItem([back, front], { x: 508, y: 150 }, 10)?.id).toBe(
+      'front',
+    );
+    expect(hitTestCanvasItem([back, front], { x: 540, y: 150 }, 10)).toBeNull();
+
+    expect(hitTestResizeHandle(back, { x: 104, y: 150 }, 16)).toBe('left');
+    expect(hitTestResizeHandle(back, { x: 396, y: 150 }, 16)).toBe('right');
+    expect(hitTestResizeHandle(back, { x: 250, y: 150 }, 16)).toBeNull();
+    expect(hitTestResizeHandle(back, { x: 100, y: 260 }, 16)).toBeNull();
+  });
+
+  test('renders embedded highlight cards beneath ink strokes in SVG export including missing state', () => {
+    const file: CanvasFile = {
+      ...createEmptyCanvasFile({ paper: 'dots' }),
+      strokes: [
+        makeStroke('s-top', 0, [makePoint(60, 80), makePoint(180, 90)]),
+      ],
+      items: [
+        {
+          id: 'item-live',
+          z: 0,
+          kind: 'highlight',
+          highlightId: 'hl-live',
+          x: 48,
+          y: 48,
+          width: 340,
+        },
+        {
+          id: 'item-missing',
+          z: 1,
+          kind: 'highlight',
+          highlightId: 'hl-deleted',
+          x: 48,
+          y: 240,
+          width: 300,
+        },
+      ],
+    };
+
+    const svg = renderCanvasSvg(file, {
+      includePaper: true,
+      resolveHighlight(id) {
+        if (id === 'hl-live') {
+          return {
+            color: 'ziegel',
+            quote:
+              'Situated cognition frames knowledge as inseparable from activity and context.',
+            citation: 'Smith 2021, p. 12',
+            annotation: 'Key definition for chapter 2.',
+          };
+        }
+        return null;
+      },
+    });
+
+    expect(svg).toContain('id="item-item-live"');
+    expect(svg).toContain('Smith 2021, p. 12');
+    expect(svg).toContain('Key definition for chapter 2.');
+    expect(svg).toContain('id="item-item-missing"');
+    expect(svg).toContain('Highlight unavailable');
+    expect(svg).toContain('stroke-dasharray="4 3"');
+    // Embedded highlight cards must render before ink strokes so ink appears on top.
+    expect(svg.indexOf('id="item-item-live"')).toBeLessThan(
+      svg.indexOf('id="s-s-top"'),
+    );
+  });
 });

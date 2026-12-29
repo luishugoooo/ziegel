@@ -5,6 +5,12 @@ export const CANVAS_BOTTOM_MARGIN = 96;
 export const CANVAS_POINT_CHUNK_SIZE = 256;
 export const CANVAS_POINT_TUPLE_LENGTH = 10;
 
+export const MIN_CANVAS_ITEM_WIDTH = 180;
+export const MAX_CANVAS_ITEM_WIDTH = 860;
+export const DEFAULT_CANVAS_ITEM_WIDTH = 380;
+export const DEFAULT_CANVAS_ITEM_MARGIN = 48;
+export const ESTIMATED_CANVAS_ITEM_HEIGHT = 140;
+
 export const MAX_CANVAS_STROKES = 50_000;
 export const MAX_CANVAS_POINTS_PER_STROKE = 65_536;
 export const MAX_CANVAS_ITEMS = 2_000;
@@ -117,6 +123,32 @@ export interface CanvasBounds {
   maxY: number;
   width: number;
   height: number;
+}
+
+export interface CanvasViewport {
+  minX?: number;
+  minY: number;
+  maxX?: number;
+  maxY: number;
+}
+
+export type CanvasResizeEdge = 'left' | 'right';
+
+export interface CanvasItemRect {
+  id: string;
+  z: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasSvgHighlight {
+  color: 'amber' | 'ziegel' | 'sage' | 'slate';
+  quote: string;
+  citation: string;
+  annotation?: string;
+  missing?: boolean;
 }
 
 export type CanvasPageMode = 'paper' | 'sepia' | 'night' | 'adaptive-dark';
