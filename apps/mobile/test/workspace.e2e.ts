@@ -538,6 +538,115 @@ try {
     { timeout: 5000 },
   );
 
+  // 2h. Verify two-finger pinch zoom settles without post-zoom snap/re-centering jumps
+  //     and swallows trailing single-finger lift movement until all touches end.
+  await pdfPage.locator('.zoom-readout').click();
+  assert.equal(
+    (await pdfPage.locator('.zoom-readout').textContent())?.trim(),
+    '100%',
+  );
+
+  const pinchChecks = await pdfPage.evaluate(() => {
+    const el = document.querySelector('.pages') as HTMLDivElement;
+    const runPinch = (
+      setup: { scrollLeft?: number; scrollTop?: number },
+      p1Start: [number, number],
+      p2Start: [number, number],
+      p1End: [number, number],
+      p2End: [number, number],
+    ) => {
+      if (setup.scrollLeft != null) el.scrollLeft = setup.scrollLeft;
+      if (setup.scrollTop != null) el.scrollTop = setup.scrollTop;
+      const rect = el.getBoundingClientRect();
+      const mk = (id: number, x: number, y: number) =>
+        new Touch({
+          identifier: id,
+          target: el,
+          clientX: rect.left + x,
+          clientY: rect.top + y,
+        });
+      const fire = (type: string, list: Touch[]) => {
+        const ev = new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: list,
+          targetTouches: list,
+          changedTouches: list,
+        });
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      };
+      fire('touchstart', [
+        mk(1, p1Start[0], p1Start[1]),
+        mk(2, p2Start[0], p2Start[1]),
+      ]);
+      fire('touchmove', [mk(1, p1End[0], p1End[1]), mk(2, p2End[0], p2End[1])]);
+      const paper = document.querySelector('.paper[data-page="1"]');
+      if (!paper) throw new Error('Missing page 1 element');
+      const before = paper.getBoundingClientRect();
+      const endPrevented = fire('touchend', [mk(1, p1End[0], p1End[1])]);
+      const after = paper.getBoundingClientRect();
+      const trailPrevented = fire('touchmove', [
+        mk(1, p1End[0] + 35, p1End[1] + 35),
+      ]);
+      fire('touchend', []);
+      return {
+        dx: Math.abs(after.left - before.left),
+        dy: Math.abs(after.top - before.top),
+        endPrevented,
+        trailPrevented,
+      };
+    };
+
+    return [
+      runPinch(
+        { scrollLeft: 0, scrollTop: 0 },
+        [120, 180],
+        [220, 180],
+        [120, 180],
+        [320, 180],
+      ),
+      runPinch(
+        { scrollLeft: 500, scrollTop: 180 },
+        [220, 360],
+        [620, 360],
+        [320, 360],
+        [520, 360],
+      ),
+      runPinch(
+        { scrollLeft: 0, scrollTop: 0 },
+        [100, 260],
+        [300, 260],
+        [140, 260],
+        [260, 260],
+      ),
+      runPinch(
+        { scrollLeft: 0, scrollTop: 0 },
+        [50, 260],
+        [150, 260],
+        [50, 260],
+        [350, 260],
+      ),
+    ];
+  });
+
+  for (const [idx, result] of pinchChecks.entries()) {
+    assert.ok(
+      result.dx <= 1.5 && result.dy <= 1.5,
+      `Pinch scenario ${idx + 1} jumped by (${result.dx.toFixed(1)}, ${result.dy.toFixed(1)})px on release`,
+    );
+    assert.equal(
+      result.endPrevented,
+      true,
+      `Pinch scenario ${idx + 1} should prevent default on partial finger lift`,
+    );
+    assert.equal(
+      result.trailPrevented,
+      true,
+      `Pinch scenario ${idx + 1} should swallow trailing single-finger drag after pinch`,
+    );
+  }
+
   assert.equal(
     ensureCount,
     1,
