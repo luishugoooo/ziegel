@@ -172,6 +172,12 @@
     border-radius: 0.5rem;
   }
 
+  article :global(img.compact) {
+    margin-inline: 0;
+    width: 100%;
+    max-width: 28rem;
+  }
+
   article :global(p:not(:has(img))) {
     max-width: 42rem;
   }

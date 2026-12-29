@@ -45,13 +45,17 @@ Pick *Term paper*, scroll to *Page numbers*, set *Start showing numbers* to *Int
 
 To use Roman numerals (`i`, `ii`, …) for the front matter before switching to `1` at the introduction, choose *Start at 1* and check *Roman numerals before main text*. The title page stays unnumbered, and the summary line below the checkbox shows how each section will be numbered.
 
-[![Page numbers set to hide the title page number, use Roman numerals for the front matter and start the introduction at 1.](/docs/template-numbers.png)](/docs/template-numbers.png)
+<a href="/docs/template-numbers.png">
+  <img
+    src="/docs/template-numbers.png"
+    alt="Page numbers set to hide the title page number, use Roman numerals for the front matter and start the introduction at 1."
+    class="compact"
+  />
+</a>
 
 ### Continue from another document
 
 If a previous file ends on page 6, choose *Enter a number* under *First number shown* and type `7` in *Starting number* so your introduction starts at page 7.
-
-[![The custom starting number is 7, with numbers hidden on the title page and front matter.](/docs/template-custom.png)](/docs/template-custom.png)
 
 ## Match your course requirements
 
@@ -61,4 +65,10 @@ Every preset can be adjusted under *Formatting & citations*, and Ziegel remember
 - **Set margins and spacing once.** For 12-point double-spaced text, set *Line spacing* to *Double* and *Font size* to *12 pt*, with *Margins* and *Paper size* in the same panel.
 - **Change citation styles without touching the layout.** If your course asks for Chicago author-date, select *Chicago (Author-Date)* under *Citation style* and keep *Bibliography* checked under *Structure* so the reference list matches.
 
-[![Formatting and citation controls for a term paper with numbered headings, A4 paper, 2.5 cm margins and 1.5 line spacing.](/docs/template-format.png)](/docs/template-format.png)
+<a href="/docs/template-format.png">
+  <img
+    src="/docs/template-format.png"
+    alt="Formatting and citation controls for a term paper with numbered headings, A4 paper, 2.5 cm margins and 1.5 line spacing."
+    class="compact"
+  />
+</a>
