@@ -247,10 +247,9 @@ export class WorkspaceStore {
           .filter(Boolean)
           .join(', ');
         const duplicate = (titleCounts.get(noteTitleKey(note.title)) ?? 0) > 1;
-        const detail =
-          duplicate || !grouping
-            ? [grouping, note.path].filter(Boolean).join(' · ')
-            : grouping;
+        const detail = duplicate
+          ? [grouping, note.path].filter(Boolean).join(' · ')
+          : grouping;
         return { note, detail };
       })
       .sort(
@@ -293,15 +292,33 @@ export class WorkspaceStore {
     const id = ++this.nextToastId;
     for (const toast of this.toasts.slice(0, -3)) this.dismissToast(toast.id);
     this.toasts = [...this.toasts.slice(-3), { id, message, kind }];
-    this.toastTimers.set(
-      id,
-      setTimeout(() => this.dismissToast(id), kind === 'error' ? 7000 : 4200),
+    this.scheduleToastTimer(id, kind === 'error' ? 7000 : 4200);
+  }
+
+  pauseToast(id: number) {
+    if (this.pausedToastIds.has(id)) return;
+    const entry = this.toastTimers.get(id);
+    if (!entry) return;
+    this.pausedToastIds.add(id);
+    clearTimeout(entry.timer);
+    entry.remaining = Math.max(
+      0,
+      entry.remaining - (Date.now() - entry.startedAt),
     );
   }
 
+  resumeToast(id: number) {
+    if (!this.pausedToastIds.delete(id)) return;
+    const entry = this.toastTimers.get(id);
+    if (!entry) return;
+    this.scheduleToastTimer(id, Math.max(800, entry.remaining));
+  }
+
   dismissToast(id: number) {
-    clearTimeout(this.toastTimers.get(id));
+    const entry = this.toastTimers.get(id);
+    if (entry) clearTimeout(entry.timer);
     this.toastTimers.delete(id);
+    this.pausedToastIds.delete(id);
     this.toasts = this.toasts.filter((toast) => toast.id !== id);
   }
 
@@ -346,11 +363,30 @@ export class WorkspaceStore {
     return snapshot;
   }
 
-  private toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private toastTimers = new Map<
+    number,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      remaining: number;
+      startedAt: number;
+    }
+  >();
+  private pausedToastIds = new Set<number>();
+
+  private scheduleToastTimer(id: number, duration: number) {
+    const existing = this.toastTimers.get(id);
+    if (existing) clearTimeout(existing.timer);
+    this.toastTimers.set(id, {
+      timer: setTimeout(() => this.dismissToast(id), duration),
+      remaining: duration,
+      startedAt: Date.now(),
+    });
+  }
 
   clearToasts() {
-    for (const timer of this.toastTimers.values()) clearTimeout(timer);
+    for (const entry of this.toastTimers.values()) clearTimeout(entry.timer);
     this.toastTimers.clear();
+    this.pausedToastIds.clear();
     this.toasts = [];
   }
 }

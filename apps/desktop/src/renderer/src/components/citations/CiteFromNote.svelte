@@ -99,12 +99,18 @@
   let list = $state<HTMLDivElement>();
   let canEmbed = $derived(mode === 'markdown' && !inGroup && !!onEmbed);
 
+  function noteFolderLabel(path: string): string | undefined {
+    const clean = path.replace(/^notes\//, '').replace(/\.md$/i, '');
+    const slash = clean.lastIndexOf('/');
+    return slash >= 0 ? clean.slice(0, slash) : undefined;
+  }
+
   function* candidates(): Generator<Row> {
     if (reader) {
       for (const [index, excerpt] of excerpts.entries()) yield { key: String(index), ...excerpt };
     } else if (tab === 'Notes') {
       for (const note of notes) {
-        yield { key: note.path, text: note.title || note.name, detail: note.path, note };
+        yield { key: note.path, text: note.title || note.name, detail: noteFolderLabel(note.path), note };
       }
     } else {
       for (const candidate of pool) {
@@ -181,7 +187,7 @@
     { action: defaultAction, label: defaultAction === 'embed' ? 'Embed' : 'Cite page', ...primary },
     ...(canEmbed ? [{ action: alternateAction, label: alternateAction === 'embed' ? 'Embed' : 'Cite page', ...secondary }] : []),
     { action: 'intext', label: 'In-text', keys: 'Shift+Enter', shortcut: '⇧↵' },
-    { action: 'inline', label: canEmbed ? 'Quote' : 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt ↵' },
+    { action: 'inline', label: canEmbed ? 'Quote' : 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt↵' },
   ] as const);
   let markdownGroupMode = $derived(mode === 'markdown' && inGroup);
   let codeMode = $derived(mode === 'typst' && typstCodeMode);
@@ -387,26 +393,28 @@
     {/if}
     <div class="min-w-0 flex-1 truncate font-semibold" title={selectedSource && !reader ? selectedSource.title : heading}>{heading}</div>
     {#if allowNotesTab}
-      <div class="flex shrink-0 gap-0.5 rounded-md bg-muted p-0.5" role="group" aria-label="Content">
+      <div class="flex shrink-0 gap-0.5 rounded-md bg-muted p-0.5 dark:bg-black/25" role="group" aria-label="Content">
         {#each (['Highlights', 'Notes'] as const) as choice (choice)}
-          <button type="button" class="h-5 rounded-sm px-1.5 aria-pressed:bg-popover aria-pressed:text-foreground text-muted-foreground hover:text-foreground" aria-pressed={tab === choice} onclick={() => { tab = choice; if (choice === 'Notes') scoped = undefined; reader = undefined; reset(); }}>
+          <button type="button" class="h-5 rounded-sm px-1.5 text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-2xs dark:aria-pressed:bg-accent" aria-pressed={tab === choice} onclick={() => { tab = choice; if (choice === 'Notes') scoped = undefined; reader = undefined; reset(); }}>
             {choice}
           </button>
         {/each}
       </div>
     {/if}
   </div>
-  <div class="relative mx-2.5">
-    <Search size={13} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" />
-    <Input
-      type="search"
-      class="bg-transparent pl-7 text-xs"
-      placeholder={reader ? 'Filter excerpts…' : tab === 'Notes' ? 'Filter notes…' : 'Filter highlights…'}
-      aria-label={reader ? 'Filter excerpts' : `Filter ${tab.toLowerCase()}`}
-      bind:ref={input}
-      bind:value={filter}
-      oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }}
-    />
+  <div class="border-b px-2.5 pb-2">
+    <div class="relative">
+      <Search size={13} strokeWidth={1.75} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        type="search"
+        class="bg-transparent pl-7 text-xs"
+        placeholder={reader ? 'Filter excerpts…' : tab === 'Notes' ? 'Filter notes…' : 'Filter highlights…'}
+        aria-label={reader ? 'Filter excerpts' : `Filter ${tab.toLowerCase()}`}
+        bind:ref={input}
+        bind:value={filter}
+        oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }}
+      />
+    </div>
   </div>
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
@@ -437,8 +445,8 @@
         {/if}
         <span class="min-w-0 flex-1">
           <span class="line-clamp-3 text-xs">{row.text}</span>
-          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{renderedComments.get(row.highlight.id) ?? row.highlight.annotation}</span>{/if}
-          {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
+          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-foreground/80">{renderedComments.get(row.highlight.id) ?? row.highlight.annotation}</span>{/if}
+          {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground/80" title={detail}>{detail}</span>{/if}
         </span>
         {#if pageRange}
           <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">
@@ -453,7 +461,7 @@
       </div>
     {/each}
   </div>
-  <div class="border-t px-1.5 py-1">
+  <div class="border-t px-1.5 py-1.5">
     <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Insert actions">
       {#if tab === 'Highlights'}
         {#each highlightActions as { action, label, keys, shortcut } (action)}
@@ -516,11 +524,17 @@
   }
 
   kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.125rem;
+    min-width: 1.125rem;
     padding: 0 0.25rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--popover);
     color: var(--muted-foreground);
     font-size: var(--text-2xs);
+    line-height: 1;
   }
 </style>

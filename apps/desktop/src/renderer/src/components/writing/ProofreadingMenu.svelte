@@ -11,10 +11,12 @@
   import { menuItem, menuSurface } from '../ui/utils';
   import DictionaryDialog from './DictionaryDialog.svelte';
 
-  let { scope, declaration, report }: {
+  let { scope, declaration, report, size = 'sm', labelClass }: {
     scope: DocumentScope;
     declaration?: string | null;
     report?: WritingReport;
+    size?: 'sm' | 'md';
+    labelClass?: string;
   } = $props();
   let selected: WritingIssue | undefined;
   let dictionaryOpen = $state(false);
@@ -50,18 +52,21 @@
   <DropdownMenu.Root>
     <DropdownMenu.Trigger
       aria-label={title} {title}
-      class="window-no-drag inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1 text-2xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent"
+      class={[
+        'window-no-drag inline-flex shrink-0 items-center gap-1 rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
+        size === 'md' ? 'h-6 px-1.5 text-xs' : 'h-5 px-1 text-2xs',
+      ]}
     >
       {#if current !== 'off'}
-        <SpellCheck size={13} strokeWidth={1.75} />
+        <SpellCheck size={12} strokeWidth={1.75} />
         {#if issues.length}<span class="mr-0.5 tabular-nums">{issues.length}</span>{/if}
       {/if}
-      {label}<ChevronDown size={11} strokeWidth={1.75} />
+      <span class={current !== 'off' ? labelClass : undefined}>{label}</span><ChevronDown size={11} strokeWidth={1.75} />
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <DropdownMenu.Content
         align="end" sideOffset={4} collisionPadding={8} loop onCloseAutoFocus={close}
-        class="{menuSurface} w-80 max-w-[calc(100vw-16px)]"
+        class="{menuSurface} {issues.length && report ? 'w-80' : 'w-56'} max-w-[calc(100vw-16px)]"
       >
         <div class="flex items-center justify-between px-2 py-1 text-2xs font-medium text-muted-foreground">
           Proofreading

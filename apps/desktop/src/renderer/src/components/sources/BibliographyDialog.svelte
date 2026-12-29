@@ -27,20 +27,32 @@
   let style = $state(styleOptions.find((o) => o.value === saved.style)?.value ?? 'apa');
   let plain = $state(saved.plain === true);
   let format = $state(formats.find((o) => o.value === saved.format)?.value ?? 'bib');
-  let scope = $state(untrack(() => (request.selection.length ? 'selection' : 'filtered')));
+  let hasDistinctFiltered = $derived(
+    Boolean(request.filtered && request.filtered.length !== workbench.workspace.sources.length),
+  );
+  let scope = $state(
+    untrack(() =>
+      request.selection.length
+        ? 'selection'
+        : request.filtered && request.filtered.length !== workbench.workspace.sources.length
+          ? 'filtered'
+          : 'all',
+    ),
+  );
   let scopes = $derived([
     ...(request.selection.length
       ? [{ value: 'selection', label: 'Selection (' + request.selection.length + ')' }]
       : []),
-    ...(request.filtered
+    ...(hasDistinctFiltered && request.filtered
       ? [{ value: 'filtered', label: 'Filtered results (' + request.filtered.length + ')' }]
       : []),
     { value: 'all', label: 'Entire library (' + workbench.workspace.sources.length + ')' },
   ]);
+  let effectiveScope = $derived(scopes.some((s) => s.value === scope) ? scope : 'all');
   let ids = $derived(
-    scope === 'all'
+    effectiveScope === 'all'
       ? workbench.workspace.sources.map((s) => s.id)
-      : scope === 'selection'
+      : effectiveScope === 'selection'
         ? request.selection
         : (request.filtered ?? []),
   );
@@ -105,24 +117,39 @@
   }
   {busy}
 >
-  <Select label="Sources" options={scopes} bind:value={scope} disabled={busy} />
-  <div class="grid gap-2 border-t pt-3">
-    <span class="text-xs text-muted-foreground">Citation style</span>
-    <Select label="Citation style" options={styleOptions} bind:value={style} disabled={busy} />
-    <Checkbox label="Plain text only" bind:checked={plain} disabled={busy} />
-    <div class="flex flex-wrap justify-end gap-2">
-      <Button variant="outline" disabled={!ids.length || busy} onclick={() => submit('citation')}>
-        Copy citation
-      </Button>
-      <Button variant="default" disabled={!ids.length || busy} onclick={() => submit('bibliography')}>
-        Copy bibliography
-      </Button>
+  <div class="grid gap-1">
+    <span class="text-xs text-muted-foreground">Sources</span>
+    <Select
+      label="Sources"
+      options={scopes}
+      bind:value={() => effectiveScope, (v) => { scope = v; }}
+      disabled={busy}
+    />
+  </div>
+  <div class="grid gap-2 border-t pt-4">
+    <div class="grid gap-1">
+      <span class="text-xs text-muted-foreground">Citation style</span>
+      <Select label="Citation style" options={styleOptions} bind:value={style} disabled={busy} />
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <Checkbox label="Plain text only" bind:checked={plain} disabled={busy} class="text-xs" />
+      <div class="flex items-center gap-2">
+        <Button variant="outline" disabled={!ids.length || busy} onclick={() => submit('citation')}>
+          Copy citation
+        </Button>
+        <Button variant="default" disabled={!ids.length || busy} onclick={() => submit('bibliography')}>
+          Copy bibliography
+        </Button>
+      </div>
     </div>
   </div>
-  <div class="flex items-center gap-2 border-t pt-3">
-    <Select label="Export format" options={formats} bind:value={format} disabled={busy} />
-    <Button variant="outline" disabled={!ids.length || busy} onclick={() => submit('file')}>
-      Export file…
-    </Button>
+  <div class="grid gap-1 border-t pt-4">
+    <span class="text-xs text-muted-foreground">Export</span>
+    <div class="flex items-center justify-between gap-2">
+      <Select label="Export format" options={formats} bind:value={format} disabled={busy} class="w-40" />
+      <Button variant="outline" disabled={!ids.length || busy} onclick={() => submit('file')}>
+        Export file…
+      </Button>
+    </div>
   </div>
 </Dialog>

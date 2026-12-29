@@ -48,7 +48,7 @@
       {/if}
       {#if warning}<p role="alert" class="text-xs text-destructive">{warning}</p>{/if}
       {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" disabled={busy} onclick={() => { modals.request = undefined; }}>Cancel</Button>
         {#if request.custom}
           <Button type="button" variant="outline" disabled={busy || !name.trim()} onclick={() => void submit(true)}>Choose custom folder…</Button>

@@ -14,12 +14,15 @@
   import { formatTableAsMarkdown, formatTableAsTypst, type NoscoBBox, type NoscoBibItem, type NoscoFootnote, type SemanticPdfIndex, type SourceAttachment, type SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, Copy, NotebookText } from 'lucide-svelte';
   import type { PDFPageProxy } from 'pdfjs-dist';
-  import { readerButton as paneButton, type ReaderMode } from '../reader/ReaderShell.svelte';
+  import type { ReaderMode } from '../reader/ReaderShell.svelte';
   import { clampOverlay, type ReaderAnchor } from '../reader/highlights.svelte';
   import PdfCitationCard from './PdfCitationCard.svelte';
   import type { PdfReferences } from './pdf-references.svelte';
   import { type CalloutTarget, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
+  const action = 'flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs hover:bg-accent disabled:opacity-40';
+  const tableAction = 'flex items-center gap-1 rounded-sm bg-muted px-2 py-1 text-2xs font-medium hover:bg-accent';
+  type Crop = Awaited<ReturnType<typeof renderBBoxCropToPng>>;
   type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
   let { source, attachment, index, mode, width, height, loadPage, references, openSource, onOpenSourceReader,
     onOpenSourceInspector, onNotify, onJump, labelForPage, onShow }: {
@@ -120,7 +123,7 @@
     }
   }
 
-  async function captureVisual(visual: Visual, image: Awaited<ReturnType<typeof renderBBoxCropToPng>>, clip: boolean) {
+  async function captureVisual(visual: Visual, image: Crop, clip: boolean) {
     const bbox = visual.item.bboxes?.[0];
     if (!bbox || peekBusy) return;
     peekBusy = true;
@@ -178,30 +181,58 @@
       {#if peek.footnote.text}<p class="mt-0.5 text-xs">{peek.footnote.text}</p>{/if}
     {:else}
       {const visual = $derived(peek.visual)}
-      {const bbox = $derived(visual.item.bboxes?.[0])}
       <p class="text-sm font-semibold">{visualLabel(visual)}</p>
       {#if visual.item.caption}<p class="mt-1 text-xs text-muted-foreground">{visual.item.caption}</p>{/if}
       {#if crop}
         {#await crop}
           <p class="py-2 text-xs text-muted-foreground" role="status">Loading preview…</p>
         {:then image}
-          <img class="mt-2 max-h-60 max-w-full object-contain" src={image.dataUrl} alt={visualLabel(visual)} />
-          <div class="mt-1 flex flex-wrap gap-0.5">
-            {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => onJump(bbox)}><ArrowUpRight size={12} />Jump to p. {labelForPage(bbox.page)}</button>{/if}
-            <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}><Copy size={12} />Copy image</button>
-            <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Add to note…</button>
-          </div>
+          <img class="mt-2 max-h-60 max-w-full rounded-sm border border-border/40 object-contain" src={image.dataUrl} alt={visualLabel(visual)} />
+          {@render visualActions(visual, image)}
         {:catch}
           <p class="py-2 text-xs text-muted-foreground">Preview unavailable.</p>
-          {#if bbox}<button type="button" class={paneButton} onclick={() => onJump(bbox)}>Jump to p. {labelForPage(bbox.page)}</button>{/if}
+          {@render visualActions(visual)}
         {/await}
-      {/if}
-      {#if visual.kind === 'Table' && visual.item.rows?.length}
-        <div class="mt-1 flex flex-wrap gap-0.5">
-          <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsMarkdown(visual.item))}>Copy Markdown</button>
-          <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsTypst(visual.item))}>Copy Typst</button>
-        </div>
+      {:else}
+        {@render visualActions(visual)}
       {/if}
     {/if}
   </div>
 {/if}
+
+{#snippet visualActions(visual: Visual, image?: Crop)}
+  {const bbox = $derived(visual.item.bboxes?.[0])}
+  {const table = $derived(visual.kind === 'Table' && visual.item.rows?.length ? visual.item : undefined)}
+  {#if bbox || image || table}
+    <div class="mt-2 grid gap-1 border-t pt-1.5">
+      {#if bbox || image}
+        <div class="-mx-1.5 flex flex-wrap items-center gap-1">
+          {#if bbox}
+            <button type="button" class={action} title="Jump to p. {labelForPage(bbox.page)}"
+              aria-label="Jump to p. {labelForPage(bbox.page)}" onclick={() => onJump(bbox)}>
+              <ArrowUpRight size={12} strokeWidth={1.75} />p. {labelForPage(bbox.page)}
+            </button>
+          {/if}
+          {#if image}
+            <button type="button" class={action} disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}>
+              <Copy size={12} strokeWidth={1.75} />Copy image
+            </button>
+            <button type="button" class={action} disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}>
+              <NotebookText size={12} strokeWidth={1.75} />Add to note…
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if table}
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" class={tableAction} onclick={() => writeClipboard(formatTableAsMarkdown(table))}>
+            <Copy size={11} strokeWidth={1.75} />Copy Markdown
+          </button>
+          <button type="button" class={tableAction} onclick={() => writeClipboard(formatTableAsTypst(table))}>
+            <Copy size={11} strokeWidth={1.75} />Copy Typst
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}

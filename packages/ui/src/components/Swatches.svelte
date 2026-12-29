@@ -47,8 +47,8 @@
     box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
   }
   [aria-pressed="true"] span {
-    outline: 2px solid currentColor;
-    outline-offset: 2px;
+    outline: 1.5px solid currentColor;
+    outline-offset: 1.5px;
   }
   .touch {
     width: 40px;

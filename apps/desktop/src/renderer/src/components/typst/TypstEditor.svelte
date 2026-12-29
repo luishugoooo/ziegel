@@ -28,6 +28,7 @@
     collectTypstFiles,
     computeTypstWordStats,
     countTypstSelectionWords,
+    displayTypstPath,
     resolveTypstDocumentLanguage,
     setWritingContext,
     summarizeTypstFileWords,
@@ -108,6 +109,7 @@
   let diagnosticIndex = $state(-1);
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
+  let previewOpen = $derived(workbench.typst.openPreviewsFor(filePath).length > 0);
   let cite = $state<ReturnType<typeof citationContext>>(null);
   let ranked = $derived(cite ? rankSources(sources, cite.query).slice(0, 50) : []);
   let selected = $state(0);
@@ -920,6 +922,15 @@
     }
   }
 
+  function splitDiagnosticLocation(rawPath: string, row: number, col?: number) {
+    const clean = displayTypstPath(rawPath);
+    const slash = clean.lastIndexOf('/');
+    const dir = slash >= 0 ? clean.slice(0, slash + 1) : '';
+    const file = slash >= 0 ? clean.slice(slash + 1) : clean;
+    const loc = `${file}:${row}:${col ?? 1}`;
+    return { dir, file: loc, full: `${clean}:${row}:${col ?? 1}` };
+  }
+
   function cycle(direction: number) {
     const entries = diagnostics.flatMap((diagnostic, index) =>
       diagnostic.line ? [{ diagnostic, index }] : [],
@@ -979,6 +990,7 @@
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <TypstToolbar
     editor={ready ? editor : undefined}
+    {previewOpen}
     onFormula={openFormula}
     onCiteFromNote={() => openCiteFromNote()}
     onCitation={startCitation}
@@ -998,36 +1010,41 @@
   {/if}
 
   {#if panel && diagnostics.length}
-    <div class="h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
+    <div class="max-h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
       {#each diagnostics as diagnostic, index}
         <button type="button" title={[diagnostic.message, diagnostic.hint].filter(Boolean).join('\n')} aria-current={diagnosticIndex === index ? 'true' : undefined} class={['flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/60', diagnosticIndex === index && 'bg-accent']} onclick={() => openDiagnostic(diagnostic, index)}>
           {#if diagnostic.severity === 'error'}<CircleX size={12} strokeWidth={1.75} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} strokeWidth={1.75} class="shrink-0 text-ziegel-warning" />{/if}
           <span class="min-w-0 flex-1 truncate">{diagnostic.message}</span>
-          {#if diagnostic.line}<span class="max-w-[42%] truncate font-mono text-2xs text-muted-foreground">{diagnostic.file ?? filePath}:{diagnostic.line}:{diagnostic.column ?? 1}</span>{/if}
+          {#if diagnostic.line}
+            {const loc = $derived(splitDiagnosticLocation(diagnostic.file ?? filePath, diagnostic.line, diagnostic.column))}
+            <span class="flex max-w-[46%] min-w-0 shrink-0 items-baseline justify-end font-mono text-2xs tabular-nums text-muted-foreground" title={loc.full}>
+              {#if loc.dir}<span class="min-w-0 truncate">{loc.dir}</span>{/if}<span class="shrink-0">{loc.file}</span>
+            </span>
+          {/if}
         </button>
       {/each}
     </div>
   {/if}
 
-  <div class="chrome flex h-6 shrink-0 items-center justify-between border-t px-2 text-2xs tabular-nums text-muted-foreground">
+  <div class="chrome @container flex h-6 shrink-0 items-center justify-between gap-2 overflow-hidden border-t px-2 text-2xs tabular-nums text-muted-foreground">
     {#if checking}
-      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} strokeWidth={1.75} class="animate-spin motion-reduce:animate-none" />{ready ? 'Compiling…' : 'Opening…'}</span>
+      <span class="flex min-w-0 items-center gap-1.5" role="status" title={ready ? 'Compiling…' : 'Opening…'}><LoaderCircle size={12} strokeWidth={1.75} class="shrink-0 animate-spin motion-reduce:animate-none" /><span class="hidden truncate @[320px]:inline">{ready ? 'Compiling…' : 'Opening…'}</span></span>
     {:else if errors || warnings}
-      <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
+      <button type="button" class="flex h-5 shrink-0 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
         {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} strokeWidth={1.75} class="text-destructive" />{errors}</span>{/if}
         {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} strokeWidth={1.75} class="text-ziegel-warning" />{warnings}</span>{/if}
       </button>
     {:else if status?.status === 'error'}
       <span class="flex min-w-0 items-center gap-1.5" role="status" title={status.message || 'Compilation failed'}><CircleX size={12} strokeWidth={1.75} class="shrink-0 text-destructive" /><span class="truncate">{status.message || 'Compilation failed'}</span></span>
     {:else if ready}
-      <span class="flex items-center gap-1.5"><Check size={12} strokeWidth={1.75} class="text-ziegel-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
+      <span class="flex min-w-0 items-center gap-1.5" title={status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}><Check size={12} strokeWidth={1.75} class="shrink-0 text-ziegel-success" /><span class="hidden truncate @[320px]:inline">{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span></span>
     {/if}
-    <div class="flex shrink-0 items-center gap-3">
+    <div class="flex shrink-0 items-center gap-1.5 @[340px]:gap-3">
       {#if ready}
-        <ProofreadingMenu scope={proofScope} report={writingReport} declaration={documentGraph.language} />
+        <ProofreadingMenu scope={proofScope} report={writingReport} declaration={documentGraph.language} labelClass="hidden @[300px]:inline" />
         <TypstWordCount stats={wordStats} activeFilePath={filePath} rootFilePath={documentGraph.root} />
       {/if}
-      <span>Ln {line}, Col {column}</span>
+      <span class="whitespace-nowrap">Ln {line}, Col {column}</span>
     </div>
   </div>
 

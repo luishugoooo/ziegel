@@ -522,7 +522,7 @@
                       options={roleOptions}
                       value={member.role}
                       disabled={busy}
-                      class="h-6 w-24 rounded-sm text-xs"
+                      class="h-6 w-24 rounded-md text-xs"
                       onValueChange={(nextValue) => {
                         const nextRole = nextValue as MemberRole;
                         if (nextRole === member.role) return;
@@ -641,7 +641,6 @@
           {#if !preview || inviteInput.trim() !== previewedInput}
             <Button
               type="submit"
-              size="sm"
               variant="default"
               disabled={busy || !inviteInput.trim()}
             >

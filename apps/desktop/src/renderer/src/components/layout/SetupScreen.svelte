@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { Tooltip } from 'bits-ui';
-  import { Check, Download, Info, Loader2 } from 'lucide-svelte';
+  import { Popover } from 'bits-ui';
+  import { Check, Download, Info, Loader2, RotateCw } from 'lucide-svelte';
   import type {
     NoscoAvailability,
     NoscoInstallProgressEvent,
@@ -106,7 +106,7 @@
 <main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
   <div class="grid w-full max-w-88 gap-5">
     <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
-      <ZiegelMark size={20} /> Welcome to Ziegel
+      <ZiegelMark size={24} /> Welcome to Ziegel
     </h1>
 
     <section aria-label="PDF engine setup" class="grid gap-2.5">
@@ -122,18 +122,17 @@
           Installing…
         {:else if noscoReady}
           Continue
+        {:else if error}
+          <RotateCw size={14} strokeWidth={1.75} />
+          Retry install
         {:else}
           <Download size={14} strokeWidth={1.75} />
-          {error
-            ? 'Retry install'
-            : isHeaderOnly
-              ? 'Install full PDF models'
-              : 'Install PDF engine'}
+          {isHeaderOnly ? 'Install full PDF models' : 'Install PDF engine'}
         {/if}
       </Button>
 
       {#if installing}
-        <div class="grid gap-1.5">
+        <div class="grid min-h-6.5 content-center gap-1.5">
           <div class="text-xs tabular-nums text-muted-foreground" role="status">
             {formatNoscoInstallProgress(progress)}
           </div>
@@ -149,37 +148,29 @@
           </div>
         </div>
       {:else}
-        <div class="flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+        <div class="flex min-h-6.5 items-center gap-1 text-xs tabular-nums text-muted-foreground">
           {#if noscoReady}
             <Check size={12} strokeWidth={1.75} class="shrink-0 text-ziegel-success" />
             <span>PDF engine ready</span>
           {:else}
             <span>Recommended{noscoSizeLabel ? ` · ${noscoSizeLabel}` : ''}</span>
           {/if}
-          <Tooltip.Root
-            bind:open={infoOpen}
-            delayDuration={150}
-            disableCloseOnTriggerClick
-          >
-            <Tooltip.Trigger>
+          <Popover.Root bind:open={infoOpen}>
+            <Popover.Trigger>
               {#snippet child({ props })}
                 <button
                   {...props}
                   type="button"
                   aria-label="About the PDF engine"
-                  aria-expanded={infoOpen}
-                  onclick={() => {
-                    infoOpen = !infoOpen;
-                  }}
-                  class="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                  class="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors duration-100 hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <Info size={12} strokeWidth={1.75} />
                 </button>
               {/snippet}
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-              <Tooltip.Content
-                side="bottom"
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                side="top"
                 align="start"
                 sideOffset={6}
                 collisionPadding={8}
@@ -189,9 +180,9 @@
                 <p class="mt-1 text-muted-foreground">
                   Extracts metadata, references, and full text offline on your device. Remove or customize it anytime in Settings.
                 </p>
-              </Tooltip.Content>
-            </Tooltip.Portal>
-          </Tooltip.Root>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
       {/if}
 
@@ -205,7 +196,7 @@
         type="button"
         disabled={installing}
         onclick={openSettings}
-        class="cursor-pointer rounded-sm text-muted-foreground/75 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+        class="cursor-pointer rounded-sm text-muted-foreground outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
       >
         Settings
       </button>
@@ -214,9 +205,9 @@
           type="button"
           disabled={busy}
           onclick={() => void skipSetup()}
-          class="cursor-pointer rounded-sm text-muted-foreground/70 outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+          class="cursor-pointer rounded-sm text-muted-foreground outline-none transition-colors duration-100 hover:text-foreground hover:underline hover:decoration-border hover:underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
         >
-          {isHeaderOnly ? 'Continue without full models' : 'Continue without PDF indexing'}
+          {isHeaderOnly ? 'Continue without full models' : 'Continue without PDF engine'}
         </button>
       {/if}
     </div>

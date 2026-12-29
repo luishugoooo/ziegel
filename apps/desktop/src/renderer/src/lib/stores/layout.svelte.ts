@@ -145,7 +145,7 @@ export class LayoutStore {
     return maxPanesForWidth(this.workbenchWidth);
   }
 
-  showSidebarMeta = $derived(this.sidebarWidth >= 232);
+  showSidebarMeta = $derived(this.sidebarWidth >= 280);
 
   get canSplit() {
     return this.panes.length < this.maxPanes;

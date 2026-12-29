@@ -10,9 +10,14 @@
 </script>
 
 {#each actions as item}
-  {#if item.children}
+  {#if 'separator' in item}
+    <ContextMenu.Separator class="my-1 h-px bg-border" />
+  {:else if item.children}
     <ContextMenu.Sub>
-      <ContextMenu.SubTrigger class={menuItem}>{item.label}<ChevronRight size={12} class="ml-auto" /></ContextMenu.SubTrigger>
+      <ContextMenu.SubTrigger class={menuItem}>
+        <span class="flex-1">{item.label}</span>
+        <ChevronRight size={12} strokeWidth={1.75} class="ml-auto shrink-0 text-muted-foreground" />
+      </ContextMenu.SubTrigger>
       <ContextMenu.Portal>
         <ContextMenu.SubContent class={menuSurface}>
           {#each item.children as child}

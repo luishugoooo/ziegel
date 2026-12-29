@@ -6,6 +6,7 @@
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Input from '../ui/Input.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
 
   let { open = $bindable(false), workspaceId, path, personal = false }: {
     open?: boolean;
@@ -17,6 +18,7 @@
   type Tab = 'Workspace' | 'Personal' | 'Ignored here';
   let tab = $state<Tab>(untrack(() => personal || !workspaceId ? 'Personal' : 'Workspace'));
   let tabs = $derived<Tab[]>(path ? ['Workspace', 'Personal', 'Ignored here'] : ['Workspace', 'Personal']);
+  let tabOptions = $derived(tabs.map(item => ({ value: item, label: item })));
   let scope = $derived(tab === 'Personal' ? {} : tab === 'Workspace' ? { workspaceId } : { workspaceId, path });
   let workspace = $derived(workspaceId ? spellcheck.state.workspaces[workspaceId] : undefined);
   let words = $derived(tab === 'Personal' ? spellcheck.state.words
@@ -31,6 +33,7 @@
   let error = $state('');
   let busy = $state(false);
   let fileInput = $state<HTMLInputElement>();
+  let searchInputEl = $state<HTMLInputElement | null>(null);
 
   function switchTab(next: Tab) {
     limit = 150;
@@ -103,24 +106,33 @@
   }
 </script>
 
-<Dialog bind:open title="Dictionary" {busy}>
+<Dialog
+  bind:open
+  title="Dictionary"
+  {busy}
+  onOpenAutoFocus={(event) => {
+    event.preventDefault();
+    searchInputEl?.focus({ preventScroll: true });
+  }}
+>
   <div class="grid min-w-0 gap-2 text-sm">
     {#if workspaceId}
-      <div class="mb-1 flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
-        {#each tabs as item}
-          <button type="button" aria-pressed={tab === item} disabled={busy}
-            class="h-6 rounded-sm px-2 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground"
-            onclick={() => switchTab(item)}>{item}</button>
-        {/each}
-      </div>
+      <SegmentedControl
+        label="Dictionary scope"
+        options={tabOptions}
+        value={tab}
+        disabled={busy}
+        onValueChange={switchTab}
+        class="mb-1"
+      />
     {/if}
     <div class="flex items-center gap-2">
       <div class="relative min-w-0 flex-1">
-        <Search size={13} class="pointer-events-none absolute top-2 left-2 text-muted-foreground" />
-        <Input type="search" class="pl-7" placeholder="Search words…" aria-label="Search words" bind:value={query} oninput={() => { limit = 150; }} />
+        <Search size={13} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" />
+        <Input bind:ref={searchInputEl} type="search" class="pl-7" placeholder="Search words…" aria-label="Search words" bind:value={query} oninput={() => { limit = 150; }} />
       </div>
-      {#if tab !== 'Ignored here'}
-        <Button variant="outline" disabled={busy || editing === ''} onclick={() => edit()}>
+      {#if tab !== 'Ignored here' && editing !== ''}
+        <Button variant="outline" disabled={busy} onclick={() => edit()}>
           <Plus size={14} />Add word
         </Button>
       {/if}
@@ -129,7 +141,7 @@
     {#if editing === ''}
       <form class="grid gap-1.5" onsubmit={(event) => { event.preventDefault(); void save(draft); }}>
         <textarea {@attach focus} rows="3" aria-label="New words" placeholder="Enter or paste one word per line…"
-          class="ziegel-field-focus min-h-14 resize-y rounded-md border border-input bg-background px-2 py-1"
+          class="ziegel-field-focus min-h-14 resize-none rounded-md border border-input bg-background px-2 py-1"
           bind:value={draft} disabled={busy}
           onkeydown={(event) => {
             cancel(event);

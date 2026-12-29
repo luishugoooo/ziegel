@@ -11,8 +11,8 @@
   box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.14);
 }
 .hl-dot[data-active] {
-  outline: 2px solid var(--dot);
-  outline-offset: 2px;
+  outline: 1.5px solid var(--dot);
+  outline-offset: 1.5px;
 }
 
 /* Writing checks (spelling, grammar, mechanics, and opt-in style) */

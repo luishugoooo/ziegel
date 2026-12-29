@@ -22,7 +22,7 @@
     source.year,
     source.venue,
   ].filter(Boolean).join(' · '))}
-  <Dialog bind:open={() => Boolean(conflict), (open) => { if (!open && !busy) onResolve('skip'); }} {title} {busy}>
+  <Dialog bind:open={() => Boolean(conflict), (open) => { if (!open && !busy) onResolve('skip'); }} {title} {busy} class="max-w-lg">
     <div class="grid gap-2 wrap-break-word">
       <p class="text-xs text-muted-foreground">{conflict.path.split(/[\\/]/).at(-1)} · {conflict.match.reason}</p>
       <div>
@@ -30,8 +30,8 @@
         {#if byline}<p class="text-xs text-muted-foreground">{byline}</p>{/if}
       </div>
     </div>
-    <div class="flex flex-wrap justify-end gap-2">
-      <Button variant="ghost" disabled={busy} onclick={() => onResolve('skip')}>Skip</Button>
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      <Button variant="ghost" class="mr-auto" disabled={busy} onclick={() => onResolve('skip')}>Skip</Button>
       <Button variant="outline" disabled={busy} onclick={() => onResolve('separate')}>Import separately</Button>
       <Button variant={exact ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('open')}>Open existing</Button>
       {#if !exact}

@@ -19,6 +19,7 @@
 
   interface Props {
     editor?: EditorView;
+    previewOpen?: boolean;
     onFormula: () => void;
     onCiteFromNote: () => void;
     onCitation: () => void;
@@ -26,7 +27,7 @@
     onPreview: () => void;
   }
 
-  let { editor, onFormula, onCiteFromNote, onCitation, onHistory, onPreview }: Props = $props();
+  let { editor, previewOpen = false, onFormula, onCiteFromNote, onCitation, onHistory, onPreview }: Props = $props();
 
   interface Tool {
     label: string;
@@ -95,15 +96,19 @@
   }
 </script>
 
-{#snippet control(label: string, Icon: Tool["icon"], action: () => void, shortcut?: string, text?: string, disabled = !editor, triggerAttr?: string)}
-  <Tooltip {label} {shortcut}>
+{#snippet control(label: string, Icon: Tool["icon"], action: () => void, shortcut?: string, text?: string, disabled = !editor, triggerAttr?: string, active = false)}
+  <Tooltip {label} {shortcut} side="bottom">
     {#snippet trigger(props)}
       <Button
         {...props}
         data-toolbar-trigger={triggerAttr}
         size={text ? 'sm' : 'icon'}
-        class={text ? 'px-1.5 text-xs' : 'text-muted-foreground'}
+        class={[
+          text ? 'px-1.5 text-xs' : undefined,
+          active ? 'bg-accent/70 text-foreground' : 'text-muted-foreground hover:text-foreground',
+        ].filter(Boolean).join(' ')}
         aria-label={label}
+        aria-pressed={active ? true : undefined}
         {disabled}
         onclick={action}
       >
@@ -129,7 +134,7 @@
   <DropdownMenu
     label="More formatting and inserts"
     title="More formatting and inserts"
-    class="text-muted-foreground"
+    class="text-muted-foreground hover:text-foreground"
     {items}
     onCloseAutoFocus={(event) => {
       const mode = closeFocus;
@@ -149,6 +154,6 @@
     {#if onHistory}
       {@render control('File history', History, onHistory)}
     {/if}
-    {@render control('Open preview', Columns2, onPreview, formatShortcut('Shift', 'V'), width >= 520 ? 'Preview' : undefined, false)}
+    {@render control('Open preview', Columns2, onPreview, formatShortcut('Shift', 'V'), width >= 520 ? 'Preview' : undefined, false, undefined, previewOpen)}
   </div>
 </div>

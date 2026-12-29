@@ -32,6 +32,7 @@
   --accent: oklch(0.928 0.016 76); /* hover / selected fill */
   --accent-foreground: oklch(0.235 0.018 55);
   --destructive: oklch(0.545 0.19 24); /* crimson, distinct from ziegel rust */
+  --destructive-foreground: oklch(0.985 0.008 80);
   --border: oklch(0.892 0.014 76);
   --input: oklch(0.865 0.016 74);
   --ring: oklch(0.6 0.12 34);
@@ -105,6 +106,7 @@
   --accent: oklch(0.29 0.015 55);
   --accent-foreground: oklch(0.94 0.012 78);
   --destructive: oklch(0.66 0.18 24);
+  --destructive-foreground: oklch(0.18 0.02 35);
   --border: oklch(0.3 0.013 58);
   --input: oklch(0.34 0.014 58);
   --ring: oklch(0.68 0.12 34);

@@ -16,6 +16,7 @@
   import { annotationText, dragHighlight } from '@ziegel/editor/markdown';
   import { colors } from '../pdf/pdf-model';
   import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
+  import Input from '../ui/Input.svelte';
   import HighlightPopover from './HighlightPopover.svelte';
   import type { HighlightController } from './highlights.svelte';
 
@@ -224,6 +225,9 @@
           </button>
         {/each}
       {/if}
+      {#if tools || colorTools || controller.autoHighlight}
+        <span class="mx-0.5 h-4 w-px bg-border"></span>
+      {/if}
       <button type="button" class={[readerIcon, findOpen && 'bg-accent']} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
       <button type="button" class={readerIcon} title="Create note from source…" aria-label="Create note from source…" onclick={() => modals.createNoteFromSource(sourceId)}><BookPlus size={14} /></button>
       {#if workbench.sources.canMarkSourceRead}
@@ -273,7 +277,7 @@
   <div class="flex min-h-0 flex-1">
     {#if panel}
       <aside class="flex w-56 max-w-[45%] shrink-0 flex-col border-r bg-sidebar" aria-label="Reader side panel">
-        <div class="flex h-7 shrink-0 justify-center border-b">
+        <div class="flex h-7 shrink-0 items-center justify-center gap-0.5 border-b">
           {#each tabs as item (item.id)}
             <button type="button" class={[readerIcon, activeTab === item.id && 'bg-accent']} aria-label={item.label} title={item.label} aria-pressed={activeTab === item.id} onclick={() => { tab = item.id; }}>
               <item.icon size={14} />
@@ -281,9 +285,12 @@
           {/each}
         </div>
         {#if activeTab === 'annotations' && entries.length}
-          <div class="grid shrink-0 gap-1 border-b p-2 pb-1">
-            <input type="search" aria-label="Filter annotations" placeholder="Filter annotations…" bind:value={filter}
-              class="ziegel-field-focus h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 text-xs" />
+          <div class="grid shrink-0 gap-1 border-b border-sidebar-border p-2 pb-1">
+            <div class="relative min-w-0">
+              <Search size={12} strokeWidth={1.75} class="pointer-events-none absolute top-1/2 left-1.5 z-10 -translate-y-1/2 text-muted-foreground" />
+              <Input type="search" aria-label="Filter annotations" placeholder="Filter annotations…" bind:value={filter}
+                class="h-6 rounded-sm border-0 bg-sidebar-accent/60 pr-1.5 pl-6 text-xs text-foreground" />
+            </div>
             <div class="flex flex-wrap items-center">
               <button type="button" class={[readerButton, !color && 'bg-accent']} aria-pressed={!color} onclick={() => {color = undefined;}}>All</button>
               {#each colors as swatch (swatch)}
@@ -291,11 +298,13 @@
                   <span class="hl-dot" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
                 </button>
               {/each}
-              <span class="ml-auto text-2xs tabular-nums text-muted-foreground">{filtered.length}/{entries.length}</span>
+              {#if filter.trim() || color}
+                <span class="ml-auto text-2xs tabular-nums text-muted-foreground">{filtered.length}/{entries.length}</span>
+              {/if}
             </div>
           </div>
         {/if}
-        <div class="min-h-0 flex-1 overflow-auto p-1" data-pdf-scroll={thumbnails ? '' : undefined}>
+        <div class={['min-h-0 flex-1', activeTab === 'references' ? 'flex flex-col overflow-hidden' : 'overflow-auto p-1']} data-pdf-scroll={thumbnails ? '' : undefined}>
           {#if activeTab === 'outline'}
             {@render outline()}
           {:else if activeTab === 'pages'}
@@ -316,15 +325,15 @@
                   <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
                   <span class="min-w-0 flex-1">
                     {#if label || draggable}
-                      <span class="block h-5 truncate pr-5 text-2xs tabular-nums text-muted-foreground" title={label}>{label || 'Highlight'}</span>
+                      <span class={['block truncate text-2xs tabular-nums text-muted-foreground', draggable && 'group-hover:pr-5 group-focus-within:pr-5']} title={label}>{label || 'Highlight'}</span>
                     {/if}
                     <span class="line-clamp-4 text-xs">{highlight.text || comment || annotationFallback(highlight)}</span>
-                    {#if highlight.annotation && highlight.text}<span class="line-clamp-4 text-xs text-muted-foreground">{comment}</span>{/if}
+                    {#if highlight.annotation && highlight.text}<span class="mt-1 line-clamp-4 text-xs text-muted-foreground">{comment}</span>{/if}
                     {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
                   </span>
                 </button>
                 {#if draggable}
-                  <button type="button" class="{readerIcon} absolute right-1 top-0.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100" title="Add to note…" aria-label="Add to note…"
+                  <button type="button" class="{readerIcon} absolute right-1 top-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100" title="Add to note…" aria-label="Add to note…"
                     onclick={() => modals.addHighlightToNote(highlight)}><BookPlus size={13} /></button>
                 {/if}
               </div>

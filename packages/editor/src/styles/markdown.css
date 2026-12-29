@@ -39,35 +39,72 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   font: 12px / 1.4 var(--font-sans);
 }
 .note-highlight-options summary {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  line-height: 1;
   list-style: none;
   cursor: pointer;
-  padding-inline: 5px;
   color: var(--muted-foreground);
+  transition:
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy);
+}
+.note-highlight-options summary::-webkit-details-marker {
+  display: none;
+}
+.note-highlight-options summary:hover,
+.note-highlight-options[open] summary {
+  background: var(--accent);
+  color: var(--foreground);
 }
 .note-highlight-options > div {
   position: absolute;
   inset-inline-end: 0;
   z-index: 3;
   display: grid;
-  min-width: max-content;
+  min-width: 176px;
   padding: 4px;
   background: var(--popover);
   color: var(--popover-foreground);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius) - 2px);
   box-shadow: var(--ziegel-shadow-popover);
+  font: 13px / 1.35 var(--font-sans);
 }
 .note-highlight-options > :where(div) > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
   text-align: start;
-  padding: 3px 6px;
+  white-space: nowrap;
+  transition:
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy);
 }
 .note-highlight-options button:not(.hl-dot):hover {
   background: var(--accent);
+  color: var(--accent-foreground);
+}
+.note-highlight-options > :where(div) > button.is-danger:hover {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.note-highlight-menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
 }
 .note-highlight-swatches {
   display: flex;
   gap: 6px;
-  padding: 6px;
+  padding: 4px 6px;
 }
 .note-highlight-comment-edit {
   position: relative;
@@ -173,7 +210,8 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   opacity: 0.85;
 }
 .note-highlight-card .page-link {
-  margin-inline-start: 0.35em;
+  margin-inline-start: 0;
+  text-align: left;
   font-size: 0.84em;
   line-height: inherit;
   padding: 0;
@@ -276,6 +314,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 .cm-editor.ziegel-markdown button.wiki-link {
   cursor: pointer;
+  text-align: inherit;
 }
 .cm-editor.ziegel-markdown button.wiki-link:hover {
   text-decoration-color: var(--ziegel-link);
@@ -300,45 +339,50 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 
 /* Headings (use padding on .cm-line — never vertical margin — so CM6 hit-testing stays exact) */
-.cm-editor.ziegel-markdown .cm-line.note-heading {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-heading {
   font-family: var(--font-sans, sans-serif);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--foreground);
 }
-.cm-editor.ziegel-markdown .cm-line.note-h1 {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h1 {
   font-size: 22px;
   line-height: 1.3;
   padding-top: 24px;
   padding-bottom: 8px;
 }
-.cm-editor.ziegel-markdown .cm-line.note-h2 {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h2 {
   font-size: 18px;
   line-height: 1.35;
   padding-top: 20px;
   padding-bottom: 6px;
 }
-.cm-editor.ziegel-markdown .cm-line.note-h3 {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h3 {
   font-size: 15.5px;
   line-height: 1.4;
   padding-top: 16px;
   padding-bottom: 4px;
 }
-.cm-editor.ziegel-markdown .cm-line.note-h4 {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h4 {
   font-size: 14.5px;
   line-height: 1.45;
   padding-top: 12px;
   padding-bottom: 2px;
 }
-.cm-editor.ziegel-markdown .cm-line.note-h5,
-.cm-editor.ziegel-markdown .cm-line.note-h6 {
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h5,
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-h6 {
   font-size: 13.5px;
   line-height: 1.45;
   padding-top: 10px;
   padding-bottom: 2px;
   color: var(--muted-foreground);
 }
-.cm-editor.ziegel-markdown .cm-line.note-heading:first-child {
+.cm-editor.ziegel-markdown.note-source-mode .cm-line.note-heading {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.cm-editor.ziegel-markdown:not(.note-source-mode)
+  .cm-line.note-heading:first-child {
   padding-top: 0;
 }
 .cm-editor.ziegel-markdown .note-heading-mark {
@@ -496,8 +540,15 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   color: var(--muted-foreground);
 }
 .cm-editor.ziegel-markdown .cm-line.note-blockquote-nested {
-  --note-bq-indent: 20px;
-  border-left-width: 3px;
+  --note-bq-indent: 22px;
+  border-left: 2px solid var(--border);
+  background-image: linear-gradient(
+    to right,
+    transparent 6px,
+    var(--border) 6px,
+    var(--border) 8px,
+    transparent 8px
+  );
 }
 
 /* Horizontal rule */
@@ -539,6 +590,12 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   padding-top: 4px;
   padding-bottom: 2px;
 }
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-fence-close-hidden {
+  font-size: 0;
+  line-height: 0;
+  padding-top: 0;
+  padding-bottom: 8px;
+}
 .cm-editor.ziegel-markdown .note-codeblock-fence-label {
   display: inline-block;
   width: 100%;
@@ -550,7 +607,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 .cm-editor.ziegel-markdown .note-codeblock-fence-end {
   display: inline-block;
-  height: 2px;
+  height: 0;
 }
 
 /* Images and external image references */
@@ -623,6 +680,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   width: 100%;
   border-collapse: collapse;
   font: 14px / 1.5 var(--font-sans, sans-serif);
+  font-variant-numeric: tabular-nums;
 }
 .cm-editor.ziegel-markdown .note-table-wrap th,
 .cm-editor.ziegel-markdown .note-table-wrap td {
@@ -825,6 +883,22 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   color: var(--popover-foreground);
   font: 13px / 1.4 var(--font-sans, sans-serif);
   border-radius: 6px;
+}
+.cm-editor.ziegel-markdown .note-hover-card > span:not(.note-link-card-url) {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.cm-editor.ziegel-markdown .note-hover-card button {
+  justify-self: start;
+  text-align: left;
+  color: var(--ziegel-link);
+  font-weight: 500;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cm-editor.ziegel-markdown .note-hover-card button:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .cm-editor.ziegel-markdown .note-link-card-url {
   font-family: var(--font-mono, monospace);

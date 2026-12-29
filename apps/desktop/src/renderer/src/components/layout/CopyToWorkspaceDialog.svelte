@@ -50,7 +50,7 @@
   );
 
   let placementValue = $state(PLACE_ROOT);
-  let includeHighlights = $state(false);
+  let includeHighlights = $state(true);
   let includeCitedSources = $state(true);
   let includeAllSourceHighlights = $state(false);
 
@@ -60,7 +60,7 @@
     initialized = true;
     destinationValue = otherWorkspaces[0]?.id ?? NEW_WORKSPACE;
     placementValue = hasCollectionSelection ? PLACE_RECREATE : PLACE_ROOT;
-    includeHighlights = false;
+    includeHighlights = true;
     includeCitedSources = true;
     includeAllSourceHighlights = false;
   });
@@ -367,7 +367,7 @@
 </script>
 
 <Dialog bind:open title={dialogTitle} {busy}>
-  <form class="grid gap-3.5" onsubmit={submit}>
+  <form class="grid gap-3" onsubmit={submit}>
     {#if otherWorkspaces.length}
       <div class="grid min-w-0 gap-1">
         <span class="text-xs text-muted-foreground">Destination</span>
@@ -428,7 +428,7 @@
           disabled={busy}
         />
         <Checkbox
-          label="Include all highlights on referenced sources"
+          label="Include all source highlights"
           bind:checked={includeAllSourceHighlights}
           disabled={busy}
         />

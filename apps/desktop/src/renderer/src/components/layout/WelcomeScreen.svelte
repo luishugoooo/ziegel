@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookDown, Cloud, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-svelte';
+  import { BookDown, Cloud, FolderOpen, FolderPlus, Loader2, Plus, Trash2, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -41,11 +41,11 @@
 <main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
   <div class="grid w-full max-w-88 gap-5">
     <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
-      <ZiegelMark size={20} /> Ziegel
+      <ZiegelMark size={24} /> Ziegel
     </h1>
     <div class="grid gap-2">
       {#if creating}
-        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); createWorkspace(); }}>
+        <form class="flex items-center gap-2" onsubmit={(event) => { event.preventDefault(); createWorkspace(); }}>
           <Input aria-label="Workspace name" placeholder="Workspace name" bind:ref={nameInput} bind:value={name} required onkeydown={(event) => { if (event.key === 'Escape') creating = false; }} />
           <Button type="submit" variant="default" disabled={workbench.workspace.loading || !name.trim()}>Create</Button>
           <Button size="icon" aria-label="Cancel new workspace" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
@@ -55,11 +55,11 @@
             <Checkbox label="Sync workspace" bind:checked={syncNewWorkspace} disabled={workbench.workspace.loading} />
           </div>
         {/if}
-        <Button variant="outline" class="justify-start" disabled={workbench.workspace.loading || !name.trim()} onclick={() => createWorkspace(true)}>Choose custom folder…</Button>
+        <Button variant="outline" class="justify-start" disabled={workbench.workspace.loading || !name.trim()} onclick={() => createWorkspace(true)}><FolderPlus size={14} strokeWidth={1.75} /> Choose custom folder…</Button>
       {:else}
-        <Button variant="default" disabled={workbench.workspace.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new workspace</Button>
+        <Button variant="default" disabled={workbench.workspace.loading} class="justify-start border border-transparent" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> New workspace</Button>
       {/if}
-      <Button variant="outline" disabled={workbench.workspace.loading} class="justify-start" onclick={openWorkspace}><FolderOpen size={14} strokeWidth={1.75} /> Open existing workspace</Button>
+      <Button variant="outline" disabled={workbench.workspace.loading} class="justify-start" onclick={openWorkspace}><FolderOpen size={14} strokeWidth={1.75} /> Open workspace</Button>
       <Button variant="outline" disabled={workbench.workspace.loading} class="justify-start" onclick={importFromZotero}><BookDown size={14} strokeWidth={1.75} /> Import from Zotero…</Button>
       {#if workbench.workspace.error}<div role="alert" class="text-xs text-destructive">{workbench.workspace.error}</div>{/if}
     </div>
@@ -69,7 +69,7 @@
         <ul>
           {#each workbench.workspace.recentWorkspaces as entry (entry.id)}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
-              <button title={entry.path} disabled={workbench.workspace.loading} onclick={() => void workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
+              <button title={entry.path} disabled={workbench.workspace.loading} onclick={() => void workbench.workspace.changeWorkspace(() => window.ziegel.workspaces.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm border border-transparent px-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
                 <FolderOpen size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                 <span class="truncate">{entry.name}</span>
               </button>
@@ -103,7 +103,7 @@
                     : entry.name}
                 disabled={workbench.workspace.loading || billingPaused}
                 onclick={() => void workbench.openRemoteWorkspace(entry.id)}
-                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60"
+                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm border border-transparent px-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {#if opening}
                   <Loader2 size={14} strokeWidth={1.75} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />

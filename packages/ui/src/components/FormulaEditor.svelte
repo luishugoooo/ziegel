@@ -53,9 +53,23 @@
 
   let textarea = $state<HTMLTextAreaElement | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
+  let tabsEl = $state<HTMLDivElement | null>(null);
+  let tabsWidth = $state(0);
+  let tabsFadeRight = $state(false);
   let prevValue = '';
   let prevSelectionStart = 0;
   let prevSelectionEnd = 0;
+
+  function updateTabsFade() {
+    if (!tabsEl) return;
+    tabsFadeRight = tabsEl.scrollWidth - tabsEl.clientWidth - tabsEl.scrollLeft > 1;
+  }
+
+  $effect(() => {
+    void tabsWidth;
+    void tabsEl;
+    updateTabsFade();
+  });
 
   $effect(() => {
     value = initialValue;
@@ -324,7 +338,14 @@
 
   <div class="palette-band">
     <div class="palette-bar">
-      <div class="category-tabs" role="tablist" aria-label="Symbol categories">
+      <div
+        bind:this={tabsEl}
+        bind:clientWidth={tabsWidth}
+        onscroll={updateTabsFade}
+        class={['category-tabs', tabsFadeRight && 'fade-right']}
+        role="tablist"
+        aria-label="Symbol categories"
+      >
         {#each FORMULA_CATEGORIES as tab (tab.id)}
           <button
             type="button"
@@ -397,14 +418,31 @@
               <span class="vis-italic">{item.visual.base}</span>{#if item.visual.sup}<sup>{item.visual.sup}</sup>{/if}{#if item.visual.sub}<sub>{item.visual.sub}</sub>{/if}
             </span>
           {:else if item.visual.kind === 'root'}
-            <span class="vis-root" aria-hidden="true">
-              {#if item.visual.index}<sup class="vis-root-idx">{item.visual.index}</sup>{/if}√<span class="vis-root-body">{item.visual.body}</span>
-            </span>
+            {#if item.visual.index}
+              <svg class="vis-svg" width="22" height="16" viewBox="0 0 22 16" aria-hidden="true">
+                <text x="3.2" y="6.8" text-anchor="middle" fill="currentColor" font-family="var(--font-serif)" font-style="italic" font-size="7.5">{item.visual.index}</text>
+                <path d="M3.5 9.8 L5.6 8.8 L8.5 13.8 L11.5 2.8 L20.5 2.8" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+                <text x="15.8" y="12.5" text-anchor="middle" fill="currentColor" font-family="var(--font-serif)" font-style="italic" font-size="11.5">{item.visual.body}</text>
+              </svg>
+            {:else}
+              <svg class="vis-svg" width="20" height="16" viewBox="0 0 20 16" aria-hidden="true">
+                <path d="M2 9.2 L4.2 8.2 L7.2 13.6 L10.2 2.8 L18.5 2.8" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+                <text x="14.2" y="12.5" text-anchor="middle" fill="currentColor" font-family="var(--font-serif)" font-style="italic" font-size="11.5">{item.visual.body}</text>
+              </svg>
+            {/if}
           {:else if item.visual.kind === 'accent'}
-            <span class="vis-accent" aria-hidden="true">
-              <span class="vis-accent-mark">{item.visual.mark}</span>
-              <span class="vis-italic">{item.visual.base}</span>
-            </span>
+            <svg class="vis-svg" width="16" height="18" viewBox="0 0 16 18" aria-hidden="true">
+              {#if item.visual.mark === '^'}
+                <path d="M4.2 5.4 L8 2.3 L11.8 5.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+              {:else if item.visual.mark === '¯'}
+                <path d="M3.8 4.4 L12.2 4.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              {:else if item.visual.mark === '→'}
+                <path d="M3.2 4.4 L12.4 4.4 M10 2.3 L12.6 4.4 L10 6.5" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+              {:else}
+                <text x="8" y="6" text-anchor="middle" fill="currentColor" font-family="var(--font-sans)" font-size="8">{item.visual.mark}</text>
+              {/if}
+              <text x="8" y="14.2" text-anchor="middle" fill="currentColor" font-family="var(--font-serif)" font-style="italic" font-size="13">{item.visual.base}</text>
+            </svg>
           {:else if item.visual.kind === 'matrix'}
             <span class="vis-matrix" aria-hidden="true">
               <span class="vis-delim">{item.visual.left}</span>
@@ -520,7 +558,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    min-height: 68px;
+    min-height: 72px;
     max-height: 152px;
     border-bottom: 1px solid var(--border);
     background: color-mix(in oklab, var(--muted) 42%, var(--popover));
@@ -563,8 +601,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 68px;
-    padding: 22px 14px 12px;
+    min-height: 72px;
+    padding: 16px 14px;
     overflow: auto;
   }
 
@@ -650,6 +688,10 @@
     scrollbar-width: none;
   }
 
+  .category-tabs.fade-right {
+    mask-image: linear-gradient(to right, black calc(100% - 14px), transparent);
+  }
+
   .category-tabs::-webkit-scrollbar {
     display: none;
   }
@@ -680,17 +722,16 @@
     display: flex;
     align-items: center;
     flex-shrink: 0;
-    width: 82px;
+    width: 84px;
     height: 22px;
     padding: 0 4px 0 20px;
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--background);
-    transition: width 150ms var(--ziegel-ease-snappy), border-color 100ms;
+    transition: border-color 100ms;
   }
 
   .search-box:focus-within {
-    width: 112px;
     border-color: var(--ring);
   }
 
@@ -799,37 +840,9 @@
     font-style: italic;
   }
 
-  .vis-root {
-    display: inline-flex;
-    align-items: baseline;
-    font-size: 0.8125rem;
-  }
-
-  .vis-root-idx {
-    font-size: 0.5rem;
-    font-style: italic;
-    margin-right: -1px;
-  }
-
-  .vis-root-body {
-    border-top: 1px solid currentColor;
-    padding: 0 1px;
-    font-style: italic;
-    line-height: 1.05;
-  }
-
-  .vis-accent {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    line-height: 1;
-  }
-
-  .vis-accent-mark {
-    margin-bottom: -3px;
-    font-family: var(--font-sans);
-    font-size: 0.5625rem;
-    line-height: 1;
+  .vis-svg {
+    display: block;
+    overflow: visible;
   }
 
   .vis-matrix {

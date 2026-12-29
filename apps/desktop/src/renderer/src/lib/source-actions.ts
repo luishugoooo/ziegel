@@ -14,13 +14,15 @@ import {
 } from './stores/modals.svelte';
 import { errorMessage, workbench } from './stores/workbench.svelte';
 
-interface SourceAction {
+interface SourceActionItem {
   label: string;
   action: () => void;
-  children?: SourceAction[];
+  children?: SourceActionItem[];
   disabled?: boolean;
   destructive?: boolean;
 }
+
+export type SourceAction = SourceActionItem | { separator: true };
 
 export function sourceContextActions(
   source: SourceItem,
@@ -55,6 +57,7 @@ export function sourceContextActions(
       label: 'Edit metadata',
       action: () => layout.openTab({ kind: 'source', sourceId: source.id }),
     },
+    { separator: true },
     {
       label: 'Cite or export…',
       action: () => {
@@ -74,6 +77,7 @@ export function sourceContextActions(
           label: source.title,
         }),
     },
+    { separator: true },
   ];
   if (sources.canMarkSourceRead) {
     const read = sources.isSourceRead(source);
@@ -109,6 +113,7 @@ export function sourceContextActions(
       action: () => mergeSource(source, duplicate),
     });
   }
+  actions.push({ separator: true });
   actions.push({
     label: 'Delete source…',
     destructive: true,

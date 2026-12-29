@@ -40,6 +40,7 @@
   let { open = $bindable(false) }: { open?: boolean } = $props();
 
   let activeTab = $state<SettingsTab>('general');
+  let dialogFrameEl = $state<HTMLDivElement | null>(null);
   let connectorReady = $state<boolean | null>(null);
   let checkingConnector = $state(false);
   let appInfo = $state<AppInfo | null>(null);
@@ -294,8 +295,21 @@
   });
 </script>
 
-<Dialog bind:open title="Settings" flush class="max-w-2xl">
-  <div class="grid h-[min(72vh,460px)] min-h-0 grid-cols-[168px_1fr] overflow-hidden rounded-[inherit]">
+<Dialog
+  bind:open
+  title="Settings"
+  flush
+  class="max-w-2xl"
+  onOpenAutoFocus={(event) => {
+    event.preventDefault();
+    dialogFrameEl?.focus({ preventScroll: true });
+  }}
+>
+  <div
+    bind:this={dialogFrameEl}
+    tabindex="-1"
+    class="grid h-[min(80vh,580px)] min-h-0 grid-cols-[168px_1fr] overflow-hidden rounded-[inherit] outline-none"
+  >
     <nav
       aria-label="Settings sections"
       class="chrome flex min-h-0 flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2"
@@ -348,7 +362,7 @@
                 <span>Appearance</span>
                 <Select
                   label="Appearance"
-                  class="w-32"
+                  class="w-48"
                   bind:value={
                     () => theme.mode,
                     (value) => {
@@ -366,15 +380,11 @@
                 label="Dim PDF and Typst pages in dark mode"
                 bind:checked={theme.dimPagesInDark}
               />
-              <Checkbox
-                label="Auto-mark sources as read"
-                bind:checked={workbench.sources.autoMarkAsRead}
-              />
               <div class="flex items-center justify-between gap-4">
                 <span>Note font</span>
                 <Select
                   label="Note font"
-                  class="w-32"
+                  class="w-48"
                   bind:value={
                     () => theme.noteFont,
                     (value) => {
@@ -388,6 +398,13 @@
                 />
               </div>
             </div>
+
+            <section aria-label="Reading" class="border-t pt-4">
+              <Checkbox
+                label="Auto-mark sources as read"
+                bind:checked={workbench.sources.autoMarkAsRead}
+              />
+            </section>
 
             <section aria-label="Startup" class="grid gap-2 border-t pt-4">
               <div class="flex items-center justify-between gap-4">
@@ -444,48 +461,50 @@
                 }
               />
               {#if spellcheck.enabled}
-                <Checkbox
-                  label="Style suggestions"
-                  disabled={spellcheckBusy}
-                  bind:checked={
-                    () => spellcheck.styleEnabled,
-                    (value) => {
-                      void updateSpellcheck(() => spellcheck.setStyleEnabled(value));
-                    }
-                  }
-                />
-                <div class="flex items-center justify-between gap-4">
-                  <span>Default language</span>
-                  <Select
-                    label="Default language"
-                    class="w-40"
+                <div class="grid gap-2.5 pl-5.5">
+                  <Checkbox
+                    label="Style suggestions"
                     disabled={spellcheckBusy}
-                    value={spellcheck.languages.length > 1 ? 'custom' : spellcheck.languages[0] ?? 'auto'}
-                    options={languageOptions}
-                    onValueChange={(value) => {
-                      if (value !== 'custom') void updateSpellcheck(() =>
-                        spellcheck.setLanguages(value === 'auto' ? [] : [value]));
-                    }}
+                    bind:checked={
+                      () => spellcheck.styleEnabled,
+                      (value) => {
+                        void updateSpellcheck(() => spellcheck.setStyleEnabled(value));
+                      }
+                    }
                   />
-                </div>
-                {#if spellcheck.languages.length !== 1 || !spellcheck.languages[0].startsWith('en-')}
                   <div class="flex items-center justify-between gap-4">
-                    <span>Preferred English</span>
+                    <span>Default language</span>
                     <Select
-                      label="Preferred English"
-                      class="w-40"
+                      label="Default language"
+                      class="w-48"
                       disabled={spellcheckBusy}
-                      value={spellcheck.state.english}
-                      options={[{ value: 'en-GB', label: 'British' }, { value: 'en-US', label: 'American' }]}
-                      onValueChange={(value) => void updateSpellcheck(() =>
-                        spellcheck.update({ kind: 'english', value: value === 'en-GB' ? 'en-GB' : 'en-US' }))}
+                      value={spellcheck.languages.length > 1 ? 'custom' : spellcheck.languages[0] ?? 'auto'}
+                      options={languageOptions}
+                      onValueChange={(value) => {
+                        if (value !== 'custom') void updateSpellcheck(() =>
+                          spellcheck.setLanguages(value === 'auto' ? [] : [value]));
+                      }}
                     />
                   </div>
-                {/if}
+                  {#if spellcheck.languages.length !== 1 || !spellcheck.languages[0].startsWith('en-')}
+                    <div class="flex items-center justify-between gap-4">
+                      <span>Preferred English</span>
+                      <Select
+                        label="Preferred English"
+                        class="w-48"
+                        disabled={spellcheckBusy}
+                        value={spellcheck.state.english}
+                        options={[{ value: 'en-GB', label: 'British' }, { value: 'en-US', label: 'American' }]}
+                        onValueChange={(value) => void updateSpellcheck(() =>
+                          spellcheck.update({ kind: 'english', value: value === 'en-GB' ? 'en-GB' : 'en-US' }))}
+                      />
+                    </div>
+                  {/if}
+                </div>
               {/if}
               <div class="flex items-center justify-between gap-4">
                 <span>Personal dictionary</span>
-                <Button variant="outline" onclick={() => { dictionaryOpen = true; }}>Manage…</Button>
+                <Button size="sm" variant="outline" onclick={() => { dictionaryOpen = true; }}>Manage…</Button>
               </div>
               {#if dictionaryOpen}
                 <DictionaryDialog bind:open={dictionaryOpen} workspaceId={workbench.workspace.snapshot?.workspace.meta.id} personal />
@@ -507,6 +526,7 @@
                 <div class="flex shrink-0 items-center gap-1.5">
                   <Button
                     size="sm"
+                    variant="outline"
                     disabled={workspacesDirBusy}
                     aria-label="Browse for workspaces folder"
                     onclick={() => void updateWorkspacesDir('browse')}
@@ -516,6 +536,7 @@
                   {#if workspacesDir?.custom}
                     <Button
                       size="sm"
+                      variant="outline"
                       disabled={workspacesDirBusy}
                       aria-label="Reset workspaces folder"
                       onclick={() => void updateWorkspacesDir('reset')}
@@ -559,6 +580,7 @@
                   {/if}
                   <Button
                     size="sm"
+                    variant="outline"
                     disabled={checkingPdf || installingNosco}
                     onclick={() => void updatePdfEngine('check')}
                   >
@@ -577,16 +599,21 @@
                       </span>
                     </div>
                   {/if}
-                  <label class="flex items-center justify-between gap-2">
+                  <div class="flex items-center justify-between gap-2">
                     <span>Source</span>
-                    <select class="rounded-md border bg-background px-2 py-1 text-foreground"
+                    <Select
+                      label="PDF engine source"
+                      class="h-6 w-32 text-xs text-foreground"
                       value={noscoSettings.noscoSource}
                       disabled={checkingPdf || installingNosco}
-                      onchange={(event) => void updatePdfEngine(event.currentTarget.value === 'managed' ? 'managed' : 'external')}>
-                      <option value="managed">Automatic</option>
-                      <option value="external">Custom</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'managed', label: 'Automatic' },
+                        { value: 'external', label: 'Custom' },
+                      ]}
+                      onValueChange={(value) =>
+                        void updatePdfEngine(value === 'managed' ? 'managed' : 'external')}
+                    />
+                  </div>
                   {#if noscoSettings.noscoSource === 'external'}
                     {#each [
                       {
@@ -609,6 +636,7 @@
                         </div>
                         <Button
                           size="sm"
+                          variant="outline"
                           disabled={checkingPdf || installingNosco}
                           aria-label={`Browse for ${location.label.toLowerCase()}`}
                           onclick={() => void updatePdfEngine(location.key)}
@@ -617,13 +645,14 @@
                         </Button>
                       </div>
                     {/each}
-                    <Button size="sm" class="justify-self-end"
+                    <Button size="sm" variant="outline" class="justify-self-end"
                       disabled={checkingPdf || installingNosco}
                       onclick={() => void updatePdfEngine('reset')}>
                       Reset locations
                     </Button>
                   {:else if availability?.source === 'managed' && availability.binaryFound}
-                    <Button size="sm" class="justify-self-end"
+                    <Button size="sm" variant="ghost"
+                      class="justify-self-end text-destructive hover:bg-destructive/10 hover:text-destructive"
                       disabled={checkingPdf || installingNosco}
                       aria-label="Remove PDF engine"
                       onclick={() => void uninstallNosco()}>
@@ -657,7 +686,7 @@
                       ? 'Listening'
                       : 'Unavailable'}
                 </span>
-                <Button size="sm" disabled={checkingConnector} onclick={checkConnector}>
+                <Button size="sm" variant="outline" disabled={checkingConnector} onclick={checkConnector}>
                   Check again
                 </Button>
               </div>
@@ -683,7 +712,7 @@
         {:else}
           <div class="grid gap-4">
             <div class="flex items-center gap-2.5">
-              <ZiegelMark size={20} />
+              <ZiegelMark size={24} />
               <div class="flex items-baseline gap-2">
                 <span class="text-base font-semibold tracking-[-0.01em]">Ziegel</span>
                 {#if appInfo?.version}
@@ -712,7 +741,9 @@
             <div class="grid gap-1 border-t pt-4 text-xs text-muted-foreground">
               <p>Licensed under MPL 2.0. Brand assets reserved.</p>
               <p>
-                citeproc-js implements the Citation Style Language · © Frank Bennett ·
+                citeproc-js implements the Citation Style Language
+                <br />
+                © Frank Bennett ·
                 <a
                   href="https://citationstyles.org/"
                   class="underline underline-offset-2 hover:text-foreground"
