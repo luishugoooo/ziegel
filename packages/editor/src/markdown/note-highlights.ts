@@ -305,7 +305,7 @@ export class HighlightCardWidget extends WidgetType {
     const comment = document.createElement('div');
     comment.className = 'note-highlight-comment-edit';
     comment.append(annotationPreview, annotation, completion.list);
-    dom.append(options, missing, quote, link, comment);
+    dom.append(options, missing, quote, ' ', link, comment);
 
     let lastHeight = 0;
     let displayed: CommentPart[] = [];
@@ -486,6 +486,7 @@ export class HighlightCardWidget extends WidgetType {
         getContext().onNotify?.('Could not delete the highlight.', 'error'),
       );
     });
+    deleteHighlight.classList.add('is-danger');
     const copy = action('Copy highlight', async () => {
       const highlight = getLatestHighlight();
       if (!highlight) return;
@@ -497,7 +498,21 @@ export class HighlightCardWidget extends WidgetType {
       }
       onNotify?.('Could not copy the highlight.', 'error');
     });
-    menu.append(swatches, copy, unlink, remove, deleteHighlight);
+    const sepAfterSwatches = document.createElement('div');
+    sepAfterSwatches.className = 'note-highlight-menu-sep';
+    sepAfterSwatches.setAttribute('role', 'separator');
+    const sepBeforeDelete = document.createElement('div');
+    sepBeforeDelete.className = 'note-highlight-menu-sep';
+    sepBeforeDelete.setAttribute('role', 'separator');
+    menu.append(
+      swatches,
+      sepAfterSwatches,
+      copy,
+      unlink,
+      remove,
+      sepBeforeDelete,
+      deleteHighlight,
+    );
 
     // The first render runs before CodeMirror attaches the card. Measure
     // again once it has a width and whenever a reflow changes wrapping.
@@ -532,6 +547,8 @@ export class HighlightCardWidget extends WidgetType {
         options.hidden = next.readOnly;
         copy.hidden = !highlight || !next.canCopy;
         swatches.hidden = deleteHighlight.hidden = !highlight || !next.canEdit;
+        sepAfterSwatches.hidden = swatches.hidden;
+        sepBeforeDelete.hidden = deleteHighlight.hidden;
         unlink.hidden = !highlight;
         colorButtons.forEach((button, index) => {
           const active = colors[index] === highlight?.color;

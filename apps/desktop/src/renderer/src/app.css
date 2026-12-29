@@ -60,6 +60,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -141,78 +142,6 @@
   }
 }
 
-/* Page overlay layer: between the PDF canvas and the text layer */
-.hl-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  mix-blend-mode: multiply;
-}
-.hl-rect {
-  position: absolute;
-  border-radius: 2px;
-  background: var(--hl-fill);
-  pointer-events: auto;
-  cursor: pointer;
-}
-.hl-rect:hover {
-  box-shadow: 0 0 0 1px var(--hl-ring);
-}
-
-.hl-rect[data-color="amber"] {
-  --hl-fill: rgba(240, 180, 60, 0.4);
-  --hl-strong: rgba(240, 180, 60, 0.7);
-  --hl-ring: rgba(200, 140, 30, 0.55);
-}
-.hl-rect[data-color="ziegel"] {
-  --hl-fill: rgba(226, 104, 84, 0.32);
-  --hl-strong: rgba(226, 104, 84, 0.58);
-  --hl-ring: rgba(190, 70, 50, 0.5);
-}
-.hl-rect[data-color="sage"] {
-  --hl-fill: rgba(120, 170, 105, 0.36);
-  --hl-strong: rgba(120, 170, 105, 0.62);
-  --hl-ring: rgba(80, 130, 70, 0.5);
-}
-.hl-rect[data-color="slate"] {
-  --hl-fill: rgba(96, 140, 190, 0.34);
-  --hl-strong: rgba(96, 140, 190, 0.6);
-  --hl-ring: rgba(60, 100, 150, 0.5);
-}
-
-/* Page modes (set on the scroll container). Filter the page CANVAS only. Never filter the
-   highlight/text layers, or Night mode would invert the overlays too. */
-.pdf-view[data-page-mode="paper"] .pdf-page > canvas {
-  filter: var(--ziegel-page-filter);
-}
-.pdf-view[data-page-mode="sepia"] .pdf-page > canvas {
-  filter: sepia(0.22) brightness(0.97);
-}
-.pdf-view[data-page-mode="night"] .pdf-page > canvas {
-  filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
-}
-.pdf-view[data-page-mode="night"] {
-  --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25);
-}
-.pdf-view[data-page-mode="night"] .hl-layer {
-  mix-blend-mode: normal;
-}
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="amber"] {
-  --hl-fill: rgba(235, 179, 83, 0.3);
-  --hl-strong: rgba(235, 179, 83, 0.55);
-}
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="ziegel"] {
-  --hl-fill: rgba(232, 122, 101, 0.3);
-  --hl-strong: rgba(232, 122, 101, 0.55);
-}
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="sage"] {
-  --hl-fill: rgba(144, 184, 136, 0.28);
-  --hl-strong: rgba(144, 184, 136, 0.52);
-}
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="slate"] {
-  --hl-fill: rgba(128, 170, 206, 0.3);
-  --hl-strong: rgba(128, 170, 206, 0.55);
-}
 .textLayer ::selection {
   background: var(--ziegel-pdf-selection);
 }
@@ -308,8 +237,8 @@
   }
 
   .ziegel-sidebar-row {
-    @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
-    padding-inline-start: calc(8px + var(--sidebar-depth, 0) * 18px);
+    @apply relative z-10 mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
+    padding-inline-start: calc(8px + var(--sidebar-depth, 0) * 16px);
   }
 
   .ziegel-sidebar-branch {
@@ -319,15 +248,19 @@
   .ziegel-sidebar-branch::before {
     position: absolute;
     inset-block: 0 4px;
-    inset-inline-start: calc(18px + var(--sidebar-depth) * 18px);
-    z-index: 1;
+    inset-inline-start: calc(17.5px + var(--sidebar-depth, 0) * 16px);
+    z-index: 0;
     width: 1px;
     background: color-mix(in oklab, var(--sidebar-foreground) 14%, transparent);
     pointer-events: none;
     content: "";
   }
 
-  .ziegel-sidebar-branch .ziegel-sidebar-leaf {
-    padding-inline-start: calc(18px + var(--sidebar-depth) * 18px);
+  .ziegel-sidebar-leaf {
+    padding-inline-start: calc(26px + var(--sidebar-depth, 0) * 16px);
+  }
+
+  .ziegel-sidebar-flat .ziegel-sidebar-leaf {
+    padding-inline-start: 8px;
   }
 }

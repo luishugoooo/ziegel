@@ -223,10 +223,13 @@
 
   $effect(() => {
     void stripWidth;
-    if (pane.activeId)
-      document
-        .getElementById(`tab-${pane.activeId}`)
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (pane.activeId) {
+      const el = document.getElementById(`tab-${pane.activeId}`);
+      (el?.parentElement ?? el)?.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+      });
+    }
   });
 </script>
 
@@ -234,7 +237,13 @@
   role="presentation"
   onfocusin={() => workbench.layout.focusPane(pane.id)}
   onpointerdown={() => workbench.layout.focusPane(pane.id)}
-  class="chrome relative flex h-8.5 min-w-0 items-stretch bg-sidebar before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-sidebar-border"
+  class={cn(
+    'chrome relative flex h-8.5 min-w-0 items-stretch bg-sidebar after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-sidebar-border',
+    focused &&
+      pane.tabs.length === 0 &&
+      paneCount > 1 &&
+      'before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-ziegel-indicator',
+  )}
 >
   <div
     role="presentation"
@@ -250,7 +259,7 @@
     ondragleave={handleStripDragLeave}
     ondrop={handleStripDrop}
     class={cn(
-      'relative min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]',
+      'relative min-w-0 flex-1 overflow-x-auto scroll-px-4 [scrollbar-width:none]',
       pane.tabs.length === 0 &&
         visibleDropIndex === 0 &&
         'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40',
@@ -460,21 +469,27 @@
   </div>
   <div class="flex shrink-0 items-center gap-0.5 px-1 text-muted-foreground">
     <Tooltip
+      side="bottom"
       label={workbench.layout.canSplit
         ? 'Split right'
         : 'Window too narrow for another pane'}
       shortcut={workbench.layout.canSplit ? formatShortcut('\\') : undefined}
     >
       {#snippet trigger(props)}
-        <Button
-          {...props}
-          size="icon"
-          aria-label="Split right"
-          disabled={!workbench.layout.canSplit}
-          onclick={() => workbench.layout.splitRight(pane.id)}
+        <span
+          class="inline-flex"
+          {...(!workbench.layout.canSplit ? props : {})}
         >
-          <Columns2 size={14} strokeWidth={1.75} />
-        </Button>
+          <Button
+            {...(workbench.layout.canSplit ? props : {})}
+            size="icon"
+            aria-label="Split right"
+            disabled={!workbench.layout.canSplit}
+            onclick={() => workbench.layout.splitRight(pane.id)}
+          >
+            <Columns2 size={14} strokeWidth={1.75} />
+          </Button>
+        </span>
       {/snippet}
     </Tooltip>
     <DropdownMenu

@@ -813,6 +813,7 @@
         <button type="button" class={icon} title="Next chapter" aria-label="Next chapter" disabled={!manifest || sectionIndex + 1 >= manifest.sectionCount} onclick={() => navigate({ sectionIndex: sectionIndex + 1 })}><ChevronRight size={14} /></button>
       {:else if source.url}
         <button type="button" class={icon} title="Open original URL" aria-label="Open original URL" onclick={() => openUrl(source.url!)}><Globe size={14} /></button>
+        <span class="mx-0.5 h-4 w-px bg-border"></span>
       {/if}
       <button type="button" class={icon} title="Decrease font size" aria-label="Decrease font size" disabled={zoom <= 70} onclick={() => { setZoom(zoom - 10); }}><Minus size={14} /></button>
       <button type="button" class="{paneButton} shrink-0 px-1.5 tabular-nums" title="Reset font size" aria-label="Reset font size" onclick={() => { setZoom(100); }}>{zoom}%</button>

@@ -13,7 +13,7 @@
   let { storage }: { storage: AccountStorage } = $props();
 
   const barToneClass: Record<StorageTone, string> = {
-    normal: 'bg-primary',
+    normal: 'bg-foreground/45',
     warning: 'bg-ziegel-warning',
     critical: 'bg-destructive',
   };

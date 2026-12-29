@@ -80,6 +80,7 @@
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
         style:--sidebar-depth={level}
+        aria-current={selected ? 'page' : undefined}
         draggable="true"
         onclick={(event) => {
           if (event.altKey) {

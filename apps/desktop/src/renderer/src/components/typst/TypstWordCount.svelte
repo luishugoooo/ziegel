@@ -44,7 +44,7 @@
         {...props}
         type="button"
         aria-label={[rootLabel, formatWordCountTooltip(stats)].filter(Boolean).join(' — ')}
-        class="inline-flex h-5 cursor-default items-center rounded-sm px-1 text-2xs tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        class="inline-flex h-5 cursor-default items-center rounded-sm px-1 text-2xs tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         {formatWordCountLabel(stats)}
       </button>

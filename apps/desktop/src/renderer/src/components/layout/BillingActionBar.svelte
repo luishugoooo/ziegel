@@ -25,7 +25,7 @@
       {:else}
         {#if !billing.entitled}
           <Button size="sm" variant="default" title="Recurring monthly subscription. Cancel anytime." disabled={busy} onclick={() => void run(() => api.billingCheckout('monthly'))}>Monthly</Button>
-          <Button size="sm" variant="outline" title="Prepaid for 12 months. Does not automatically renew." disabled={busy} onclick={() => void run(() => api.billingCheckout('yearly'))}>Yearly prepaid</Button>
+          <Button size="sm" variant="outline" title="Prepaid for 12 months. Does not automatically renew." disabled={busy} onclick={() => void run(() => api.billingCheckout('yearly'))}>Yearly pass</Button>
         {/if}
         {#if billing.hasCustomer}
           <Button size="sm" variant={billing.entitled ? 'outline' : 'ghost'} disabled={busy} onclick={() => void run(api.billingPortal)}>Manage billing</Button>

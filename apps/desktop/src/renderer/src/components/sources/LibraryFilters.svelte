@@ -105,16 +105,20 @@
       <Select label="Limit to collection" options={collections} bind:value={draft.collection} />
     </div>
     <div class="grid gap-2 border-y py-3">
-      <div class="flex items-center justify-between">
-        <Select
-          label="Match rules"
-          class="w-36"
-          options={[
-            { value: 'all', label: 'Match all' },
-            { value: 'any', label: 'Match any' },
-          ]}
-          bind:value={() => draft.match, (v) => (draft.match = v as LibraryFilter['match'])}
-        />
+      <div class="flex items-center justify-between gap-2">
+        {#if draft.rules.length >= 2}
+          <Select
+            label="Match rules"
+            class="w-36"
+            options={[
+              { value: 'all', label: 'Match all' },
+              { value: 'any', label: 'Match any' },
+            ]}
+            bind:value={() => draft.match, (v) => (draft.match = v as LibraryFilter['match'])}
+          />
+        {:else}
+          <span class="text-xs font-medium text-muted-foreground">Rules</span>
+        {/if}
         <Button size="sm" onclick={() => draft.rules.push({ field: 'tag', operator: 'is', value: '' })}>
           <Plus size={14} />Add rule
         </Button>

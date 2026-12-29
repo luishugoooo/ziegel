@@ -43,11 +43,11 @@ const theme = EditorView.theme({
   '.cm-gutters': {
     background: 'var(--background)',
     border: 0,
-    color: 'var(--muted-foreground)',
+    color: 'color-mix(in oklab, var(--muted-foreground) 70%, transparent)',
   },
   '.cm-lineNumbers .cm-gutterElement': {
     minWidth: '32px',
-    paddingRight: '12px',
+    paddingRight: '8px',
     fontSize: '11px',
     fontVariantNumeric: 'tabular-nums',
   },

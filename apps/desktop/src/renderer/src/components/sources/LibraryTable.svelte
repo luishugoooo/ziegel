@@ -20,12 +20,13 @@
     Tags,
     Quote,
     ChevronDown,
+    Search,
     X,
   } from 'lucide-svelte';
   import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { attachmentDrop, startSourceDrag } from '../../lib/source-actions';
   import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
-  import { openCopyToWorkspace } from '../../lib/stores/modals.svelte';
+  import { openAddSource, openCopyToWorkspace } from '../../lib/stores/modals.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
@@ -76,7 +77,15 @@
   let widths = $state(initialWidths);
   let sort = $state<Key>(columns.find((c) => c.key === prefs.sort)?.key ?? 'title');
   let descending = $state(prefs.descending === true);
-  const shown = $derived(columns.filter((c) => visible.includes(c.key)));
+  let paneWidth = $state(0);
+  const shown = $derived(columns.filter((c) => visible.includes(c.key)).map((column) => {
+    // Let the default columns share a split pane. Explicit widths always win.
+    let width: number = column.width;
+    if (column.key === 'title') width = 140;
+    if (column.key === 'author') width = Math.min(width, Math.max(96, Math.round(paneWidth * 0.28)));
+    if (column.key === 'year' && paneWidth < 480) width = 64;
+    return { ...column, width: widths[column.key] ?? width };
+  }));
   function persist() {
     saveViewState(viewKey, $state.snapshot({ sort, descending, visible, widths }));
   }
@@ -276,38 +285,47 @@
   ]);
 </script>
 
-<div class="flex h-full min-w-0 flex-col">
+<div class="@container flex h-full min-w-0 flex-col" bind:clientWidth={paneWidth}>
   <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-0.5">
-    <Input
-      aria-label="Filter library"
-      placeholder="Filter library"
-      bind:value={
-        () => filter.query,
-        (v) => {
-          apply({ ...filter, query: v });
+    <div class="relative flex w-24 max-w-56 flex-1 items-center">
+      <Search
+        size={12}
+        strokeWidth={1.75}
+        class="pointer-events-none absolute left-2 text-muted-foreground"
+      />
+      <Input
+        aria-label="Filter library"
+        placeholder="Filter library"
+        bind:value={
+          () => filter.query,
+          (v) => {
+            apply({ ...filter, query: v });
+          }
         }
-      }
-      class="h-6 w-24 max-w-56 flex-1 text-xs"
-    />
-    <Select
-      label="Filter by collection"
-      bind:value={
-        () => filter.collection,
-        (v) => {
-          apply({ ...filter, collection: v });
+        class="h-6 pl-6 text-xs"
+      />
+    </div>
+    {#if workspace.collections.length}
+      <Select
+        label="Filter by collection"
+        bind:value={
+          () => filter.collection,
+          (v) => {
+            apply({ ...filter, collection: v });
+          }
         }
-      }
-      {options}
-      class="h-6 w-36 max-w-[40%] text-xs"
-    />
+        {options}
+        class="hidden h-6 w-36 text-xs @[560px]:inline-flex"
+      />
+    {/if}
     <Button
       size="sm"
       aria-label="Library filters"
       title="Library filters"
-      class={cn('max-w-44 text-xs', active && 'bg-accent')}
+      class={cn('max-w-44 text-xs @max-[480px]:size-6 @max-[480px]:px-0', active && 'bg-accent')}
       onclick={() => (filtering = true)}
     >
-      <Filter size={13} class="shrink-0" /><span class="truncate">
+      <Filter size={13} class="shrink-0" /><span class="hidden truncate @[480px]:inline">
         {saved?.name ?? (filter.rules.length ? 'Filters (' + filter.rules.length + ')' : 'Filters')}
       </span>
     </Button>
@@ -329,11 +347,17 @@
         >
           {#snippet trigger()}{selection.length} selected<ChevronDown size={12} />{/snippet}
         </DropdownMenu>
-      {:else}<span class="px-1 tabular-nums">
+      {:else}<span class="hidden px-1 tabular-nums @[420px]:inline">
           {rows.length}
           {rows.length === 1 ? 'source' : 'sources'}
         </span>{/if}
-      <Button size="icon" aria-label="Manage tags" title="Manage tags" onclick={() => show('manage')}>
+      <Button
+        size="icon"
+        aria-label="Manage tags"
+        title="Manage tags"
+        disabled={!sources.tags.length && !workspace.sources.length}
+        onclick={() => show('manage')}
+      >
         <Tags size={14} />
       </Button>
       <Button
@@ -376,7 +400,7 @@
   >
     <table
       class="chrome w-full table-fixed text-left"
-      style:min-width={shown.reduce((sum, c) => sum + (widths[c.key] ?? c.width), 56) + 'px'}
+      style:min-width={shown.reduce((sum, c) => sum + c.width, 56) + 'px'}
     >
       <thead class="sticky top-0 z-10 bg-sidebar text-xs text-muted-foreground">
         <tr class="border-b border-sidebar-border">
@@ -386,7 +410,7 @@
               scope="col"
               style:width={column.key === 'title' && !widths.title
                 ? undefined
-                : (widths[column.key] ?? column.width) + 'px'}
+                : column.width + 'px'}
               aria-sort={sort === column.key ? (descending ? 'descending' : 'ascending') : 'none'}
             >
               <button
@@ -401,7 +425,7 @@
               <button
                 aria-label={'Resize ' + column.label}
                 title="Drag to resize"
-                class="absolute inset-y-0 -right-0.5 z-10 w-1.5 cursor-col-resize touch-none hover:bg-border after:absolute after:inset-y-1.5 after:left-0.5 after:border-l after:border-border"
+                class="absolute inset-y-0 -right-0.5 z-10 w-1.5 cursor-col-resize touch-none outline-none hover:bg-border focus-visible:ring-0 after:absolute after:inset-y-1.5 after:left-0.5 after:border-l after:border-border focus-visible:after:inset-y-0 focus-visible:after:left-[2px] focus-visible:after:w-0.5 focus-visible:after:border-l-0 focus-visible:after:bg-ring"
                 onpointerdown={(e) => resize(e, column.key)}
                 onkeydown={(e) => {
                   if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -420,7 +444,7 @@
               ></button>
             </th>
           {/each}
-          <th scope="col" style:width={widths.title ? undefined : '56px'}>
+          <th scope="col" class="sticky right-0 z-20 w-14 bg-sidebar" style:width="56px">
             <span class="sr-only">Actions</span>
           </th>
         </tr>
@@ -451,14 +475,18 @@
                   aria-rowindex={index + 2}
                   aria-selected={selected.has(source.id)}
                   data-index={index}
-                  class={cn('h-6.5 border-b', selected.has(source.id) ? 'bg-accent' : 'hover:bg-accent/60')}
+                  class={cn(
+                    'group h-6.5 border-b',
+                    selected.has(source.id) ? 'bg-accent' : 'hover:bg-accent/50',
+                  )}
                 >
-                  {#each shown as column (column.key)}
+                  {#each shown as column, colIndex (column.key)}
                     {const value = $derived(cell(source, column.key))}
                     <td
                       class={cn(
                         'truncate px-2',
                         column.key !== 'title' && 'text-xs text-muted-foreground tabular-nums',
+                        colIndex === 0 && selected.has(source.id) && 'shadow-[inset_2px_0_0_var(--primary)]',
                       )}
                       title={value}
                     >
@@ -467,13 +495,21 @@
                         </div>{:else}{value}{/if}
                     </td>
                   {/each}
-                  <td>
+                  <td
+                    class={cn(
+                      'sticky right-0 w-14',
+                      selected.has(source.id)
+                        ? 'bg-accent'
+                        : 'bg-background group-hover:bg-[color-mix(in_srgb,var(--accent)_50%,var(--background))]',
+                    )}
+                  >
                     <div data-row-actions class="flex justify-end gap-1 pr-1">
                       <Button
                         size="compact"
                         title="Open attachment"
                         aria-label="Open attachment"
                         disabled={!source.attachments.length}
+                        class="disabled:opacity-25"
                         onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id })}
                       >
                         {#if source.attachments[0]?.kind === 'snapshot'}<Globe size={12} />{:else}<BookOpen
@@ -517,8 +553,34 @@
             <td colspan={shown.length + 1}></td>
           </tr>{/if}
         {#if !rows.length}<tr>
-            <td colspan={shown.length + 1} class="px-3 py-2 text-xs text-muted-foreground">
-              {active ? 'No matching sources' : 'No sources yet'}
+            <td colspan={shown.length + 1} class="px-2 py-8 text-center text-xs text-muted-foreground">
+              {#if active}
+                No matching sources ·
+                <button
+                  type="button"
+                  class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+                  onclick={() => apply(empty)}
+                >
+                  Clear filters
+                </button>
+              {:else}
+                No sources yet ·
+                <button
+                  type="button"
+                  class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+                  onclick={() => openAddSource('identifier', filter.collection)}
+                >
+                  Add source
+                </button>
+                ·
+                <button
+                  type="button"
+                  class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+                  onclick={() => void workbench.sources.importFilesDialog()}
+                >
+                  Import files
+                </button>
+              {/if}
             </td>
           </tr>{/if}
       </tbody>

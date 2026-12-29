@@ -1,7 +1,8 @@
 <script lang="ts">
   import { noscoBibItemToSourceFields, type NoscoBibItem, type WorkspaceCitationGraph, type SemanticPdfIndex, type SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, LoaderCircle, Plus } from 'lucide-svelte';
-  import { readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
+  import { ArrowUpRight, LoaderCircle, Plus, Search } from 'lucide-svelte';
+  import { readerIcon as icon } from '../reader/ReaderShell.svelte';
+  import Input from '../ui/Input.svelte';
   import { pdfPageLabel } from './pdf-model';
   import { paperDetails, type PdfReferences } from './pdf-references.svelte';
   import { calloutParagraphs, type CalloutTarget, resolveBibItems } from './semantic-overlay';
@@ -110,51 +111,84 @@
 
 </script>
 
-<div class="flex justify-center gap-0.5 rounded-sm bg-muted p-0.5">
-  <button type="button" class={[paneButton, referenceView === 'references' && 'bg-background']} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
-  <button type="button" class={[paneButton, referenceView === 'citedBy' && 'bg-background']} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
-</div>
-<input type="search" class="ziegel-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
-{#if referenceView === 'references'}
-  {#each filteredReferences as { bib, paper, details } (bib)}
-    {const matched = $derived(actions.match(bib))}
-    <div class="group rounded-sm hover:bg-sidebar-accent/60 focus-within:bg-sidebar-accent/60">
-      <div class="flex items-center">
-        <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" aria-expanded={expanded === bib} onclick={() => { expanded = expanded === bib ? undefined : bib; }}>
-          <span class="block truncate" title={paper.title}>{paper.title}</span>
-          <span class="block truncate text-2xs text-muted-foreground">{details}</span>
-        </button>
-        {#if matched || actions.canAdd}
-          <button type="button" class="{icon} opacity-0 group-hover:opacity-100 focus-visible:opacity-100" disabled={actions.isAdding(bib)} title={matched ? 'Open source' : 'Add to workspace'} aria-label={matched ? 'Open source' : 'Add to workspace'} onclick={() => matched ? openSource(matched) : void actions.add(bib)}>
-            {#if matched}<ArrowUpRight size={14} />{:else if actions.isAdding(bib)}<LoaderCircle size={14} class="animate-spin" />{:else}<Plus size={14} />{/if}
-          </button>
-        {/if}
-      </div>
-      {#if expanded === bib}
-        {const citedPages = $derived([...(referencePages.get(bib) ?? [])].sort((a, b) => a - b))}
-        <div class="px-2 pb-1 text-2xs text-muted-foreground">
-          {#if citedPages.length}
-            Cited on
-            {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => onGoTo(page)}>p. {labelForPage(page)}</button>{/each}
-          {:else}
-            No citation pages available.
+<div class="flex min-h-0 flex-1 flex-col">
+  <div class="grid shrink-0 gap-1.5 border-b border-sidebar-border p-2">
+    <div class="grid w-full grid-cols-2 gap-0.5 rounded-md bg-muted p-0.5 dark:bg-black/25">
+      <button
+        type="button"
+        class={[
+          'h-6 truncate rounded-sm px-1.5 text-2xs transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40',
+          referenceView === 'references'
+            ? 'bg-background font-medium text-foreground shadow-2xs dark:bg-accent'
+            : 'text-muted-foreground hover:text-foreground',
+        ]}
+        aria-pressed={referenceView === 'references'}
+        disabled={!references.length}
+        onclick={() => { referenceTab = 'references'; }}
+      >References ({references.length})</button>
+      <button
+        type="button"
+        class={[
+          'h-6 truncate rounded-sm px-1.5 text-2xs transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40',
+          referenceView === 'citedBy'
+            ? 'bg-background font-medium text-foreground shadow-2xs dark:bg-accent'
+            : 'text-muted-foreground hover:text-foreground',
+        ]}
+        aria-pressed={referenceView === 'citedBy'}
+        disabled={!citedBy.length}
+        onclick={() => { referenceTab = 'citedBy'; }}
+      >Cited by ({citedBy.length})</button>
+    </div>
+    <div class="relative min-w-0">
+      <Search size={12} strokeWidth={1.75} class="pointer-events-none absolute top-1/2 left-1.5 z-10 -translate-y-1/2 text-muted-foreground" />
+      <Input type="search" class="h-6 rounded-sm border-0 bg-sidebar-accent/60 pr-1.5 pl-6 text-xs text-foreground" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
+    </div>
+  </div>
+  <div class="min-h-0 flex-1 overflow-auto p-1">
+    {#if referenceView === 'references'}
+      {#each filteredReferences as { bib, paper, details } (bib)}
+        {const matched = $derived(actions.match(bib))}
+        <div class="group rounded-sm hover:bg-sidebar-accent/60 focus-within:bg-sidebar-accent/60">
+          <div class="relative">
+            <button type="button" class="block w-full min-w-0 px-2 py-1 text-left text-xs" aria-expanded={expanded === bib} onclick={() => { expanded = expanded === bib ? undefined : bib; }}>
+              <span class="block truncate" title={paper.title}>{paper.title}</span>
+              <span class="block truncate text-2xs text-muted-foreground">{details}</span>
+            </button>
+            {#if matched || actions.canAdd}
+              <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center rounded-r-sm bg-gradient-to-l from-sidebar-accent from-65% to-transparent pl-5 pr-1 opacity-0 transition-opacity duration-100 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                <button type="button" class={icon} disabled={actions.isAdding(bib)} title={matched ? 'Open source' : 'Add to workspace'} aria-label={matched ? 'Open source' : 'Add to workspace'} onclick={() => matched ? openSource(matched) : void actions.add(bib)}>
+                  {#if matched}<ArrowUpRight size={14} />{:else if actions.isAdding(bib)}<LoaderCircle size={14} class="animate-spin" />{:else}<Plus size={14} />{/if}
+                </button>
+              </div>
+            {/if}
+          </div>
+          {#if expanded === bib}
+            {const citedPages = $derived([...(referencePages.get(bib) ?? [])].sort((a, b) => a - b))}
+            <div class="px-2 pb-1 text-2xs text-muted-foreground">
+              {#if citedPages.length}
+                Cited on
+                {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => onGoTo(page)}>p. {labelForPage(page)}</button>{/each}
+              {:else}
+                No citation pages available.
+              {/if}
+            </div>
           {/if}
         </div>
-      {/if}
-    </div>
-  {:else}
-    <p class="px-2 py-1 text-xs text-muted-foreground">No matching references.</p>
-  {/each}
-{:else}
-  {#each filteredCitedBy as citing (citing.source.id)}
-    <div class="rounded-sm px-2 py-1 text-xs hover:bg-sidebar-accent/60">
-      <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
-      <p class="truncate text-2xs text-muted-foreground">{citing.details}</p>
-      {#each [...citing.pages].sort((a, b) => a - b) as page}
-        <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachments[0]?.pageLabels)}</button>
+      {:else}
+        <p class="px-2 py-1 text-xs text-muted-foreground">No matching references.</p>
       {/each}
-    </div>
-  {:else}
-    <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
-  {/each}
-{/if}
+    {:else}
+      {#each filteredCitedBy as citing (citing.source.id)}
+        <div class="rounded-sm px-2 py-1 text-xs hover:bg-sidebar-accent/60">
+          <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
+          <p class="truncate text-2xs text-muted-foreground">{citing.details}</p>
+          {#each [...citing.pages].sort((a, b) => a - b) as page}
+            <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachments[0]?.pageLabels)}</button>
+          {/each}
+        </div>
+      {:else}
+        <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
+      {/each}
+    {/if}
+  </div>
+</div>

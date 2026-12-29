@@ -697,14 +697,16 @@ export function noteLinksAndCitations(
                   parsedCitation.items.length === 1
                     ? parsedCitation.to
                     : hoveredItem.to,
-                above: true,
                 create() {
                   const dom = document.createElement('div');
                   dom.className = 'note-hover-card';
                   const title = document.createElement('strong');
                   title.textContent = source.title;
                   const metadata = document.createElement('span');
-                  metadata.textContent = byline(source);
+                  metadata.textContent = byline(source).replace(
+                    / · ([^·]+)$/,
+                    '\u00a0·\u00a0$1',
+                  );
                   const button = document.createElement('button');
                   button.type = 'button';
                   button.textContent =
@@ -743,7 +745,6 @@ export function noteLinksAndCitations(
                 return {
                   pos: linkNode.from,
                   end: linkNode.to,
-                  above: true,
                   create() {
                     const dom = document.createElement('div');
                     dom.className = 'note-hover-card note-link-card';

@@ -38,7 +38,9 @@
     openZoteroImport?: () => void;
   } = $props();
   let mode = $state('identifier');
-  const identifierLabel = 'DOI, arXiv ID, ISBN, URL, or citation';
+  let form: HTMLFormElement;
+  const identifierLabel = 'Identifier or citation';
+  const identifierPlaceholder = '10.1145/…, arXiv:…, ISBN, or URL';
   let identifier = $state('');
   let referenceText = $state('');
   let referenceFormat = $state<ReferenceFileFormat>('bibtex');
@@ -48,6 +50,7 @@
   let draft = $state(sourceDraft());
   let collection = $state('');
   let metadata = $state.raw<Partial<SourceItem> | null>(null);
+  const editingFields = $derived(mode === 'manual' || (mode === 'identifier' && !!metadata));
   let pdfUrl = $state<string>();
   let attach = $state(true);
   let busy = $state(false);
@@ -307,7 +310,6 @@
     } else {
       const source = await window.ziegel.sources.add({
         ...sourceInput(draft, metadata ?? undefined),
-        tags: metadata?.tags ?? [],
         collectionIds,
         pdfUrl: mode === 'identifier' && attach ? pdfUrl : undefined,
       });
@@ -344,181 +346,203 @@
 
 <svelte:window ondragovercapture={handleFileDrag} ondropcapture={handleFileDrag} />
 
-<Dialog bind:open title="Add source" {busy} class="ziegel-add-source">
-  <Tabs.Root bind:value={mode} onValueChange={() => { error = ''; }} class="grid gap-4">
-    <Tabs.List aria-label="Source entry method" class="flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+{#snippet collectionField()}
+  <div class="grid min-w-0 gap-1">
+    <span class="text-xs text-muted-foreground">Collection</span>
+    <Select label="Collection" bind:value={collection} {options} />
+  </div>
+{/snippet}
+
+<Dialog
+  bind:open
+  title="Add source"
+  {busy}
+  class={editingFields ? 'ziegel-add-source max-w-2xl' : 'ziegel-add-source'}
+  onOpenAutoFocus={(event) => {
+    const field = form?.querySelector<HTMLTextAreaElement>('textarea');
+    if (!field) return;
+    event.preventDefault();
+    field.focus();
+  }}
+>
+  <Tabs.Root bind:value={mode} onValueChange={() => { error = ''; }} class="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-4">
+    <Tabs.List aria-label="Source entry method" class="flex w-fit gap-0.5 rounded-md bg-muted p-0.5 dark:bg-black/25">
       {#each modes as item (item.value)}
-        <Tabs.Trigger value={item.value} disabled={busy} class="h-6 rounded-sm px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=active]:bg-background data-[state=active]:font-medium">
+        <Tabs.Trigger value={item.value} disabled={busy} class="h-6 rounded-sm px-2 text-xs text-muted-foreground outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=active]:bg-background data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-2xs dark:data-[state=active]:bg-accent">
           {item.label}
         </Tabs.Trigger>
       {/each}
     </Tabs.List>
-    <form class="grid gap-4" onsubmit={submit}>
-      <Tabs.Content value="identifier" class="grid gap-3 outline-none">
-        {#if mode === 'identifier'}
-          <div class="grid gap-1">
-            <label for="source-identifier" class="text-xs text-muted-foreground">{identifierLabel}</label>
-            <div class="flex items-start gap-2">
-              <textarea
-                id="source-identifier"
-                bind:value={identifier}
-                placeholder={identifierLabel}
-                rows={1}
-                required
-                disabled={busy}
-                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 ziegel-field-focus"
-                oninput={() => { metadata = null; pdfUrl = undefined; }}
-                onkeydown={submitIdentifier}
-              ></textarea>
-              <Button type={metadata ? 'button' : 'submit'} variant={metadata ? 'outline' : 'default'} disabled={busy || !identifier.trim()} onclick={metadata ? () => void perform(lookup) : undefined}>Look up</Button>
+    <form bind:this={form} class="flex min-h-0 flex-col gap-4" onsubmit={submit}>
+      <div class="min-h-0 overflow-y-auto scroll-p-0.5 p-0.5">
+        <Tabs.Content value="identifier" class="grid gap-3 outline-none">
+          {#if mode === 'identifier'}
+            <div class="grid gap-1">
+              <label for="source-identifier" class="text-xs text-muted-foreground">{identifierLabel}</label>
+              <div class="flex items-start gap-2">
+                <textarea
+                  id="source-identifier"
+                  bind:value={identifier}
+                  placeholder={identifierPlaceholder}
+                  rows={1}
+                  required
+                  disabled={busy}
+                  class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 ziegel-field-focus"
+                  oninput={() => { metadata = null; pdfUrl = undefined; }}
+                  onkeydown={submitIdentifier}
+                ></textarea>
+                <Button type={metadata ? 'button' : 'submit'} variant={metadata ? 'outline' : 'default'} disabled={busy || !identifier.trim()} onclick={metadata ? () => void perform(lookup) : undefined}>Fetch</Button>
+              </div>
             </div>
-          </div>
-          {#if metadata}<SourceFields tags={workbench.sources.tags} bind:draft details />{/if}
-          {#if pdfUrl}<Checkbox label="Download PDF" bind:checked={attach} disabled={busy} />{/if}
-        {/if}
-      </Tabs.Content>
-      <Tabs.Content value="bibtex" class="grid gap-2.5 outline-none">
-        {#if mode === 'bibtex'}
-          <div class="flex flex-wrap items-center justify-between gap-2">
+            {#if metadata}<SourceFields tags={workbench.sources.tags} bind:draft details {collectionField} />{/if}
+            {#if pdfUrl}<Checkbox label="Download PDF" bind:checked={attach} disabled={busy} />{/if}
+          {/if}
+        </Tabs.Content>
+        <Tabs.Content value="bibtex" class="grid gap-3 outline-none">
+          {#if mode === 'bibtex'}
             <div class="flex items-center gap-1.5">
               <Button size="sm" variant="outline" disabled={busy} onclick={() => void pickReferenceFiles()}>
-                <FolderOpen size={12} strokeWidth={1.75} /> Choose .bib / .ris / .json…
+                <FolderOpen size={12} strokeWidth={1.75} /> Choose file…
               </Button>
               {#if openZoteroImport}
-                <Button size="sm" disabled={busy} onclick={openZoteroImport}>
+                <Button size="sm" variant="outline" disabled={busy} onclick={openZoteroImport}>
                   <BookDown size={12} strokeWidth={1.75} /> Zotero…
                 </Button>
               {/if}
             </div>
-            <SegmentedControl
-              label="Reference text format"
-              size="xs"
-              disabled={busy}
-              bind:value={referenceFormat}
-              options={referenceFormats}
-              onValueChange={() => { manualFormat = true; }}
-            />
-          </div>
-          {#if referenceFiles.length}
-            <ul aria-label="Selected reference files" class="flex flex-wrap gap-1">
-              {#each referenceFiles as filePath (filePath)}
-                <li class="flex h-6 max-w-full items-center gap-1 rounded-sm border bg-muted/50 px-1.5 text-xs">
-                  <span class="truncate" title={filePath}>{fileBaseName(filePath)}</span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={`Remove ${fileBaseName(filePath)}`}
-                    onclick={() => removeReferenceFile(filePath)}
-                    class="rounded-sm text-muted-foreground hover:text-foreground"
-                  >
-                    <X size={12} strokeWidth={1.75} />
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          <label class="grid gap-1">
-            <span class="text-xs text-muted-foreground">
-              {referenceFiles.length ? 'Or paste additional entries' : 'Paste BibTeX, RIS, or CSL-JSON'}
-            </span>
-            <textarea
-              rows={6}
-              bind:value={referenceText}
-              disabled={busy}
-              required={referenceFiles.length === 0}
-              spellcheck="false"
-              oninput={() => {
-                if (!manualFormat) {
-                  const detected = detectReferenceFormat(referenceText);
-                  if (detected) referenceFormat = detected;
-                }
-              }}
-              class="rounded-md border border-input bg-background p-2 font-mono text-xs ziegel-field-focus"
-              placeholder={referenceFormat === 'ris'
-                ? 'TY  - JOUR\nTI  - …\nER  -'
-                : referenceFormat === 'csl-json'
-                  ? '[{"title": "…"}]'
-                  : '@article{…}'}
-            ></textarea>
-          </label>
-          <div class="flex items-center gap-2 text-xs">
-            <span class="text-muted-foreground">Duplicates</span>
-            <SegmentedControl
-              label="Duplicate handling"
-              size="xs"
-              disabled={busy}
-              bind:value={duplicatePolicy}
-              options={duplicatePolicies}
-            />
-          </div>
-        {/if}
-      </Tabs.Content>
-      <Tabs.Content value="manual" class="outline-none">
-        {#if mode === 'manual'}<SourceFields tags={workbench.sources.tags} bind:draft details />{/if}
-      </Tabs.Content>
-      <Tabs.Content value="workspace" class="grid gap-2 outline-none">
-        {#if mode === 'workspace'}
-          {#if !otherWorkspaces.length}
-            <p class="text-xs text-muted-foreground">No other workspaces available to copy from.</p>
-          {:else}
-            <fieldset class="grid min-w-0 gap-1" disabled={busy}>
-              <span class="text-xs text-muted-foreground">Source workspace</span>
-              <Select label="Source workspace" bind:value={() => selectedWorkspaceId, (value) => { preferredWorkspaceId = value; error = ''; }}
-                options={otherWorkspaces.map(({ id, name }) => ({ value: id, label: name }))} />
-            </fieldset>
-            {#if loadingSources}
-              <p role="status" class="text-xs text-muted-foreground">Loading sources…</p>
-            {:else if sourceLoadError}
-              <p role="alert" class="text-xs text-destructive">{sourceLoadError}</p>
-            {:else if loadedWorkspace?.id === selectedWorkspaceId}
-              <div class="flex items-center gap-2">
-                <Input aria-label="Filter sources" placeholder="Filter sources…" bind:value={sourceQuery} disabled={busy} class="min-w-0 flex-1" />
-                <Button size="sm" disabled={busy || !filteredSources.length} onclick={selectAllSources}>Select all</Button>
-                <Button size="sm" disabled={busy || !selectedIds.size} onclick={() => { selectedIds = new Set(); }}>Clear</Button>
+            {#if referenceFiles.length}
+              <ul aria-label="Selected reference files" class="flex flex-wrap gap-1">
+                {#each referenceFiles as filePath (filePath)}
+                  <li class="flex h-6 max-w-full items-center gap-1 rounded-sm border bg-muted/50 px-1.5 text-xs">
+                    <span class="truncate" title={filePath}>{fileBaseName(filePath)}</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Remove ${fileBaseName(filePath)}`}
+                      onclick={() => removeReferenceFile(filePath)}
+                      class="rounded-sm text-muted-foreground hover:text-foreground"
+                    >
+                      <X size={12} strokeWidth={1.75} />
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <div class="grid gap-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <label for="source-reference-text" class="text-xs text-muted-foreground">
+                  {referenceFiles.length ? 'Or paste additional entries' : 'Paste entries'}
+                </label>
+                <SegmentedControl
+                  label="Reference text format"
+                  size="xs"
+                  disabled={busy}
+                  bind:value={referenceFormat}
+                  options={referenceFormats}
+                  onValueChange={() => { manualFormat = true; }}
+                />
               </div>
-              {#if filteredSources.length}
-                <ul aria-label="Sources to copy" class="max-h-[220px] overflow-auto rounded-md border">
-                  {#each filteredSources as { source, duplicate } (source.id)}
-                    <li class="border-b last:border-b-0">
-                      <label class="flex cursor-pointer items-start gap-2 px-2 py-1.5 hover:bg-accent/60">
-                        <input type="checkbox" class="mt-0.5 size-3.5 shrink-0 accent-primary" checked={selectedIds.has(source.id)} disabled={busy}
-                          onchange={(event) => setSourceSelected(source.id, event.currentTarget.checked, duplicate)} />
-                        <span class="grid min-w-0 flex-1 gap-0.5">
-                          <span class="truncate text-xs" title={source.title}>{source.title}</span>
-                          <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+              <textarea
+                id="source-reference-text"
+                rows={6}
+                bind:value={referenceText}
+                disabled={busy}
+                required={referenceFiles.length === 0}
+                spellcheck="false"
+                oninput={() => {
+                  if (!manualFormat) {
+                    const detected = detectReferenceFormat(referenceText);
+                    if (detected) referenceFormat = detected;
+                  }
+                }}
+                class="rounded-md border border-input bg-background p-2 font-mono text-xs ziegel-field-focus"
+                placeholder={referenceFormat === 'ris'
+                  ? 'TY  - JOUR\nTI  - …\nER  -'
+                  : referenceFormat === 'csl-json'
+                    ? '[{"title": "…"}]'
+                    : '@article{…}'}
+              ></textarea>
+            </div>
+            <div class="flex items-center gap-2 text-xs">
+              <span class="text-muted-foreground">Duplicates</span>
+              <SegmentedControl
+                label="Duplicate handling"
+                size="xs"
+                disabled={busy}
+                bind:value={duplicatePolicy}
+                options={duplicatePolicies}
+              />
+            </div>
+          {/if}
+        </Tabs.Content>
+        <Tabs.Content value="manual" class="outline-none">
+          {#if mode === 'manual'}<SourceFields tags={workbench.sources.tags} bind:draft details {collectionField} />{/if}
+        </Tabs.Content>
+        <Tabs.Content value="workspace" class="grid gap-2 outline-none">
+          {#if mode === 'workspace'}
+            {#if !otherWorkspaces.length}
+              <p class="text-xs text-muted-foreground">No other workspaces available to copy from.</p>
+            {:else}
+              <fieldset class="grid min-w-0 gap-1" disabled={busy}>
+                <span class="text-xs text-muted-foreground">Source workspace</span>
+                <Select label="Source workspace" bind:value={() => selectedWorkspaceId, (value) => { preferredWorkspaceId = value; error = ''; }}
+                  options={otherWorkspaces.map(({ id, name }) => ({ value: id, label: name }))} />
+              </fieldset>
+              {#if loadingSources}
+                <p role="status" class="text-xs text-muted-foreground">Loading sources…</p>
+              {:else if sourceLoadError}
+                <p role="alert" class="text-xs text-destructive">{sourceLoadError}</p>
+              {:else if loadedWorkspace?.id === selectedWorkspaceId}
+                {#if !sourceRows.length}
+                  <p class="text-xs text-muted-foreground">This workspace has no sources.</p>
+                {:else}
+                  <div class="flex items-center gap-2">
+                    <Input aria-label="Filter sources" placeholder="Filter sources…" bind:value={sourceQuery} disabled={busy} class="min-w-0 flex-1" />
+                    <Button size="sm" disabled={busy || !filteredSources.length} onclick={selectAllSources}>Select all</Button>
+                    <Button size="sm" disabled={busy || !selectedIds.size} onclick={() => { selectedIds = new Set(); }}>Clear</Button>
+                  </div>
+                  {#if filteredSources.length}
+                    <ul aria-label="Sources to copy" class="max-h-[220px] overflow-auto rounded-md border">
+                      {#each filteredSources as { source, duplicate } (source.id)}
+                        <li class="border-b px-2 py-1.5 last:border-b-0 hover:bg-accent/60">
+                          <Checkbox
+                            label={source.title}
+                            checked={selectedIds.has(source.id)}
+                            disabled={busy}
+                            onCheckedChange={(checked) => setSourceSelected(source.id, checked, duplicate)}
+                            class="w-full items-start text-xs [&>button]:mt-0.5 [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate"
+                          />
+                          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-5.5 text-2xs text-muted-foreground">
                             <span>{authorYear(source)}</span>
                             {#if source.attachments[0]}<span>{attachmentLabel(source.attachments[0].kind)}</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
                             {#if duplicate}<span class="text-ziegel-warning">Already in workspace</span>{/if}
-                          </span>
-                        </span>
-                      </label>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="text-xs text-muted-foreground">{sourceQuery.trim() ? 'No matching sources.' : 'This workspace has no sources.'}</p>
+                          </div>
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else}
+                    <p class="text-xs text-muted-foreground">No matching sources.</p>
+                  {/if}
+                  <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+                    <Checkbox label="Include highlights" bind:checked={includeHighlights} disabled={busy} />
+                    <Checkbox label="Include duplicates" bind:checked={() => includeDuplicates, setIncludeDuplicates} disabled={busy} />
+                  </div>
+                {/if}
               {/if}
-              <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs">
-                <Checkbox label="Include highlights" bind:checked={includeHighlights} disabled={busy} />
-                <Checkbox label="Include duplicates" bind:checked={() => includeDuplicates, setIncludeDuplicates} disabled={busy} />
-              </div>
             {/if}
           {/if}
-        {/if}
-      </Tabs.Content>
-      <div class="grid gap-1">
-        <span class="text-xs text-muted-foreground">Collection</span>
-        <Select label="Collection" bind:value={collection} {options} />
+        </Tabs.Content>
       </div>
+      {#if !editingFields}{@render collectionField()}{/if}
       {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
-      <div class="flex items-center justify-between gap-2">
-        <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => importFiles()}>
+      <div class={['flex shrink-0 items-center justify-between gap-2', editingFields && 'border-t pt-3']}>
+        <Button variant="outline" title="PDF, EPUB, or HTML" disabled={busy} onclick={() => importFiles()}>
           <FileUp size={14} strokeWidth={1.75} /> Import files…
         </Button>
         {#if mode === 'workspace'}
           <Button type="submit" variant="default" disabled={!canCopy}>
-            {busy ? 'Copying…' : `Copy ${selectedIds.size} ${selectedIds.size === 1 ? 'source' : 'sources'}`}
+            {busy ? 'Copying…' : !selectedIds.size ? 'Copy sources' : `Copy ${selectedIds.size} ${selectedIds.size === 1 ? 'source' : 'sources'}`}
           </Button>
         {:else if mode !== 'identifier' || metadata}
           <Button

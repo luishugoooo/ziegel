@@ -127,21 +127,19 @@
 <Dialog bind:open={() => true, open => { if (!open) close(); }} {title} {busy}>
   {#if creating}
     <form class="grid gap-4" onsubmit={event => {event.preventDefault(); void choose();}}>
-      <label class="grid gap-1.5">Note name
+      <label class="grid gap-1">
+        <span class="text-xs text-muted-foreground">Note name</span>
         <Input bind:ref={input} bind:value={name} disabled={busy} />
       </label>
       {#if request.kind === 'source'}
         <div class="grid gap-2">
           <Checkbox label={`Include citation [@${source?.citekey}]`} bind:checked={citation} disabled={busy} />
           <Checkbox label={`Include current highlights (${count})`} bind:checked={highlights} disabled={busy || !count} />
-          {#if count && highlights}
-            <p class="text-xs text-muted-foreground">Edits to these highlights stay visible here. New highlights won’t be added automatically.</p>
-          {/if}
         </div>
       {/if}
       <div class="flex justify-end gap-2">
         {#if request.kind !== 'source'}
-          <Button disabled={busy} onclick={() => {creating = false; error = '';}}>Back</Button>
+          <Button variant="outline" disabled={busy} onclick={() => {creating = false; error = '';}}>Back</Button>
         {/if}
         <Button type="submit" variant="default" disabled={busy || !name.trim()}>Create note</Button>
       </div>

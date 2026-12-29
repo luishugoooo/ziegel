@@ -5,6 +5,7 @@
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Input from '../ui/Input.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import Select from '../ui/Select.svelte';
   import { cn } from '../ui/utils';
   import { tokenizeTypst } from '@ziegel/editor/typst';
@@ -132,14 +133,10 @@
 
   const labelClass = 'text-xs text-muted-foreground';
   const sectionTitle = 'text-xs font-semibold text-foreground/85';
-  const segmentClass = (active: boolean, px = 'px-2.5') =>
-    cn(
-      'h-6 rounded-sm text-xs outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40',
-      px,
-      active
-        ? 'bg-background font-medium text-foreground'
-        : 'text-muted-foreground hover:text-foreground',
-    );
+  const presetOptions = TEMPLATE_PRESETS.map((preset) => ({
+    value: preset.id,
+    label: preset.label,
+  }));
 
   const metaFields: {
     key: 'author' | 'studentId' | 'course' | 'lecturer' | 'institution' | 'email';
@@ -198,23 +195,14 @@
 <Dialog bind:open title="New Typst template" {busy} class="max-w-4xl">
   <form class="flex min-h-0 flex-col gap-3" onsubmit={submit}>
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div
-        role="group"
-        aria-label="Template presets"
-        class="flex w-fit gap-0.5 rounded-md bg-muted p-0.5"
-      >
-        {#each TEMPLATE_PRESETS as preset (preset.id)}
-          <button
-            type="button"
-            disabled={busy}
-            aria-pressed={activePreset === preset.id}
-            onclick={() => { options = applyTemplatePreset(options, preset.id); }}
-            class={segmentClass(activePreset === preset.id)}
-          >
-            {preset.label}
-          </button>
-        {/each}
-      </div>
+      <SegmentedControl
+        label="Template presets"
+        disabled={busy}
+        bind:value={() => activePreset ?? ('' as TemplatePresetId), (id) => {
+          if (id) options = applyTemplatePreset(options, id);
+        }}
+        options={presetOptions}
+      />
       <label class="flex items-center gap-2">
         <span class={labelClass}>File</span>
         <div class="relative flex items-center">
@@ -233,8 +221,8 @@
       </label>
     </div>
 
-    <div class="grid h-[min(560px,calc(100dvh-13rem))] min-h-0 grid-cols-1 gap-4 md:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]">
-      <div class="min-h-0 space-y-4 overflow-y-auto scroll-p-0.5 p-0.5 pr-1">
+    <div class="flex max-h-[min(560px,calc(100dvh-13rem))] min-h-0 flex-col gap-4 overflow-y-auto md:grid md:h-[min(560px,calc(100dvh-13rem))] md:max-h-none md:grid-cols-[minmax(0,25rem)_minmax(0,1fr)] md:overflow-hidden">
+      <div class="shrink-0 space-y-4 scroll-p-0.5 p-0.5 pr-1 md:min-h-0 md:overflow-y-auto">
         <section aria-label="Document information" class="grid gap-2.5">
           <h3 class={sectionTitle}>Document & info</h3>
           <div class="grid gap-2">
@@ -259,7 +247,7 @@
                 </label>
               {/each}
             </div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class={cn('grid gap-2', options.dateMode === 'custom' ? 'grid-cols-2' : 'grid-cols-1')}>
               <div class="grid gap-1">
                 <span class={labelClass}>Date</span>
                 <Select label="Date" bind:value={options.dateMode} options={DATE_MODE_OPTIONS} />
@@ -278,19 +266,12 @@
           <h3 class={sectionTitle}>Structure</h3>
           <div class="flex items-center justify-between gap-2">
             <span class={labelClass}>Title placement</span>
-            <div role="group" aria-label="Title placement" class="flex gap-0.5 rounded-md bg-muted p-0.5">
-              {#each titleLayouts as layout (layout.value)}
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-pressed={options.titleLayout === layout.value}
-                  onclick={() => { options.titleLayout = layout.value; }}
-                  class={segmentClass(options.titleLayout === layout.value, 'px-2')}
-                >
-                  {layout.label}
-                </button>
-              {/each}
-            </div>
+            <SegmentedControl
+              label="Title placement"
+              disabled={busy}
+              bind:value={options.titleLayout}
+              options={titleLayouts}
+            />
           </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
             {#each structureChecks as check (check.key)}
@@ -386,9 +367,9 @@
 
       <section
         aria-label="Generated Typst preview"
-        class="flex min-h-0 flex-col overflow-hidden rounded-md border bg-background"
+        class="flex min-h-48 shrink-0 flex-col overflow-hidden rounded-md border bg-background md:min-h-0"
       >
-        <div class="flex h-7 shrink-0 items-center justify-between border-b bg-sidebar/60 px-2.5 text-xs text-muted-foreground">
+        <div class="flex h-7 shrink-0 items-center gap-2 border-b bg-sidebar/60 px-2.5 text-xs text-muted-foreground">
           {#if files.length > 1}
             <div
               role="group"
@@ -405,11 +386,11 @@
                 >{file.path.split('/').at(-1)}</button>
               {/each}
             </div>
-            <span class="mx-2 shrink-0 text-2xs tabular-nums">{files.length} files ·</span>
+            <span class="ml-auto shrink-0 pl-2 text-2xs tabular-nums">{files.length} files · {lineCount} lines</span>
           {:else}
             <span class="truncate font-mono">{resolvedPath}</span>
+            <span class="ml-auto shrink-0 pl-2 text-2xs tabular-nums">{lineCount} lines</span>
           {/if}
-          <span class="shrink-0 text-2xs tabular-nums">{lineCount} lines</span>
         </div>
         <pre class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-[1.6] select-text"><code>{#each highlightedTokens as token, i (i)}{#if token.className}<span class={token.className}>{token.text}</span>{:else}{token.text}{/if}{/each}</code></pre>
       </section>

@@ -13,9 +13,11 @@
 
   const variants = {
     ghost: 'hover:bg-accent/60 hover:text-accent-foreground',
-    default: 'bg-primary text-primary-foreground hover:bg-primary/90',
+    default:
+      'bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100',
     outline: 'border border-input bg-background hover:bg-accent/60',
-    destructive: 'bg-destructive text-white hover:bg-destructive/90',
+    destructive:
+      'bg-destructive text-destructive-foreground hover:bg-destructive/90',
   };
   const sizes = {
     default: 'h-7 px-2.5', sm: 'h-6 px-2', lg: 'h-8 px-3',

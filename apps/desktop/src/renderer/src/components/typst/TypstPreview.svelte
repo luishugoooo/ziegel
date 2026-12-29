@@ -13,8 +13,10 @@
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
+  import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Select from '../ui/Select.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
 
   type HostMessagePayload = HostToPreviewMessage extends infer M
     ? M extends { source: typeof ZIEGEL_PREVIEW_SOURCE }
@@ -29,7 +31,6 @@
   }
 
   let { filePath, onOpenDiagnostics, onShortcut }: Props = $props();
-  const icon = 'grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent disabled:opacity-50';
   let iframe = $state<HTMLIFrameElement>();
   let previewUrl = $state('');
   let previewOrigin = $derived(previewUrl ? new URL(previewUrl).origin : '');
@@ -185,18 +186,29 @@
 
 <svelte:window onmessage={receive} />
 
-<div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-  <div class="chrome grid min-h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-1 border-b px-1.5 py-0.5">
+<div class="@container relative flex h-full min-h-0 min-w-0 flex-col bg-background">
+  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5 @[340px]:grid @[340px]:grid-cols-[1fr_auto_1fr] @[340px]:gap-1">
     <span class="whitespace-nowrap px-1 text-xs tabular-nums text-muted-foreground">{totalPages ? pageNumber : '–'} / {totalPages || '–'}</span>
     <div class="flex items-center gap-0.5 text-xs tabular-nums">
-      <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))} disabled={!ready}><Minus size={14} /></button>
+      <Tooltip label="Zoom out" side="bottom">
+        {#snippet trigger(props)}
+          <Button
+            {...props}
+            size="icon"
+            class="text-muted-foreground hover:text-foreground"
+            aria-label="Zoom out"
+            onclick={() => changeZoom(stepZoom(percent, -1))}
+            disabled={!ready}
+          ><Minus size={14} strokeWidth={1.75} /></Button>
+        {/snippet}
+      </Tooltip>
       <Select
         label="Preview zoom"
         class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
         value={String(zoom)}
         disabled={!ready}
         options={[
-          { value: 'width', label: 'Fit width' },
+          { value: 'width', label: 'Fit width', triggerLabel: `${Math.round(percent)}%` },
           ...(typeof zoom === 'number' && !zoomSteps.some((step) => step === zoom)
             ? [{ value: String(zoom), label: `${Math.round(zoom)}%` }]
             : []),
@@ -209,14 +221,59 @@
           changeZoom(value === 'width' ? 'width' : Number(value));
         }}
       />
-      <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))} disabled={!ready}><Plus size={14} /></button>
-      <button type="button" class={icon} title="Fit width" aria-label="Fit width" onclick={() => changeZoom('width')} disabled={!ready}><Scan size={14} /></button>
+      <Tooltip label="Zoom in" side="bottom">
+        {#snippet trigger(props)}
+          <Button
+            {...props}
+            size="icon"
+            class="text-muted-foreground hover:text-foreground"
+            aria-label="Zoom in"
+            onclick={() => changeZoom(stepZoom(percent, 1))}
+            disabled={!ready}
+          ><Plus size={14} strokeWidth={1.75} /></Button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip label="Fit width" side="bottom">
+        {#snippet trigger(props)}
+          <Button
+            {...props}
+            size="icon"
+            class={zoom === 'width' ? 'bg-accent/70 text-foreground' : 'text-muted-foreground hover:text-foreground'}
+            aria-label="Fit width"
+            aria-pressed={zoom === 'width'}
+            onclick={() => changeZoom('width')}
+            disabled={!ready}
+          ><Scan size={14} strokeWidth={1.75} /></Button>
+        {/snippet}
+      </Tooltip>
     </div>
     <div class="flex items-center justify-self-end gap-0.5">
-      <button type="button" class={[icon, workbench.typst.typstSyncScroll && 'bg-accent text-primary']} aria-pressed={workbench.typst.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typst.typstSyncScroll = !workbench.typst.typstSyncScroll; }}><Link2 size={14} /></button>
-      <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={workbench.typst.exporting[filePath]} onclick={() => void workbench.typst.exportTypst(filePath)}><Download size={14} /></button>
-      <DropdownMenu label="Preview actions" title="Preview actions" align="end" items={[{ label: 'Restart preview', action: () => { revision++; } }]}>
-        {#snippet trigger()}<Ellipsis size={14} />{/snippet}
+      <Tooltip label="Sync scroll" side="bottom">
+        {#snippet trigger(props)}
+          <Button
+            {...props}
+            size="icon"
+            class={workbench.typst.typstSyncScroll ? 'bg-accent text-primary hover:bg-accent hover:text-primary' : 'text-muted-foreground hover:text-foreground'}
+            aria-pressed={workbench.typst.typstSyncScroll}
+            aria-label="Sync scroll"
+            onclick={() => { workbench.typst.typstSyncScroll = !workbench.typst.typstSyncScroll; }}
+          ><Link2 size={14} strokeWidth={1.75} /></Button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip label="Export PDF" side="bottom">
+        {#snippet trigger(props)}
+          <Button
+            {...props}
+            size="icon"
+            class="text-muted-foreground hover:text-foreground"
+            aria-label="Export PDF"
+            disabled={workbench.typst.exporting[filePath]}
+            onclick={() => void workbench.typst.exportTypst(filePath)}
+          ><Download size={14} strokeWidth={1.75} /></Button>
+        {/snippet}
+      </Tooltip>
+      <DropdownMenu label="Preview actions" title="Preview actions" class="text-muted-foreground hover:text-foreground" align="end" items={[{ label: 'Restart preview', action: () => { revision++; } }]}>
+        {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
       </DropdownMenu>
     </div>
   </div>
@@ -236,12 +293,12 @@
       </div>
     {/if}
     {#if failed}
-      <button type="button" class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover hover:bg-accent" onclick={onOpenDiagnostics}>
-        <CircleX size={12} class="text-destructive" />{renderReady || totalPages ? 'Showing last successful build' : 'View diagnostics'}
+      <button type="button" class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40" onclick={onOpenDiagnostics}>
+        <CircleX size={12} strokeWidth={1.75} class="text-destructive" />{renderReady || totalPages ? 'Showing last successful build' : 'View diagnostics'}
       </button>
     {:else if status?.status === 'error' && (renderReady || totalPages)}
       <span class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover" role="status" title={status.message}>
-        <CircleX size={12} class="text-destructive" />Showing last successful build
+        <CircleX size={12} strokeWidth={1.75} class="text-destructive" />Showing last successful build
       </span>
     {/if}
   </div>

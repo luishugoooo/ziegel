@@ -2,7 +2,7 @@
   import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu, Tabs } from 'bits-ui';
-  import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, FolderSearch, Image, Plus, Search } from 'lucide-svelte';
+  import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, FolderSearch, Image, Plus, Search, X } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import {
     clearInternalFileDrag,
@@ -376,6 +376,13 @@
     void workbench.workspace.run(() => workbench.typst.moveTypstEntry(sourcePath, destination));
   }
 
+  function sourceSearchTrail(source: SourceItem, allCollections: Collection[]): string | undefined {
+    const unique = [...new Set(source.collectionIds.map((id) => collectionPath(allCollections, id)).filter(Boolean))];
+    if (!unique.length) return undefined;
+    const leaves = unique.filter((path) => !unique.some((other) => other !== path && other.startsWith(`${path} / `)));
+    return leaves.join(', ') || undefined;
+  }
+
   function openLibrary() { workbench.layout.openTab({ kind: 'library' }); }
   function openGraph() { workbench.layout.openTab({ kind: 'graph' }); }
 </script>
@@ -386,7 +393,11 @@
   {const isSource = $derived(kind === 'sources')}
   {const key = $derived(`${isSource ? 'sources' : 'note'}:${collection.id}`)}
   {const open = $derived(!collapsed[key])}
-  {const Icon = $derived(open ? FolderOpen : Folder)}
+  {const childCollections = $derived(((isSource ? childSourceCollections : childNoteCollections).get(collection.id) ?? []).filter((child) => !ancestors.includes(child.id)))}
+  {const childSources = $derived(isSource ? (sourcesByCollection.byCollection.get(collection.id) ?? []) : [])}
+  {const childNotes = $derived(isSource ? [] : (notesByCollection.get(collection.id) ?? []))}
+  {const hasChildren = $derived(childCollections.length > 0 || (isSource ? childSources.length > 0 : childNotes.length > 0))}
+  {const Icon = $derived(open && hasChildren ? FolderOpen : Folder)}
   <ContextMenu.Root>
     <ContextMenu.Trigger>
       {#snippet child({ props })}
@@ -394,10 +405,10 @@
           {...props}
           type="button"
           title={collection.name}
-          aria-expanded={open}
+          aria-expanded={hasChildren ? open : undefined}
           class={cn('ziegel-sidebar-row', (isSource ? draggedOver : draggedNoteOver) === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40', isSource && pdfDropTarget === collection.id && pdfDropClass)}
           style:--sidebar-depth={level}
-          onclick={() => { collapsed[key] = open; }}
+          onclick={() => { if (hasChildren) collapsed[key] = open; }}
           ondragover={(event) => isSource ? dragSource(event, collection.id) : dragNote(event, collection.id)}
           ondragleave={(event) => {
             if (isSource) { draggedOver = null; leavePdf(event, collection.id); }
@@ -405,9 +416,13 @@
           }}
           ondrop={(event) => isSource ? dropSource(event, collection.id) : dropNote(event, collection.id)}
         >
+          {#if hasChildren}
+            <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 text-muted-foreground/80 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+          {:else}
+            <span class="size-3 shrink-0" aria-hidden="true"></span>
+          {/if}
           <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
           <span class="truncate">{collection.name}</span>
-          <ChevronRight size={12} strokeWidth={1.75} class={cn('ml-auto shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
         </button>
       {/snippet}
     </ContextMenu.Trigger>
@@ -426,17 +441,17 @@
       </ContextMenu.Content>
     </ContextMenu.Portal>
   </ContextMenu.Root>
-  {#if open}
+  {#if open && hasChildren}
     <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
-      {#each ((isSource ? childSourceCollections : childNoteCollections).get(collection.id) ?? []).filter((child) => !ancestors.includes(child.id)) as child (child.id)}
+      {#each childCollections as child (child.id)}
         {@render collectionTree(child, level + 1, [...ancestors, collection.id], kind)}
       {/each}
       {#if isSource}
-        {#each sourcesByCollection.byCollection.get(collection.id) ?? [] as source (source.id)}
+        {#each childSources as source (source.id)}
           <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
         {/each}
       {:else}
-        {#each notesByCollection.get(collection.id) ?? [] as note (note.path)}
+        {#each childNotes as note (note.path)}
           <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} />
         {/each}
       {/if}
@@ -449,7 +464,8 @@
     {const key = $derived(`typst:${node.path}`)}
     {const folderState = $derived(queries.typst.trim() ? filteredFolders : collapsed)}
     {const open = $derived(!folderState[key])}
-    {const Icon = $derived(open ? FolderOpen : Folder)}
+    {const hasChildren = $derived(node.children.length > 0)}
+    {const Icon = $derived(open && hasChildren ? FolderOpen : Folder)}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -457,18 +473,22 @@
             {...props}
             type="button"
             title={node.path}
-            aria-expanded={open}
+            aria-expanded={hasChildren ? open : undefined}
             draggable="true"
             class={cn('ziegel-sidebar-row', typstDropTarget === node.path && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
             style:--sidebar-depth={level}
-            onclick={() => { folderState[key] = open; }}
+            onclick={() => { if (hasChildren) folderState[key] = open; }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             ondragover={(event) => dragTypst(event, node.path)}
             ondragleave={(event) => leaveTypst(event, node.path)}
             ondrop={(event) => dropTypst(event, node.path)}
           >
-            <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+            {#if hasChildren}
+              <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 text-muted-foreground/80 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+            {:else}
+              <span class="size-3 shrink-0" aria-hidden="true"></span>
+            {/if}
             <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
             <span class="truncate">{node.name}</span>
           </button>
@@ -570,6 +590,7 @@
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             title={node.path}
+            aria-current={selected ? 'page' : undefined}
           >
             <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
             <span class="truncate">{node.name}</span>
@@ -585,6 +606,7 @@
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.workspace.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => openCopyToWorkspace({ kind: 'typst', path: node.path, isFolder: false, label: node.name })}>Copy to workspace…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
         </ContextMenu.Content>
@@ -595,7 +617,7 @@
 
 {#snippet empty(label: string, action: string, callback: () => void)}
   <p class="px-3 py-1 text-xs text-muted-foreground">
-    {label} · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={callback}>{action}</button>
+    {label} · <button class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" onclick={callback}>{action}</button>
   </p>
 {/snippet}
 
@@ -647,16 +669,32 @@
                 aria-label={filterLabel}
                 title={`${filterLabel} (/)`}
                 placeholder={filterLabel}
-                class="h-6 rounded-sm border-0 bg-sidebar-accent/60 pr-1.5 pl-6 text-xs text-foreground"
+                class={cn('h-6 rounded-sm border-0 bg-sidebar-accent/60 pl-6 text-xs text-foreground', queries[section.id] ? 'pr-6' : 'pr-1.5')}
                 oninput={() => { if (section.id === 'typst') filteredFolders = {}; }}
                 onkeydown={(event) => {
                   if (event.key !== 'Escape') return;
                   event.preventDefault();
                   event.stopPropagation();
                   queries[section.id] = '';
+                  if (section.id === 'typst') filteredFolders = {};
                   container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
                 }}
               />
+              {#if queries[section.id]}
+                <button
+                  type="button"
+                  aria-label="Clear filter"
+                  title="Clear filter"
+                  class="window-no-drag absolute top-1/2 right-1 z-10 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-1 focus-visible:ring-sidebar-ring/60"
+                  onclick={() => {
+                    queries[section.id] = '';
+                    if (section.id === 'typst') filteredFolders = {};
+                    container.querySelector<HTMLInputElement>('[role="tabpanel"]:not([hidden]) input')?.focus();
+                  }}
+                >
+                  <X size={11} strokeWidth={1.75} />
+                </button>
+              {/if}
             </div>
             <SortMenu.Root>
               <SortMenu.Trigger
@@ -689,6 +727,7 @@
                 { label: 'Import from Zotero…', action: () => openZoteroImport('current-workspace') },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
+                { separator: true },
                 { label: 'Open library table', action: openLibrary },
                 ...(workbench.semantic.noscoFullAvailable ? [{ label: 'Open citation graph', action: openGraph }] : []),
               ]}>
@@ -716,56 +755,66 @@
           <div class="min-h-0 flex-1 overflow-auto pb-2">
             {#if section.id === 'sources'}
               {#if queries.sources.trim()}
-                {#each sourceResults as source (source.id)}
-                  <SidebarSourceRow {source} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
-                {:else}
-                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
-                {/each}
+                <div class="ziegel-sidebar-flat">
+                  {#each sourceResults as source (source.id)}
+                    <SidebarSourceRow {source} level={0} trail={sourceSearchTrail(source, collections)} />
+                  {:else}
+                    <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
+                  {/each}
+                </div>
               {:else}
-                {#each workbench.sources.smartCollections as saved (saved.id)}
-                  <button class="ziegel-sidebar-row" title={saved.name} onclick={() => { workbench.sources.libraryRequest = { id: saved.id }; openLibrary(); }}>
-                    <FolderSearch size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-                    <span class="truncate">{saved.name}</span>
-                  </button>
-                {/each}
-                {#each rootSourceCollections as collection (collection.id)}
-                  {@render collectionTree(collection, 0, [], 'sources')}
-                {/each}
-                {#each sourcesByCollection.unfiled as source (source.id)}
-                  <SidebarSourceRow {source} level={0} />
-                {/each}
-                {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
+                <div class={cn(!rootSourceCollections.length && 'ziegel-sidebar-flat')}>
+                  {#each workbench.sources.smartCollections as saved (saved.id)}
+                    <button class="ziegel-sidebar-row ziegel-sidebar-leaf" title={saved.name} onclick={() => { workbench.sources.libraryRequest = { id: saved.id }; openLibrary(); }}>
+                      <FolderSearch size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+                      <span class="truncate">{saved.name}</span>
+                    </button>
+                  {/each}
+                  {#each rootSourceCollections as collection (collection.id)}
+                    {@render collectionTree(collection, 0, [], 'sources')}
+                  {/each}
+                  {#each sourcesByCollection.unfiled as source (source.id)}
+                    <SidebarSourceRow {source} level={0} />
+                  {/each}
+                  {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
+                </div>
               {/if}
             {:else if section.id === 'notes'}
               {#if noteQuery}
-                {#each noteResults as note (note.path)}
-                  <SidebarNoteRow {note} level={0} />
-                {:else}
-                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching notes</p>
-                {/each}
+                <div class="ziegel-sidebar-flat">
+                  {#each noteResults as note (note.path)}
+                    <SidebarNoteRow {note} level={0} />
+                  {:else}
+                    <p class="px-3 py-1 text-xs text-muted-foreground">No matching notes</p>
+                  {/each}
+                </div>
               {:else}
-                {#each rootNoteCollections as collection (collection.id)}
-                  {@render collectionTree(collection, 0, [], 'notes')}
-                {/each}
-                {#each looseNotes as note (note.path)}
-                  <SidebarNoteRow {note} level={0} />
-                {/each}
-                {#if !notes.length && !noteCollections.length}
-                  {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
-                {/if}
+                <div class={cn(!rootNoteCollections.length && 'ziegel-sidebar-flat')}>
+                  {#each rootNoteCollections as collection (collection.id)}
+                    {@render collectionTree(collection, 0, [], 'notes')}
+                  {/each}
+                  {#each looseNotes as note (note.path)}
+                    <SidebarNoteRow {note} level={0} />
+                  {/each}
+                  {#if !notes.length && !noteCollections.length}
+                    {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+                  {/if}
+                </div>
               {/if}
             {:else}
-              {#each typstResults as node (node.path)}
-                {@render typstNodeRow(node, 0)}
-              {:else}
-                {#if queries.typst.trim()}
-                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching Typst files or folders</p>
+              <div class={cn(!typstResults.some((node) => node.kind === 'folder') && 'ziegel-sidebar-flat')}>
+                {#each typstResults as node (node.path)}
+                  {@render typstNodeRow(node, 0)}
                 {:else}
-                  <p class="px-3 py-1 text-xs text-muted-foreground">
-                    No files yet · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
-                  </p>
-                {/if}
-              {/each}
+                  {#if queries.typst.trim()}
+                    <p class="px-3 py-1 text-xs text-muted-foreground">No matching Typst files or folders</p>
+                  {:else}
+                    <p class="px-3 py-1 text-xs text-muted-foreground">
+                      No files yet · <button class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-ziegel-link outline-none hover:underline focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" onclick={() => newTypstTemplate('typst')}>Template</button>
+                    </p>
+                  {/if}
+                {/each}
+              </div>
             {/if}
           </div>
         </Tabs.Content>

@@ -3,7 +3,7 @@
   import { formatShortcut, savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
   import { workspaceViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { sourceAttachments, type SourceItem } from '@ziegel/shared';
-  import { AtSign, Highlighter, History, NotebookText } from 'lucide-svelte';
+  import { AtSign, ChevronRight, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
   import { openSearchPanel } from '@codemirror/search';
@@ -689,7 +689,8 @@
   }
 
   function startCitation() {
-    if (editor && ready && beginCitation(editor, 'markdown')) editor.focus();
+    if (!editor || !ready) return;
+    if (beginCitation(editor, 'markdown')) editor.focus();
   }
 
   function insertFromNote(content: string) {
@@ -752,7 +753,7 @@
     }
   }}
 >
-  <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5 text-xs">
+  <div class="chrome @container flex h-8 shrink-0 items-center gap-1 border-b px-1.5 text-xs">
     <button
       type="button"
       class={tool}
@@ -762,7 +763,7 @@
       onclick={() => openCiteFromNote()}
     >
       <Highlighter size={14} strokeWidth={1.75} />
-      <span>Insert highlight</span>
+      <span class="hidden @[420px]:inline">Insert highlight</span>
     </button>
     <button
       type="button"
@@ -773,21 +774,17 @@
       onclick={startCitation}
     >
       <AtSign size={14} strokeWidth={1.75} />
-      <span class="hidden sm:inline">Citation</span>
+      <span class="hidden @[420px]:inline">Citation</span>
     </button>
     <div class="ml-auto flex shrink-0 items-center gap-1">
-      <span
-        class="pr-1.5 text-2xs {status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
-        aria-live="polite"
-        >{ready
-          ? status === 'error'
-            ? 'Save failed'
-            : status === 'saving' || status === 'pending'
-              ? 'Saving…'
-              : ''
-          : ''}</span
-      >
-      {#if ready}<ProofreadingMenu scope={proofScope} report={writingReport} />{/if}
+      {#if ready && (status === 'error' || status === 'saving' || status === 'pending')}
+        <span
+          class="pr-1 text-2xs {status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
+          aria-live="polite"
+          >{status === 'error' ? 'Save failed' : 'Saving…'}</span
+        >
+      {/if}
+      {#if ready}<ProofreadingMenu scope={proofScope} report={writingReport} size="md" labelClass="hidden @[290px]:inline" />{/if}
       {#if workbench.syncRemoteWorkspaceId && onOpenHistory}
         <button
           type="button"
@@ -841,16 +838,21 @@
   </div>
   {#if ready && (backlinks.length || annotationBacklinks.length)}
     {#key notePath}
-      <details class="shrink-0 border-t font-sans text-xs">
+      <details class="group shrink-0 border-t font-sans text-xs">
         <summary
-          class="cursor-pointer px-3 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="flex cursor-pointer list-none items-center gap-1.5 px-3 py-1.5 text-muted-foreground outline-none select-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden"
         >
-          Backlinks <span class="ml-1 tabular-nums">{backlinks.length + annotationBacklinks.length}</span>
+          <ChevronRight
+            size={12}
+            strokeWidth={1.75}
+            class="shrink-0 transition-transform duration-150 group-open:rotate-90"
+          />
+          Backlinks <span class="ml-0.5 tabular-nums">{backlinks.length + annotationBacklinks.length}</span>
         </summary>
         <div class="max-h-[25vh] overflow-y-auto px-2 pb-2">
           {#each annotationBacklinks as { source, highlight, excerpt } (highlight.id)}
             {const label = $derived(sourcePageLabel(undefined, pageLabels, source, highlight))}
-            <div class="flex items-center gap-1 rounded-sm hover:bg-accent">
+            <div class="flex items-center gap-1 rounded-sm hover:bg-accent/60">
               <button type="button" class="flex min-w-0 flex-1 gap-2 px-2 py-1.5 text-left"
                 title={source.title}
                 onclick={() => onJumpToHighlight(source.id, highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined, highlight.id)}>
@@ -870,7 +872,7 @@
           {#each backlinks as { note, excerpt } (note.path)}
             <button
               type="button"
-              class="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent"
+              class="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent/60"
               title={note.path}
               onclick={() => openNote(note.path)}
             >

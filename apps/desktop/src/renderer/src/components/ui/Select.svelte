@@ -43,7 +43,7 @@
     aria-label={label}
     {disabled}
     class={cn(
-      'flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm ziegel-field-focus disabled:pointer-events-none disabled:opacity-45',
+      'flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm ziegel-field-focus disabled:pointer-events-none disabled:opacity-50',
       classes,
     )}
   >
@@ -59,6 +59,7 @@
   <Select.Portal to={portalTarget}>
     <Select.Content
       sideOffset={4}
+      collisionPadding={8}
       loop
       class={cn(
         menuSurface,

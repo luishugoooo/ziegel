@@ -203,11 +203,11 @@
 </script>
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
-  <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
-    <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.sources.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
-    {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
+  <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
+    <button type="button" class="min-w-0 max-w-full truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.sources.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
+    {#if authorYear(paper)}<span class="shrink-0 text-muted-foreground">{authorYear(paper)}</span>{/if}
     {#if paper.attachments[0]?.kind === 'pdf' && pages.length}
-      <span class="text-muted-foreground tabular-nums">
+      <span class="min-w-0 text-muted-foreground tabular-nums">
         p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-ziegel-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
       </span>
     {/if}
@@ -217,8 +217,8 @@
 <div class="h-full overflow-auto">
   <form {@attach (node) => attachmentDrop(node, source.id)} class="mx-auto grid max-w-[42rem] grid-cols-1 gap-4 p-4 [&>*]:min-w-0" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
     <div class="flex flex-wrap items-center gap-1">
-      <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
-        <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
+      <Button size="sm" class="-ml-2 max-w-full" title={`@${source.citekey}`} onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
+        <Copy size={14} strokeWidth={1.75} /><span class="truncate font-mono">@{source.citekey}</span>
       </Button>
       <Button size="sm" disabled={dirty} onclick={() => { workbench.sources.bibliography = { selection: [source.id] }; }}>Cite or export…</Button>
       <Button size="sm" onclick={() => void copy(generateBibtex([source]), 'BibTeX copied')}>Copy BibTeX</Button>
@@ -226,20 +226,20 @@
     </div>
     <SourceFields tags={workbench.sources.tags} bind:draft details showCitekey />
     {#if collections.length}
-      <fieldset class="grid gap-2 border-t pt-2">
-        <legend class="pr-2 text-xs text-muted-foreground">Collections</legend>
+      <section aria-label="Collections" class="grid grid-cols-1 gap-2 border-t pt-2">
+        <h2 class="text-xs font-medium">Collections</h2>
         {#each collections as collection (collection.id)}
           <Checkbox
             label={collectionPath(collections, collection.id)}
             bind:checked={() => selected.includes(collection.id), (checked) => toggleCollection(collection.id, checked)}
           />
         {/each}
-      </fieldset>
+      </section>
     {/if}
     <section aria-label="Attachments" class="grid grid-cols-1 gap-1 border-t pt-2">
       <div class="flex items-center justify-between">
         <h2 class="text-xs font-medium">Attachments</h2>
-        <Button size="sm" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} /> Attach files…</Button>
+        <Button size="sm" class="-mr-2" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach files…</Button>
       </div>
       {#each files as file (file.sha256)}
         <div class="flex min-w-0 items-center gap-1 rounded-sm hover:bg-accent/60">
@@ -254,25 +254,27 @@
           </DropdownMenu>
         </div>
       {/each}
-    </section>
-    <div class="flex flex-wrap gap-1">
       {#if !files.some(file => file.kind === 'pdf')}
         {const fetchState = $derived(workbench.sources.pdfFetchStatus[source.id])}
         {const openUrl = $derived(fetchState?.openUrl ?? sourceOpenUrl(source))}
-        <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.sources.findPdf(source.id)}>
-          {#if fetchState?.status === 'fetching'}
-            <LoaderCircle size={14} strokeWidth={1.75} class="animate-spin" /> Finding PDF…
-          {:else}
-            <Search size={14} strokeWidth={1.75} /> Find PDF
-          {/if}
-        </Button>
-        {#if openUrl}
-          <Button disabled={busy} onclick={() => void workbench.sources.openSourceInBrowser(source.id)}>
-            <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
+        <div class="flex flex-wrap items-center gap-1 pt-1">
+          <Button size="sm" class="-ml-2" disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.sources.findPdf(source.id)}>
+            {#if fetchState?.status === 'fetching'}
+              <LoaderCircle size={14} strokeWidth={1.75} class="animate-spin" /> Finding PDF…
+            {:else}
+              <Search size={14} strokeWidth={1.75} /> Find PDF
+            {/if}
           </Button>
-        {/if}
+          {#if openUrl}
+            <Button size="sm" disabled={busy} onclick={() => void workbench.sources.openSourceInBrowser(source.id)}>
+              <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
+            </Button>
+          {/if}
+        </div>
       {/if}
-      <Button disabled={busy} onclick={() => modals.createNoteFromSource(source.id)}><BookPlus size={14} strokeWidth={1.75} /> Create note from source…</Button>
+    </section>
+    <div class="flex flex-wrap gap-1 border-t pt-2">
+      <Button size="sm" class="-ml-2" disabled={busy} onclick={() => modals.createNoteFromSource(source.id)}><BookPlus size={14} strokeWidth={1.75} /> Create note from source…</Button>
     </div>
     {#if citedBy.length}
       <section aria-label="Cited by in this workspace" class="grid grid-cols-1 gap-1 border-t pt-2">
@@ -291,7 +293,7 @@
       </section>
     {/if}
     <div class="flex items-center justify-between gap-2 border-t pt-3">
-      <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => deleteSource(source)}>Delete source…</Button>
+      <Button size="sm" class="-ml-2 text-destructive hover:text-destructive" disabled={busy} onclick={() => deleteSource(source)}>Delete source…</Button>
       <div class="flex items-center gap-2">
         <span role="status" class="text-xs {saveError ? 'text-destructive' : 'text-muted-foreground'}">
           {saveError || (dirty ? 'Saving…' : '')}

@@ -16,7 +16,6 @@
     BookOpen,
     Cloud,
     FileCode2,
-    FileText,
     FolderOpen,
     NotebookText,
     Search,
@@ -633,11 +632,11 @@
     </Command.List>
 
     <div
-      class="flex h-7 shrink-0 items-center justify-between gap-3 border-t bg-muted/30 px-3.5 text-2xs text-muted-foreground"
+      class="flex h-8 shrink-0 items-center justify-between gap-3 border-t bg-muted/30 px-3.5 text-2xs text-muted-foreground"
     >
       {#if snapshot && !quickOpen && !actionsOnly}
-        <div class="flex min-w-0 items-center gap-1 overflow-hidden">
-          <span class="shrink-0">Narrow</span>
+        <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          <span class="mr-0.5 shrink-0">Narrow</span>
           {#each zoneKeys as key (key)}
             {const active = $derived(prefix === key)}
             <button
@@ -647,7 +646,7 @@
               onmousedown={(event) => event.preventDefault()}
               onclick={() => togglePrefix(key)}
               class={cn(
-                "rounded-sm px-1 py-0.5 font-mono transition-colors duration-75 motion-reduce:transition-none",
+                "rounded-sm px-1.5 py-0.5 font-mono transition-colors duration-75 motion-reduce:transition-none",
                 active
                   ? "bg-accent font-medium text-foreground"
                   : "hover:bg-accent/70 hover:text-foreground",

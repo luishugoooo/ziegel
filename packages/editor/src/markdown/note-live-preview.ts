@@ -713,8 +713,9 @@ function decorateInline(
             isOpen ? 'note-codeblock-first' : '',
             ln === endLine.number ? 'note-codeblock-last' : '',
             isOpen || isClose ? 'note-codeblock-fence' : '',
-            live && !active && (isOpen || isClose)
-              ? 'note-codeblock-fence-hidden'
+            live && !active && isOpen ? 'note-codeblock-fence-hidden' : '',
+            live && !active && isClose
+              ? 'note-codeblock-fence-close-hidden'
               : '',
           ]
             .filter(Boolean)

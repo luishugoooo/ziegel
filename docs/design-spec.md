@@ -84,10 +84,10 @@ Overlays depend on the **page mode**, not the UI theme. PDF pages are paper in b
 
 | Color | Dot · Light | Dot · Dark | Overlay · Paper/Sepia (multiply) | Strong (pulse) | Overlay · Night page (normal) |
 |---|---|---|---|---|---|
-| Amber | `oklch(0.76 0.14 75)` | `oklch(0.80 0.13 78)` | `rgba(240, 180, 60, 0.40)` | `rgba(240, 180, 60, 0.70)` | `rgba(235, 179, 83, 0.30)` |
-| Ziegel | `oklch(0.60 0.15 32)` | `oklch(0.70 0.14 32)` | `rgba(226, 104, 84, 0.32)` | `rgba(226, 104, 84, 0.58)` | `rgba(232, 122, 101, 0.30)` |
-| Sage | `oklch(0.64 0.08 140)` | `oklch(0.74 0.08 140)` | `rgba(120, 170, 105, 0.36)` | `rgba(120, 170, 105, 0.62)` | `rgba(144, 184, 136, 0.28)` |
-| Slate | `oklch(0.58 0.07 245)` | `oklch(0.72 0.07 245)` | `rgba(96, 140, 190, 0.34)` | `rgba(96, 140, 190, 0.60)` | `rgba(128, 170, 206, 0.30)` |
+| Amber | `oklch(0.76 0.14 75)` | `oklch(0.80 0.13 78)` | `rgba(240, 180, 60, 0.40)` | `rgba(240, 180, 60, 0.70)` | `rgba(235, 179, 83, 0.24)` |
+| Ziegel | `oklch(0.60 0.15 32)` | `oklch(0.70 0.14 32)` | `rgba(226, 104, 84, 0.32)` | `rgba(226, 104, 84, 0.58)` | `rgba(232, 122, 101, 0.24)` |
+| Sage | `oklch(0.64 0.08 140)` | `oklch(0.74 0.08 140)` | `rgba(120, 170, 105, 0.36)` | `rgba(120, 170, 105, 0.62)` | `rgba(144, 184, 136, 0.24)` |
+| Slate | `oklch(0.58 0.07 245)` | `oklch(0.72 0.07 245)` | `rgba(96, 140, 190, 0.34)` | `rgba(96, 140, 190, 0.60)` | `rgba(128, 170, 206, 0.24)` |
 
 On a white page, multiply gives these results: Amber ≈ `#f9e0b1`, Ziegel ≈ `#f9cfc8`, Sage ≈ `#cfe0c9`, Slate ≈ `#c9d8e9`. Black text stays black, so contrast holds.
 
@@ -107,21 +107,23 @@ On a white page, multiply gives these results: Amber ≈ `#f9e0b1`, Ziegel ≈ `
 /* Page modes (set on the scroll container). Filter the page CANVAS only. Never filter the
    highlight/text layers, or Night mode would invert the overlays too. */
 .pdf-view[data-page-mode="paper"] .pdf-page > canvas { filter: var(--ziegel-page-filter); }
-.pdf-view[data-page-mode="sepia"] .pdf-page > canvas { filter: sepia(0.22) brightness(0.97); }
+.pdf-view[data-page-mode="sepia"] .pdf-page { background: #f2e8d4; }
+.pdf-view[data-page-mode="sepia"] .pdf-page > canvas { filter: sepia(0.28) contrast(0.96); mix-blend-mode: multiply; }
+.pdf-view[data-page-mode="night"] .pdf-page { background: oklch(0.18 0.01 55); }
 .pdf-view[data-page-mode="night"] .pdf-page > canvas { filter: invert(0.88) hue-rotate(180deg) contrast(0.95); }
 .pdf-view[data-page-mode="night"] { --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
 .pdf-view[data-page-mode="night"] .hl-layer { mix-blend-mode: normal; }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="amber"] { --hl-fill: rgba(235,179,83,.30);  --hl-strong: rgba(235,179,83,.55); }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="sage"]  { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); }
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="amber"] { --hl-fill: rgba(235,179,83,.24);  --hl-strong: rgba(235,179,83,.48); }
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.24); --hl-strong: rgba(232,122,101,.48); }
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="sage"]  { --hl-fill: rgba(144,184,136,.24); --hl-strong: rgba(144,184,136,.46); }
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.24); --hl-strong: rgba(128,170,206,.48); }
 .textLayer ::selection { background: var(--ziegel-pdf-selection); }
 
 /* Swatch dot (toolbar, popover, side panel) */
 .hl-dot { width: 14px; height: 14px; border-radius: 999px; background: var(--dot);
           box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
 .dark .hl-dot { box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.14); }
-.hl-dot[data-active] { outline: 2px solid var(--dot); outline-offset: 2px; }
+.hl-dot[data-active] { outline: 1.5px solid var(--dot); outline-offset: 1.5px; }
 
 /* Jump-from-note pulse: two 700ms beats, then settle */
 @keyframes hl-pulse {
@@ -180,7 +182,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | Pane toolbar (PDF, preview) | 32px (`h-8`) |
 | Diagnostics bar | 24px (`h-6`) |
 | Sidebar tabs / toolbar | 34px (`h-8.5`) / 32px (`h-8`) |
-| Sidebar row | 26px (`h-6.5`), indent 12px/level, base padding-left 8px |
+| Sidebar row | 26px (`h-6.5`), indent 16px/level, base padding-left 8px |
 | Menu / command item | 28px (`h-7`); command palette 32px (`h-8`) |
 | Button: default / sm / lg | 28 / 24 / 32px (`h-7` / `h-6` / `h-8`) |
 | Icon button | 24px (`size-6`), 20px compact (`size-5`) |
@@ -248,7 +250,7 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
 
 - `h-9 bg-sidebar border-b border-sidebar-border chrome`, `-webkit-app-region: drag`. Interactive children use `no-drag`.
 - **Left segment** (same width as the sidebar, `border-r border-sidebar-border`):
-  - **Workspace switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the brick mark (16px, `text-ziegel-mark`), the workspace name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent workspaces (`h-7` rows; the active one has a `check`), then a separator, then *New workspace…*, *Open workspace…*, *Settings* `Ctrl ,`.
+  - **Workspace switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the brick mark (20px, `text-ziegel-mark`), the workspace name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent workspaces (`h-7` rows; the active one has a `check`), then a separator, then *New workspace…*, *Open workspace…*, *Settings* `Ctrl ,`.
   - **Sidebar toggle:** `panel-left` icon button, right-aligned in the segment. When the sidebar is collapsed, the segment shrinks to fit the switcher and toggle.
 - **Center:** command trigger `h-6.5 w-full max-w-80 rounded-md border bg-background/60 px-2 text-xs text-muted-foreground`. Placeholder "Search or run a command", with a `kbd` hint on the right (`text-2xs`). It opens the command palette (level 3).
 - **Right:** The OS window controls sit at the edge. For the current linked workspace, show a clickable 6px sync status dot beside them. During sync, replace the dot with a 14px progress ring. Use an indeterminate arc until progress is measurable and respect reduced motion. The tooltip includes the state, completed and total items when known, and the workspace role when available. Clicking the indicator opens Share / Sync workspace.
@@ -268,7 +270,7 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
   - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click equalizes the two adjacent panes.
   - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
 - **Linked pairs:** opening a note from a reader, a page-jump link, or a Typst preview targets the adjacent pane on the right, or the one on the left when the current pane is rightmost. With one pane, split if space permits. If the destination tab is already open elsewhere, reveal it there.
-- **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl Shift P` commands). No illustration and no heading.
+- **Empty pane:** the brick mark at 32px with `opacity-15 dark:opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl Shift P` commands). No illustration and no heading.
 
 ### 4.4 Sidebar
 
@@ -280,10 +282,10 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
   - **Notes** offers new notes and note collections.
   - **Typst** offers new files, templates, folders and imports.
 - **Filtering** uses `/` to focus the current filter from within the sidebar. `Esc` clears the query and returns focus to the selected tab. Sources match title, author, year and citekey in a flat list with collection paths. Notes match standalone note titles. Typst matches file, asset and folder names, showing ancestors of matches and the contents of matching folders.
-- **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 12px)`):
-  - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
+- **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 16px)`):
+  - **Collection:** Show a 12px disclosure chevron for nonempty folders, followed by a muted 14px folder icon and the name. Align file icons with folder icons at the same depth. Omit the chevron space in flat lists. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
   - **Attachments:** Keep one sidebar row per source. Open its primary file by default. When several files are attached, offer *Open attachment* in the context menu and a compact file switcher in the reader toolbar. The inspector lists all files with a star on the primary and a menu on each row. Highlight links retain their original file.
-  - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". Hide the author and year when the sidebar is narrower than 232px. Unfiled sources are listed at root level after collections.
+  - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". Hide the author and year when the sidebar is narrower than 280px. Unfiled sources are listed at root level after collections.
   - **Note** — All Markdown files appear in Notes, organized by note collections. Show `notebook-text` followed by the title. A note can belong to a collection regardless of how it was created.
   - **Typst file:** `file-code-2` (`.typ`) or `image`. Sort all files equally. Show the path in the tooltip and use `font-medium` for the selected file. No badge.
   - States:
@@ -295,9 +297,13 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
 - **Empty tab:** one line `px-3 py-1 text-xs text-muted-foreground`, e.g. "No notes yet ·" followed by an inline `text-ziegel-link` action "New note".
 - No footer, no counts, no badges, no item-type labels.
 
+#### Library table
+
+Keep row actions visible when columns scroll. Fit the default title, author and year columns to the pane before scrolling. Preserve manual column widths. Below 560px, choose the collection in Library filters. Below 480px, show only the filter icon.
+
 ### 4.5 PDF reader
 
-- **Toolbar:** `h-8 px-1.5 flex items-center gap-2 bg-background border-b`. All buttons are ghost `size-6`. Groups are separated by spacing, not dividers.
+- **Toolbar:** `h-8 px-1.5 flex items-center gap-2 bg-background border-b`. All buttons are ghost `size-6`. Use a hairline divider between annotation tools and reader actions.
   - Left: `panel-left` (side panel toggle).
   - Immediately before the page input, `arrow-left` (*Jump back*, `⌘ [` / `Alt ←`) returns to the reading position before the last jump in this PDF. Repeated clicks retrace earlier jumps, consecutive Find steps coalesce, and ordinary scrolling leaves the history unchanged. Disable the button when history is empty.
   - Center: page input `w-10 h-6 text-center text-xs tabular-nums rounded-sm border-input`, followed by `/ 34` (`text-xs text-muted-foreground`). Then zoom: `minus` · `110%` button (`text-xs tabular-nums w-12`; its menu offers Fit width, Fit page, 50–400%) · `plus`.
@@ -309,8 +315,8 @@ Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI 
     - `book-plus` (*Create note from source…*) opens a form with a suggested name and options for a citation and current highlights. The source menu and inspector offer the same action. It creates an ordinary Markdown file once and opens it alongside the reader. Include passages in reading order, skipping ink without a comment. New highlights stay in the reader until the writer chooses to use them.
     - `ellipsis`: Page mode (Paper / Sepia / Night), Rotate, Open externally, Edit metadata.
 - **Find bar** (under the toolbar, `h-8 px-2 border-b gap-1`): input `h-6 w-56`, `3 / 12` (`text-2xs text-muted-foreground tabular-nums`), `chevron-up`, `chevron-down`, `x`.
-- **Side panel** (inside the tab, left side): `w-56 bg-sidebar border-r`. At the top is an icon segmented control `h-7`: `layout-grid` thumbnails, `list-tree` outline, `highlighter` annotations.
-  - **Annotations** opens first. Filter by passage, comment, section, location, and color. Show the matching and total counts.
+- **Side panel** (inside the tab, left side): `w-56 bg-sidebar border-r`. At the top is an icon segmented control `h-7`: annotations, outline, 120px thumbnails and references when available.
+  - **Annotations** opens first. Filter by passage, comment, section, location, and color. Show matching and total counts while a filter is active.
   - List annotations in reading order. Give each row a 3px color bar and place the location above the passage and muted comment. Clamp each text block to four lines. Click to jump to the passage, drag to embed it, or use **Add to note…** on hover or keyboard focus.
 - **Canvas:** `bg-ziegel-canvas`, pages centered, 12px gap, 16px scroll padding. Each page is `bg-ziegel-paper shadow-paper` with the page-mode filter from §2.2. Default page mode is Paper in both themes (dark dims via `--ziegel-page-filter`).
 - **Selection popover** (level 2, appears 80ms after mouseup, anchored to the end of the selection; placed on top with an 8px offset, flips to bottom):
@@ -485,7 +491,7 @@ The popup bundles the shared palette from `@ziegel/ui`. It follows `prefers-colo
 The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides. The canonical paths and viewBox are defined in `@ziegel/ui/brand-mark`. The shared `ZiegelMark.svelte` component and the icon and popup generators consume that definition.
 
 
-- **Sizes:** 16px (titlebar, popup header), 20px (about/onboarding inline), 32px (empty pane, `opacity-10`). Use the same 64-unit viewBox at every size.
+- **Sizes:** 16px (popup header), 20px (desktop titlebar), 24px (about and onboarding), 32px (empty pane). Use the same 64-unit viewBox at every size.
 - **Color:** always `currentColor`, using `text-ziegel-mark` for brand moments and `text-muted-foreground` for watermark use. Never use gradients, outlines, or multi-color fills.
 - **App icon** (1024px): a rounded square with a 225.28px corner radius filled with `#a74430`. The 64-unit mark is scaled by 16 and filled with `#fbf9f5`.
 - **Wordmark:** "Ziegel" in Inter 600, tracking −0.01em, set beside the mark with a gap of 0.4× the mark size. There is no custom logotype.

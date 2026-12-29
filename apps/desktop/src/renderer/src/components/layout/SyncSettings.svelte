@@ -161,7 +161,6 @@
           />
           <Button
             type="submit"
-            size="sm"
             variant="default"
             disabled={busy || !newEmail.trim()}
           >
@@ -169,7 +168,6 @@
           </Button>
           <Button
             type="button"
-            size="sm"
             variant="ghost"
             disabled={busy}
             onclick={() => {
@@ -203,7 +201,6 @@
             />
             <Button
               type="submit"
-              size="sm"
               variant="default"
               disabled={busy || !emailChangeCode.trim()}
             >
@@ -211,7 +208,6 @@
             </Button>
             <Button
               type="button"
-              size="sm"
               variant="ghost"
               disabled={busy}
               onclick={() => {
@@ -245,7 +241,6 @@
         />
         <Button
           type="submit"
-          size="sm"
           variant={nicknameChanged ? 'outline' : 'ghost'}
           disabled={busy || !nicknameChanged}
         >
@@ -269,13 +264,13 @@
     </div>
   {/if}
 
-  {#if workbench.workspace.snapshot}
+  {#if account?.user && workbench.workspace.snapshot}
     <section aria-label="Current workspace sync" class="flex items-center justify-between gap-2 border-t pt-4">
       <span class="text-xs text-muted-foreground" role="status">{statusLabel[status.state]}</span>
       <Button size="sm" variant="outline" onclick={() => {
         onOpenWorkspace();
         syncStore.openWorkspaceSettings();
-      }}>Current workspace sync</Button>
+      }}>Share &amp; sync…</Button>
     </section>
   {/if}
 

@@ -35,17 +35,17 @@
     <Input aria-label={method === 'email' ? 'Email sign-in code' : 'Browser sign-in code'}
       placeholder={method === 'email' ? 'Six-digit email code' : 'Code from browser'}
       inputmode={method === 'email' ? 'numeric' : 'text'} autocomplete="one-time-code"
-      class="w-auto flex-1" bind:value={code} disabled={busy} />
-    <Button type="submit" size="sm" variant="default" disabled={busy || !code.trim()}>Sign in</Button>
-    <Button type="button" size="sm" variant="ghost" disabled={busy} onclick={() => {
+      class="min-w-44 w-auto flex-1" bind:value={code} disabled={busy} />
+    <Button type="submit" variant="default" disabled={busy || !code.trim()}>Sign in</Button>
+    <Button type="button" variant="ghost" disabled={busy} onclick={() => {
       method = undefined;
       code = '';
     }}>Back</Button>
   {:else}
     <Input aria-label="Sync account email" type="email" placeholder="Email address"
-      autocomplete="email" class="w-auto flex-1" bind:value={email} disabled={busy} />
-    <Button type="submit" size="sm" variant="default" disabled={busy || !email.trim()}>Send code</Button>
-    <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => void run(async () => {
+      autocomplete="email" class="min-w-44 w-auto flex-1" bind:value={email} disabled={busy} />
+    <Button type="submit" variant="default" disabled={busy || !email.trim()}>Send code</Button>
+    <Button type="button" variant="outline" disabled={busy} onclick={() => void run(async () => {
       await api.startPasskeySignIn();
       method = 'passkey';
     })}>Use passkey</Button>

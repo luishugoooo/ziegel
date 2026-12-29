@@ -29,10 +29,16 @@
     setupActive?: boolean;
   } = $props();
   let workspace = $derived(setupActive ? undefined : workbench.workspace.snapshot?.workspace.meta);
+  let sidebarOpen = $derived(Boolean(workspace && workbench.layout.sidebarOpen));
   let syncStatus = $derived(syncStore.status);
   let syncLinked = $derived(workspace && syncStatus.workspaceId === workspace.id && syncStatus.remoteWorkspaceId);
   let progress = $derived(workbench.syncProgress);
   let syncing = $derived(syncStatus.state === 'connecting' || syncStatus.state === 'catching-up' || !!progress);
+  let syncProgressRatio = $derived(
+    progress?.total && progress?.completed
+      ? Math.min(1, Math.max(0, progress.completed / progress.total))
+      : null,
+  );
   let syncDotClass = $derived(
     syncStatus.state === 'ready'
       ? 'bg-ziegel-success'
@@ -106,23 +112,33 @@
   );
 </script>
 
-<header class="chrome window-drag flex h-9 shrink-0 items-stretch border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
+<header
+  class={[
+    'chrome window-drag h-9 shrink-0 items-stretch border-b border-sidebar-border bg-sidebar text-sidebar-foreground',
+    sidebarOpen
+      ? 'flex'
+      : 'grid grid-cols-[minmax(0,1fr)_minmax(0,20rem)_minmax(0,1fr)] gap-2',
+  ]}
+>
   <div
     class={[
-      'flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1',
+      'flex min-w-0 items-center gap-0.5 pr-1',
+      sidebarOpen
+        ? 'shrink-0 justify-between border-r border-sidebar-border'
+        : 'justify-self-start',
       isMac ? 'pl-[76px]' : 'pl-1',
     ]}
-    style:width={workspace && workbench.layout.sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
+    style:width={sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
   >
     <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch workspace'} title={workspace?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteWorkspaces(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">
       {#snippet trigger()}
-        <ZiegelMark class="shrink-0" />
+        <ZiegelMark size={20} class="shrink-0" />
         <span class="truncate font-medium">{workspace?.name ?? 'Ziegel'}</span>
         <ChevronDown size={12} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
       {/snippet}
     </DropdownMenu>
     {#if workspace}
-      <Tooltip label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('Shift', 'B')}>
+      <Tooltip side="bottom" label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('Shift', 'B')}>
         {#snippet trigger(props)}
           <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.layout.sidebarOpen} onclick={() => { workbench.layout.sidebarOpen = !workbench.layout.sidebarOpen; }}>
             <PanelLeft size={16} strokeWidth={1.75} />
@@ -131,40 +147,47 @@
       </Tooltip>
     {/if}
   </div>
-  <div class="flex min-w-0 flex-1 items-center justify-center px-4">
+  <div
+    class={[
+      'flex min-w-0 items-center justify-center',
+      sidebarOpen ? 'flex-1 px-4' : 'w-full',
+    ]}
+  >
     {#if !setupActive}
-      <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border bg-background/60 px-2 text-xs font-normal text-muted-foreground" onclick={openPalette}>
+      <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border/80 bg-background/80 px-2 text-xs font-normal text-muted-foreground dark:border-input/80 dark:bg-background/90" onclick={openPalette}>
         <Search size={14} strokeWidth={1.75} class="shrink-0" />
         <span class="truncate">Search or run a command</span>
-        <kbd class="ml-auto text-2xs">{formatShortcut('Shift', 'P')}</kbd>
+        <kbd class="ml-auto shrink-0 whitespace-nowrap text-2xs">{formatShortcut('Shift', 'P')}</kbd>
       </Button>
     {/if}
   </div>
-  {#if syncLinked}
-    <div class="flex shrink-0 items-center px-2">
-      <Tooltip label={syncTooltip}>
-        {#snippet trigger(props)}
-          <Button {...props} size="compact" aria-label={syncTooltip} onclick={openSyncShare}>
-            {#if syncing}
-              <svg
-                aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"
-                fill="none" stroke="currentColor" stroke-width="2"
-                class={['text-primary', !progress?.completed && 'animate-spin motion-reduce:animate-none']}
-              >
-                <circle cx="8" cy="8" r="6" class="opacity-20" />
-                <circle
-                  cx="8" cy="8" r="6" pathLength="100" transform="rotate(-90 8 8)"
-                  stroke-dasharray="100"
-                  stroke-dashoffset={progress?.completed ? 100 - 100 * progress.completed / progress.total : 75}
-                />
-              </svg>
-            {:else}
-              <span class="size-1.5 rounded-full {syncDotClass}"></span>
-            {/if}
-          </Button>
-        {/snippet}
-      </Tooltip>
-    </div>
-  {/if}
-  <div class="window-controls-space shrink-0"></div>
+  <div class="flex shrink-0 items-center justify-self-end">
+    {#if syncLinked}
+      <div class="flex shrink-0 items-center px-2">
+        <Tooltip side="bottom" label={syncTooltip}>
+          {#snippet trigger(props)}
+            <Button {...props} size="compact" aria-label={syncTooltip} onclick={openSyncShare}>
+              {#if syncing}
+                <svg
+                  aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"
+                  fill="none" stroke="currentColor" stroke-width="2"
+                  class={['text-primary', syncProgressRatio === null && 'animate-spin motion-reduce:animate-none']}
+                >
+                  <circle cx="8" cy="8" r="6" class="opacity-20" />
+                  <circle
+                    cx="8" cy="8" r="6" pathLength="100" transform="rotate(-90 8 8)"
+                    stroke-dasharray="100"
+                    stroke-dashoffset={syncProgressRatio !== null ? 100 - 100 * syncProgressRatio : 75}
+                  />
+                </svg>
+              {:else}
+                <span class="size-1.5 rounded-full {syncDotClass}"></span>
+              {/if}
+            </Button>
+          {/snippet}
+        </Tooltip>
+      </div>
+    {/if}
+    <div class="window-controls-space shrink-0"></div>
+  </div>
 </header>

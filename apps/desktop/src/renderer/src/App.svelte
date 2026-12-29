@@ -6,7 +6,7 @@
   import NoteDestinationDialog from './components/notes/NoteDestinationDialog.svelte';
   import ConfirmPromptDialog from './components/layout/ConfirmPromptDialog.svelte';
   import { Tooltip } from 'bits-ui';
-  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
+  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, LayoutTemplate, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
   import { onMount, tick, untrack } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -388,7 +388,7 @@
     ...(workbench.workspace.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
       { label: 'New blank Typst file', icon: FileCode2, action: () => newDocument('typst') },
-      { label: 'New Typst file from template', icon: FileCode2, action: () => openTypstTemplate('') },
+      { label: 'New Typst file from template', icon: LayoutTemplate, action: () => openTypstTemplate('') },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
       { label: 'Copy from another workspace…', icon: Copy, action: () => openAddSource('workspace') },
       ...(activeSource && workbench.sources.canMarkSourceRead ? [{

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceAttachment, SourceHighlight, WorkspaceCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
+  import { ArrowLeft, BookMarked, Check, ChevronRight, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
   import { fromAction } from 'svelte/attachments';
@@ -501,7 +501,7 @@
           pageBaseSizes.set(next, { width: base.width, height: base.height });
         }
         const unit = page.getViewport({ scale: 1, rotation: (page.rotate + currentRotation) % 360 });
-        const thumbWidth = 75;
+        const thumbWidth = 120;
         const thumbScale = thumbWidth / unit.width;
         const thumbHeight = Math.max(1, Math.round(unit.height * thumbScale));
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1510,7 +1510,7 @@
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
   bind:mode bind:findOpen={() => findOpen, setFindOpen} bind:query {source} {attachment} {controller}
   {onOpenSourceInspector} {tracking}
-  findStatus={indexing ? 'Indexing…' : `${matchIndex + 1} / ${matches.length}`}
+  findStatus={indexing ? 'Indexing…' : query.trim() ? `${matchIndex + 1} / ${matches.length}` : ''}
   keepHighlightOnPointerDown={(target) => Boolean(scroll?.contains(target))}
   findCount={matches.length} onFindStep={findNext} onFindInput={resetFindMatch}
   findUnavailable={activeIndex?.isScanned && !indexing && !textPages.some((text) => text.trim()) ? 'Scanned PDF — text search unavailable' : undefined}
@@ -1639,11 +1639,14 @@
     {#if !documentOutline.length}{@render semanticRows(semanticOutline)}{/if}
     {#if !documentOutline.length && !semanticOutline.length}<p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>{/if}
     {#if visuals.length}
-      <details class="mt-1 border-t pt-1">
-        <summary class="cursor-pointer px-2 py-1 text-xs font-medium">Figures &amp; tables</summary>
+      <details class="group/visuals mt-1 border-t pt-1">
+        <summary class="flex cursor-pointer list-none items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={12} strokeWidth={1.75} class="shrink-0 transition-transform duration-150 group-open/visuals:rotate-90" />
+          <span>Figures &amp; tables</span>
+        </summary>
         {#each visuals as visual}
           {const bbox = $derived(visual.item.bboxes?.[0])}
-          <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
+          <div class="flex items-center rounded-sm pr-1 hover:bg-sidebar-accent/60">
             <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : semanticPeek?.showVisual(visual, readerAnchor(event.currentTarget.getBoundingClientRect()))}>
               <span>{visualLabel(visual)}</span>
               {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {labelForPage(bbox.page)}</span>{/if}
@@ -1670,8 +1673,8 @@
             class="block bg-ziegel-paper shadow-paper"
           />
         {:else if defaultViewport}
-          <span class="block bg-ziegel-paper shadow-paper" style:width="75px"
-            style:height="{75 * defaultViewport.height / defaultViewport.width}px" {@attach (node) => observeThumbnail(node, number)}></span>
+          <span class="block bg-ziegel-paper shadow-paper" style:width="120px"
+            style:height="{120 * defaultViewport.height / defaultViewport.width}px" {@attach (node) => observeThumbnail(node, number)}></span>
         {/if}
         <span class="max-w-full truncate" title={labelForPage(number)}>{labelForPage(number)}</span>
       </button>
@@ -1722,7 +1725,7 @@
                 onFindRendered={() => settleMatch(number)} />
             {:else}
               {const size = $derived(placeholderSize(number))}
-              <div class="grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"
+              <div class="pdf-page-placeholder grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"
                 style:width="{size.width}px"
                 style:height="{size.height}px" {@attach (node) => loadNear(node, number)}>
                 {#if page === null}Page unavailable{/if}
@@ -1772,5 +1775,7 @@
   .stroke-indicator { display: block; border-radius: 999px; background: var(--dot); transform: rotate(-28deg); }
   .stroke-indicator[data-style="highlighter"] { width: 12px; height: 5px; opacity: 0.6; }
   .stroke-indicator[data-style="pen"] { width: 12px; height: 2px; opacity: 0.95; }
+  .pdf-view[data-page-mode="sepia"] .pdf-page-placeholder { background: #f2e8d4; }
   .pdf-view[data-page-mode="night"] { --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
+  .pdf-view[data-page-mode="night"] .pdf-page-placeholder { background: oklch(0.18 0.01 55); }
 </style>

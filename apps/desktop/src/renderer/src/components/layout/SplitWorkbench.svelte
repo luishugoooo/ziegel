@@ -196,7 +196,7 @@
 {#snippet emptyPane()}
   <div class="grid h-full place-items-center">
     <div class="grid justify-items-center gap-4 text-xs text-muted-foreground">
-      <ZiegelMark size={32} class="text-muted-foreground opacity-10" />
+      <ZiegelMark size={32} class="text-muted-foreground opacity-15 dark:opacity-10" />
       <div class="grid grid-cols-[auto_auto] gap-x-3 gap-y-1">
         <span>Open</span><kbd class="text-2xs">{formatShortcut('P')}</kbd>
         <span>New note</span><kbd class="text-2xs">{formatShortcut('N')}</kbd>
@@ -228,7 +228,7 @@
         aria-valuemax={aria.max}
         aria-valuenow={aria.now}
         style:grid-column={splitterColumn(index)}
-        class="group relative z-10 row-span-2 row-start-1 cursor-col-resize bg-border outline-none before:absolute before:inset-y-0 before:-inset-x-[3px] after:pointer-events-none after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-primary/60 after:opacity-0 after:transition-opacity after:duration-100 motion-reduce:after:transition-none hover:after:opacity-100 hover:after:delay-150 focus-visible:after:opacity-100 data-[resizing=true]:after:opacity-100"
+        class="group relative z-10 row-span-2 row-start-1 cursor-col-resize bg-border outline-none before:absolute before:inset-y-0 before:-inset-x-[3px] after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:bg-primary/60 after:opacity-0 after:transition-opacity after:duration-100 motion-reduce:after:transition-none hover:after:opacity-100 hover:after:delay-150 focus-visible:after:opacity-100 data-[resizing=true]:after:opacity-100"
         data-resizing={resizingSplitter === index}
         onpointerdown={(event) => startResize(event, index)}
         onpointermove={moveResize}

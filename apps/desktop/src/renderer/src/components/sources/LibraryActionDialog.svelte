@@ -78,32 +78,37 @@
   {busy}
 >
   {#if kind === 'delete'}
-    <p>
+    <p class="text-sm text-muted-foreground">
       This will also delete the selected highlights and any files used only by the selected sources. Links in
       notes will remain.
     </p>
   {:else if kind === 'add' || kind === 'remove'}
-    <Select label="Choose collection" options={collections} bind:value disabled={!collections.length} />
-    {#if !collections.length}<p class="text-muted-foreground">No available collections</p>{/if}
+    {#if collections.length}
+      <Select label="Choose collection" options={collections} bind:value />
+    {:else}
+      <p class="text-xs text-muted-foreground">No available collections</p>
+    {/if}
   {:else if kind === 'manage' || kind === 'untag'}
-    <Select
-      label="Choose tag"
-      options={tags.map((t) => ({ value: t, label: t }))}
-      bind:value={
-        () => (kind === 'manage' ? tag : value),
-        (v) => {
-          if (kind === 'manage') {
-            tag = v;
-            value = '';
-            removing = false;
-          } else value = v;
+    {#if tags.length}
+      <Select
+        label="Choose tag"
+        options={tags.map((t) => ({ value: t, label: t }))}
+        bind:value={
+          () => (kind === 'manage' ? tag : value),
+          (v) => {
+            if (kind === 'manage') {
+              tag = v;
+              value = '';
+              removing = false;
+            } else value = v;
+          }
         }
-      }
-      disabled={!tags.length}
-    />
-    {#if !tags.length}<p class="text-muted-foreground">No tags available</p>{/if}
+      />
+    {:else}
+      <p class="text-xs text-muted-foreground">No tags available</p>
+    {/if}
     {#if kind === 'manage' && tag}
-      {#if removing}<p>
+      {#if removing}<p class="text-sm text-muted-foreground">
           Remove “{tag}” from {affected}
           {affected === 1 ? 'source' : 'sources'} across the workspace?
         </p>
@@ -123,7 +128,7 @@
       >
         Remove everywhere…
       </Button>{/if}
-    <Button onclick={close}>Cancel</Button>
+    <Button variant="outline" onclick={close}>Cancel</Button>
     <Button
       variant={kind === 'delete' || removing ? 'destructive' : 'default'}
       disabled={busy || (kind !== 'delete' && !removing && (!value.trim() || value.trim() === tag))}

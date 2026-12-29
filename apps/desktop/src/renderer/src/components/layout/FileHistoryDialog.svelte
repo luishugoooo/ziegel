@@ -10,6 +10,7 @@
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
 
   interface Props {
     open?: boolean;
@@ -31,13 +32,6 @@
   let preview = $state.raw<FileHistoryPreview | null>(null);
   let loadRequest = 0;
   let previewRequest = 0;
-
-  function viewModeClass(mode: ViewMode) {
-    return [
-      'rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40',
-      viewMode === mode ? 'bg-background text-foreground font-medium' : 'text-muted-foreground',
-    ];
-  }
 
   function cloneFrontiers(
     frontiers: readonly FileRevisionFrontier[],
@@ -62,6 +56,18 @@
       : null,
   );
   let isCurrentSelected = $derived(selectedIndex === 0);
+  let viewModeOptions = $derived<ReadonlyArray<{ value: ViewMode; label: string }>>(
+    !isCurrentSelected && selectedRevision
+      ? [
+          { value: 'diff', label: 'Diff' },
+          { value: 'vs-current', label: 'Vs current' },
+          { value: 'raw', label: 'Raw' },
+        ]
+      : [
+          { value: 'diff', label: 'Diff' },
+          { value: 'raw', label: 'Raw' },
+        ],
+  );
   let isReadOnly = $derived(
     readOnly || !syncStore.status.remoteWorkspaceId || isSyncReadOnly(syncStore.status),
   );
@@ -205,9 +211,9 @@
       <h2 class="truncate text-base font-semibold">History · {fileLabel || 'File'}</h2>
     </header>
 
-    <div class="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[208px_1fr]">
+    <div class="flex min-h-0 flex-1 flex-col md:grid md:grid-cols-[208px_1fr]">
       <div
-        class="chrome flex min-h-0 flex-col gap-0.5 overflow-y-auto border-b border-sidebar-border bg-sidebar p-1.5 md:border-r md:border-b-0"
+        class="chrome flex max-h-36 shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-sidebar-border bg-sidebar p-1.5 md:max-h-none md:min-h-0 md:border-r md:border-b-0"
         role="listbox"
         aria-label="File revisions"
       >
@@ -250,42 +256,13 @@
         {/if}
       </div>
 
-      <div class="flex min-h-0 min-w-0 flex-col bg-background">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <div class="chrome flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5">
-          <div class="flex items-center gap-0.5 rounded-md bg-muted p-0.5 text-xs">
-            <button
-              type="button"
-              class={viewModeClass('diff')}
-              aria-pressed={viewMode === 'diff'}
-              onclick={() => {
-                viewMode = 'diff';
-              }}
-            >
-              Diff
-            </button>
-            {#if !isCurrentSelected && selectedRevision}
-              <button
-                type="button"
-                class={viewModeClass('vs-current')}
-                aria-pressed={viewMode === 'vs-current'}
-                onclick={() => {
-                  viewMode = 'vs-current';
-                }}
-              >
-                Vs current
-              </button>
-            {/if}
-            <button
-              type="button"
-              class={viewModeClass('raw')}
-              aria-pressed={viewMode === 'raw'}
-              onclick={() => {
-                viewMode = 'raw';
-              }}
-            >
-              Raw
-            </button>
-          </div>
+          <SegmentedControl
+            label="History view mode"
+            options={viewModeOptions}
+            bind:value={viewMode}
+          />
 
           <div class="flex items-center gap-2">
             {#if isReadOnly}

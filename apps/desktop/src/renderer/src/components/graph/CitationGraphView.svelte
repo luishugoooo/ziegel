@@ -489,7 +489,7 @@
 </script>
 
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 text-xs">
+  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-0.5 text-xs">
     {#if collections.length}
       <Select
         label="Filter by collection"
@@ -627,7 +627,7 @@
                   'mt-1 size-2 shrink-0 rounded-full',
                   item.node.kind === 'workspace'
                     ? 'bg-foreground'
-                    : 'border border-dashed border-muted-foreground bg-background',
+                    : 'border border-muted-foreground/70 bg-transparent',
                 )}
               ></span>
               <span class="min-w-0 flex-1">
@@ -658,7 +658,7 @@
         </div>
       {:else if !layout.nodes.length}
         <div class="grid h-full place-content-center px-6 text-center text-xs text-muted-foreground">
-          <p>No papers match the current filter.</p>
+          <p>{!workbench.workspace.sources.length ? 'No sources yet' : 'No papers match the current filter.'}</p>
         </div>
       {:else}
         <canvas
@@ -731,10 +731,11 @@
               <Button
                 size="sm"
                 variant="outline"
+                title="Expand online via OpenAlex"
                 disabled={enriching}
                 onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'workspace' ? selectedNode.sourceId : undefined })}
               >
-                <Globe size={12} strokeWidth={1.75} /> Expand online
+                <Globe size={12} strokeWidth={1.75} /> Expand
               </Button>
             {:else}
               {const ext = $derived(selectedNode)}
@@ -796,7 +797,7 @@
                               {ctx.page ? `p. ${ctx.page}` : 'Open PDF'}{ctx.section ? ` · ${ctx.section}` : ''}
                             </span>
                             {#if ctx.paragraphText}
-                              <span class="mt-0.5 line-clamp-2 block text-muted-foreground">{ctx.paragraphText}</span>
+                              <span class="mt-0.5 line-clamp-2 text-muted-foreground">{ctx.paragraphText}</span>
                             {/if}
                           </button>
                         {/each}
@@ -828,7 +829,7 @@
                         'size-1.5 shrink-0 rounded-full',
                         paper.kind === 'workspace'
                           ? 'bg-foreground'
-                          : 'border border-dashed border-muted-foreground',
+                          : 'border border-muted-foreground/70 bg-transparent',
                       )}
                     ></span>
                     <span class="truncate text-ziegel-link">{paper.title}</span>

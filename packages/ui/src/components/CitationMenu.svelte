@@ -221,7 +221,7 @@
   }
   .footer {
     border-top: 1px solid var(--border);
-    padding: 4px 6px;
+    padding: 6px;
   }
   .actions {
     display: flex;
@@ -254,11 +254,17 @@
   }
 
   kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.125rem;
+    min-width: 1.125rem;
     padding: 0 0.25rem;
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--popover);
     color: var(--muted-foreground);
     font-size: 0.6875rem;
+    line-height: 1;
   }
 </style>

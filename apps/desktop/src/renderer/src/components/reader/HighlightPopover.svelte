@@ -1,7 +1,7 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import { canEmbedHighlight } from '@ziegel/shared';
-  import { BookPlus, Copy, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
+  import { BookPlus, ChevronRight, Copy, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
   import { type Snippet, tick } from 'svelte';
   import { annotationParts, commentLinkCompletion, dragHighlight } from '@ziegel/editor/markdown';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -50,7 +50,7 @@
 {#if popup}
   <div
     class={[
-      'absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover',
+      'absolute z-30 overflow-auto rounded-lg border bg-popover p-1.5 shadow-popover',
       controller.composer || details ? 'w-72' : 'w-max',
     ]}
     bind:offsetWidth={popupWidth}
@@ -67,7 +67,7 @@
     {#if controller.composer}
       <textarea
         {@attach focusComment}
-        class="block min-h-10 max-h-40 w-full resize-none bg-transparent px-1 py-0.5 text-sm outline-none [field-sizing:content]"
+        class="block min-h-10 max-h-40 w-full resize-none bg-transparent px-1 py-0.5 text-xs outline-none [field-sizing:content]"
         placeholder="Add a comment…"
         aria-label="Highlight comment"
         bind:value={controller.annotation}
@@ -90,30 +90,33 @@
         <button type="button" class="rounded-sm px-2 py-1 text-xs hover:bg-accent" disabled={controller.busy} onclick={controller.saveComment}>Save</button>
       </div>
     {:else}
-      <div class="flex h-6 items-center gap-0.5">
-        <Swatches color={highlight?.color} disabled={controller.busy} choose={(color) => void controller.save(color)} />
-        <span class="mx-0.5 h-4 w-px bg-border"></span>
-        {#if !highlight?.annotation?.trim()}
-          <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
-        {/if}
-        {#if highlight?.author?.name}
-          <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={highlight.author.name}>{highlight.author.name}</span>
-        {/if}
-        {@render actions?.()}
-        {#if highlight && embeddable}
-          <button type="button" class={icon} title="Copy highlight or drag to a note" aria-label="Copy highlight" draggable="true"
-            ondragstart={(event) => dragHighlight(event, highlight)}
-            onclick={() => void controller.copy(highlight)}><Copy size={14} /></button>
-        {:else if !highlight}
-          <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(popup?.selection?.text ?? '')}><Copy size={14} /></button>
-        {/if}
-        <button type="button" class={icon} title="Copy APA citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
-        {#if highlight}
-          {#if embeddable}
-            <button type="button" class={icon} title="Add to note…" aria-label="Add to note…" onclick={() => { modals.addHighlightToNote(highlight); controller.dismiss(); }}><BookPlus size={14} /></button>
+      <div class="flex h-6 items-center justify-between gap-2">
+        <div class="flex items-center gap-0.5">
+          <Swatches color={highlight?.color} disabled={controller.busy} choose={(color) => void controller.save(color)} />
+        </div>
+        <div class="flex items-center gap-0.5">
+          {#if !highlight?.annotation?.trim()}
+            <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
           {/if}
-          <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={controller.busy} onclick={() => void controller.remove()}><Trash2 size={14} /></button>
-        {/if}
+          {#if highlight?.author?.name}
+            <span class="max-w-20 truncate px-1 text-2xs text-muted-foreground" title={highlight.author.name}>{highlight.author.name}</span>
+          {/if}
+          {@render actions?.()}
+          {#if highlight && embeddable}
+            <button type="button" class={icon} title="Copy highlight or drag to a note" aria-label="Copy highlight" draggable="true"
+              ondragstart={(event) => dragHighlight(event, highlight)}
+              onclick={() => void controller.copy(highlight)}><Copy size={14} /></button>
+          {:else if !highlight}
+            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(popup?.selection?.text ?? '')}><Copy size={14} /></button>
+          {/if}
+          <button type="button" class={icon} title="Copy APA citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
+          {#if highlight}
+            {#if embeddable}
+              <button type="button" class={icon} title="Add to note…" aria-label="Add to note…" onclick={() => { modals.addHighlightToNote(highlight); controller.dismiss(); }}><BookPlus size={14} /></button>
+            {/if}
+            <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={controller.busy} onclick={() => void controller.remove()}><Trash2 size={14} /></button>
+          {/if}
+        </div>
       </div>
       {#if highlight?.annotation?.trim()}
         <div
@@ -121,7 +124,7 @@
           aria-label="Edit comment"
           aria-readonly="true"
           tabindex="0"
-          class="mt-1 max-h-32 max-w-72 cursor-text overflow-auto border-t px-1 pt-1 text-xs whitespace-pre-wrap text-muted-foreground hover:text-foreground"
+          class="mt-1.5 max-h-32 max-w-72 cursor-text overflow-auto border-t px-1 pt-1.5 text-xs whitespace-pre-wrap text-muted-foreground hover:text-foreground"
           onclick={editAt}
           onkeydown={(event) => {
             if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return;
@@ -144,12 +147,15 @@
       {/if}
       {#if highlight && uses?.size}
         {#key highlight.id}
-          <details class="mt-1 max-w-72 border-t text-xs">
-            <summary class="cursor-pointer px-1 pt-1 text-muted-foreground hover:text-foreground">Used in {uses.size} {uses.size === 1 ? 'note' : 'notes'}</summary>
-            <div class="mt-1 max-h-36 overflow-auto">
+          <details class="group/uses mt-1.5 max-w-72 border-t pt-1 text-xs">
+            <summary class="flex cursor-pointer list-none items-center gap-1 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent/60 hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <ChevronRight size={12} strokeWidth={1.75} class="shrink-0 transition-transform duration-150 group-open/uses:rotate-90" />
+              <span>Used in {uses.size} {uses.size === 1 ? 'note' : 'notes'}</span>
+            </summary>
+            <div class="mt-0.5 max-h-36 overflow-auto pb-0.5">
               {#each uses as [note, count] (note.path)}
                 {#each Array(count) as _, occurrence (occurrence)}
-                  <button type="button" class="flex w-full gap-1 rounded-sm px-1 py-1 text-left hover:bg-accent" title={note.path}
+                  <button type="button" class="flex w-full gap-1 rounded-sm px-1.5 py-1 text-left hover:bg-accent" title={note.path}
                     onclick={() => {
                       workbench.openNoteAtHighlight(note.path, highlight.id, occurrence, 'sibling');
                       controller.dismiss();
