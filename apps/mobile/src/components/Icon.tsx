@@ -7,6 +7,7 @@ export type IconName =
   | 'chevron.left'
   | 'chevron.right'
   | 'chevron.down'
+  | 'at'
   | 'sidebar.left'
   | 'book'
   | 'book.closed'
@@ -41,6 +42,7 @@ const fallbackGlyphs: Record<IconName, string> = {
   'chevron.left': '‹',
   'chevron.right': '›',
   'chevron.down': '▾',
+  at: '@',
   'sidebar.left': '◧',
   book: '📖',
   'book.closed': '📕',
