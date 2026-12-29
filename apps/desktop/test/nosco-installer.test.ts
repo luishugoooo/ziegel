@@ -122,7 +122,7 @@ describe('NoscoInstaller', () => {
       'win32/x64',
       'win32/arm64',
     ];
-    expect(DEFAULT_NOSCO_MANIFEST.noscoVersion).toBe('v0.4.1');
+    expect(DEFAULT_NOSCO_MANIFEST.noscoVersion).toBe('v0.4.2');
     expect(DEFAULT_NOSCO_MANIFEST.noscoModelsVersion).toBe('grobid-0.9.1');
     for (const key of platforms) {
       const noscoAsset = DEFAULT_NOSCO_MANIFEST.nosco[key];
@@ -142,8 +142,8 @@ describe('NoscoInstaller', () => {
       platform: 'linux',
       arch: 'x64',
     });
-    expect(manager.getDownloadBytes()).toBe(2934039 + 9825863);
-    expect(manager.getDownloadBytes({ modelsOnly: true })).toBe(9825863);
+    expect(manager.getDownloadBytes()).toBe(3134963 + 9825580);
+    expect(manager.getDownloadBytes({ modelsOnly: true })).toBe(9825580);
   });
 
   test('rejects SHA-256 mismatch and removes temporary staging files', async () => {
@@ -417,7 +417,7 @@ describe('NoscoInstaller', () => {
   test('detects models-only updates when the Nosco binary version is unchanged', async () => {
     const key = `${process.platform}/${process.arch}`;
     const noscoBinArchive = await createTarGz('nosco-same-bin', {
-      nosco: makeFakeNoscoScript('nosco 0.4.1'),
+      nosco: makeFakeNoscoScript('nosco 0.4.2'),
     });
     const modelsV1 = await createTarGz('nosco-models-grobid-0.9.1', {
       'header.gcrf': 'header-v1',
@@ -498,7 +498,7 @@ describe('NoscoInstaller', () => {
   test('aborts stalled fetch or stream downloads on timeout without wedging inFlight', async () => {
     const key = `${process.platform}/${process.arch}`;
     const noscoArchive = await createTarGz('nosco-timeout', {
-      nosco: makeFakeNoscoScript('nosco 0.4.1'),
+      nosco: makeFakeNoscoScript('nosco 0.4.2'),
     });
     const modelsArchive = await createFullNoscoModelsArchive();
     const manifest: NoscoManifest = {

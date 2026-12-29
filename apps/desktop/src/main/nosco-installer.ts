@@ -21,7 +21,7 @@ import { isMissing } from './workspace-files';
 
 const exec = promisify(execFile);
 
-export const NOSCO_VERSION = 'v0.4.1';
+export const NOSCO_VERSION = 'v0.4.2';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.ziegel-toolchain.json';
@@ -85,39 +85,39 @@ export const DEFAULT_NOSCO_MANIFEST: NoscoManifest = {
   nosco: {
     'darwin/arm64': asset(
       'nosco-aarch64-apple-darwin.tar.gz',
-      '011a6193fffcd93fe5f447045641fac0015d740b310a3dc49b6a15f0b31498ed',
-      2528612,
+      '4bacd28296e4bf297dfa6af0512a2659ed8b5dfddde336fb32aeb32d5bceb3ec',
+      2552401,
     ),
     'darwin/x64': asset(
       'nosco-x86_64-apple-darwin.tar.gz',
-      '29fbcfa33c3e9de6974627b22fcff1099a5eb3a8d55a3fa7e9bd416175fa348e',
-      2804515,
+      'cfd3aaac3e945d8265b5dfce0266629316c43ec3879d4e35bd5cf69e56e636ce',
+      2829379,
     ),
     'linux/x64': asset(
       'nosco-x86_64-unknown-linux-musl.tar.gz',
-      '9568158a79243fbf4734aac6f7c3b967aa6d35c77cca63375b106796fc31dd3e',
-      2934039,
+      'e6b73a045fe6545a573e4609d9585d5f46a2e1dd0f8a67ba1b9d7f1871ee470b',
+      3134963,
     ),
     'linux/arm64': asset(
       'nosco-aarch64-unknown-linux-musl.tar.gz',
-      '09d80a235a5d05106db38d055bcda6af14dbc68d8496a3349207b21c733f96a7',
-      2725330,
+      '869cb4ed11660964b4ff1fad508da7f14560a798a72707ea11934291c83d4975',
+      2921650,
     ),
     'win32/x64': asset(
       'nosco-x86_64-pc-windows-msvc.zip',
-      '08d24b75ae5b56a3619aa729e628ab165a6577f5047bdf13c62ec02ca5e13dcc',
-      2766190,
+      '44aede2fb6e28163fab8efa18d4e5c10e8a869d830189865f226312e4b8a9766',
+      2791918,
     ),
     'win32/arm64': asset(
       'nosco-aarch64-pc-windows-msvc.zip',
-      'c7bf3bbba3fd9e39ef6aa4d8ef163282a2e0b337c3a4f35eae0cd8842e1dfcfd',
-      2569347,
+      '547d4d6f81703183b0a7bd45a7535e7997cbe27cec76adff406820903362b29c',
+      2592301,
     ),
   },
   noscoModels: asset(
     'nosco-models-grobid-0.9.1.tar.gz',
-    '38f2712d3b7ec27da3233df946611b4e43ee1027c02bba1dd75637e1b0aad2bb',
-    9825863,
+    'ebb0dbb87762cb827fe2c23cc47b314326ffcecb8a28f344606c52d6303b4a18',
+    9825580,
   ),
 };
 
