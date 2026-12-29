@@ -21,7 +21,7 @@ public final class ZiegelCanvasModule: Module {
       }
     }.runOnQueue(.main)
 
-    View(ZiegelCanvasView.self) {
+    View(ZiegelCanvasView.self) { [weak self] in
       Events("onReady", "onLocalOps", "onHistoryChange", "onItemAction", "onError")
 
       Prop("docId") { (_: ZiegelCanvasView, _: String) in }

@@ -12,7 +12,13 @@ export async function pdfSource(
   signal: AbortSignal,
   fail: (reason: unknown) => void,
 ) {
-  const size = await callHostRpc<number>('ensure', workspace, hash, 'pdf');
+  const size = await callHostRpc<number>(
+    'ensure',
+    signal,
+    workspace,
+    hash,
+    'pdf',
+  );
   signal.throwIfAborted();
   let stopped = false;
   async function read(begin: number, end: number) {
@@ -22,7 +28,7 @@ export async function pdfSource(
       if (stopped) throw new Error('Reader closed');
       const length = Math.min(chunkSize, end - offset);
       const bytes = toByteArray(
-        await callHostRpc<string>('chunk', hash, offset, 'pdf', length),
+        await callHostRpc<string>('chunk', signal, hash, offset, 'pdf', length),
       );
       if (bytes.length !== length) throw new Error('Incomplete PDF range.');
       data.set(bytes, offset - begin);

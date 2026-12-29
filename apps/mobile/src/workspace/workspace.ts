@@ -375,6 +375,7 @@ export class Workspace {
   }
   private refresh() {
     this.projection = projectMetadata(this.meta);
+    this.cachedNotes = undefined;
     const images = new Map<string, string>();
     for (const entry of this.projection.entries) {
       if (entry.kind === 'blob' && entry.path.startsWith('notes/assets/'))
@@ -412,15 +413,16 @@ export class Workspace {
     void this.fetchPins();
     this.changed();
   }
+  private cachedNotes?: WorkspaceProjection['entries'];
   get noteEntries() {
-    return (
-      this.projection?.entries.filter(
-        (e) =>
-          e.kind === 'text' &&
-          e.path.startsWith('notes/') &&
-          e.path.endsWith('.md'),
-      ) ?? []
+    if (!this.projection) return [];
+    this.cachedNotes ??= this.projection.entries.filter(
+      (e) =>
+        e.kind === 'text' &&
+        e.path.startsWith('notes/') &&
+        e.path.toLowerCase().endsWith('.md'),
     );
+    return this.cachedNotes;
   }
   get canvasEntries() {
     return (
@@ -449,13 +451,13 @@ export class Workspace {
       : this.noteTitle(entry);
   }
   noteTitle({ docId, name }: ManifestEntry) {
-    return this.noteHeaders.get(docId)?.title || name.replace(/\.md$/, '');
+    return this.noteHeaders.get(docId)?.title || name.replace(/\.md$/i, '');
   }
   get noteSummaries() {
     this.summaries ??= this.noteEntries.map((entry) => {
       const { docId, name, path } = entry;
       return {
-        name: name.replace(/\.md$/, ''),
+        name: name.replace(/\.md$/i, ''),
         path,
         title: this.noteTitle(entry),
         linkId: this.noteHeaders.get(docId)?.linkId,

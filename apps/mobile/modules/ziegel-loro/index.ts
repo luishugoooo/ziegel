@@ -1,3 +1,4 @@
+import { fromByteArray } from 'base64-js';
 import { requireNativeModule } from 'expo';
 
 export type PeerID = `${number}`;
@@ -18,7 +19,7 @@ export type ContainerTreeNode =
   | { type: 'Value'; value: unknown };
 
 interface EncodedValue {
-  k: 'u' | 'j' | 'b' | 'm' | 't' | 'tr';
+  k: 'u' | 'j' | 'b' | 'm' | 't' | 'tr' | 'array' | 'object' | 'number';
   v?: unknown;
 }
 
@@ -41,7 +42,7 @@ interface NativeLoroMapHandle {
   size(): number;
   entries(): Array<[string, EncodedValue]>;
   values(): EncodedValue[];
-  toJsonString(): string;
+  deepValue(): EncodedValue;
   ensureMergeableMap(key: string): NativeLoroMapHandle;
   free(): void;
 }
@@ -106,6 +107,17 @@ function decodeValue(encoded: EncodedValue): unknown {
       return encoded.v instanceof Uint8Array
         ? encoded.v
         : new Uint8Array(encoded.v as ArrayBufferLike);
+    case 'number':
+      return encoded.v;
+    case 'array':
+      return (encoded.v as EncodedValue[]).map(decodeValue);
+    case 'object':
+      return Object.fromEntries(
+        (encoded.v as [string, EncodedValue][]).map(([key, value]) => [
+          key,
+          decodeValue(value),
+        ]),
+      );
     case 'm':
       return new LoroMap(encoded.v as NativeLoroMapHandle);
     case 't':
@@ -174,17 +186,16 @@ export class LoroMap {
       this._native.setBytes(key, value);
       return;
     }
-    if (ArrayBuffer.isView(value)) {
-      this._native.setBytes(
-        key,
-        new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
-      );
-      return;
-    }
-    this._native.setJson(
-      key,
-      JSON.stringify(value === undefined ? null : value),
-    );
+    // Keep nested binary and non-finite numbers distinct from literal strings
+    // on the JSON bridge. JsonInput in Swift removes the leading NUL escape.
+    const json = JSON.stringify(value, (_key, item) => {
+      if (item instanceof Uint8Array) return `\0b${fromByteArray(item)}`;
+      if (typeof item === 'number' && !Number.isFinite(item))
+        return `\0${String(item)}`;
+      if (typeof item === 'string' && item.startsWith('\0')) return `\0${item}`;
+      return item === undefined ? null : item;
+    });
+    this._native.setJson(key, json);
   }
 
   delete(key: string): void {
@@ -214,7 +225,7 @@ export class LoroMap {
   }
 
   toJSON(): Record<string, unknown> {
-    return JSON.parse(this._native.toJsonString()) as Record<string, unknown>;
+    return decodeValue(this._native.deepValue()) as Record<string, unknown>;
   }
 
   ensureMergeableMap(key: string): LoroMap {

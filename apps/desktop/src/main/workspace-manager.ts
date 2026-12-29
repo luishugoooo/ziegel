@@ -120,6 +120,7 @@ import {
   mapWithConcurrency,
   now,
   type OpenWorkspace,
+  readIfPresent,
   requiredName,
   sortedUniqueIds,
   type WorkspaceCommands,
@@ -218,7 +219,7 @@ type PendingBrowserJob = {
 
 export class WorkspaceManager {
   private active?: OpenWorkspace;
-  private stopTypstWatcher?: () => void;
+  private stopLocalWatcher?: () => void;
   private externalWatcherManaged = false;
   private activating = false;
   private publishedTypstEntries?: TypstEntries;
@@ -458,9 +459,9 @@ export class WorkspaceManager {
     if (this.externalWatcherManaged === managed) return;
     this.externalWatcherManaged = managed;
     if (managed) {
-      this.stopTypstWatcher?.();
+      this.stopLocalWatcher?.();
     } else if (this.active && !this.activating) {
-      this.watchTypstWorkspace(this.active);
+      this.watchLocalWorkspace(this.active);
     }
   }
 
@@ -673,8 +674,8 @@ export class WorkspaceManager {
     };
   }
 
-  private watchTypstWorkspace(workspace: OpenWorkspace) {
-    this.stopTypstWatcher?.();
+  private watchLocalWorkspace(workspace: OpenWorkspace) {
+    this.stopLocalWatcher?.();
     // The parent watch also detects a missing or restored Typst directory.
     const watcher = watch(workspace.path, {
       followSymlinks: false,
@@ -685,7 +686,10 @@ export class WorkspaceManager {
         if (!child) return false;
         const parts = child.split(sep);
         return (
-          parts[0] !== 'typst' ||
+          (parts[0] !== 'typst' && parts[0] !== 'notes') ||
+          (parts[0] === 'notes' &&
+            stats?.isFile() &&
+            extname(child).toLowerCase() !== '.zcanvas') ||
           parts.some((part) => part.startsWith('.ziegel-')) ||
           stats?.isSymbolicLink() === true
         );
@@ -693,17 +697,18 @@ export class WorkspaceManager {
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let paths = new Set<string>();
+    let canvases = new Set<string>();
     let scanTree = false;
     let refreshing = false;
     const stop = () => {
       clearTimeout(timer);
-      this.stopTypstWatcher = undefined;
+      this.stopLocalWatcher = undefined;
       void watcher.close().catch(console.warn);
     };
-    this.stopTypstWatcher = stop;
+    this.stopLocalWatcher = stop;
 
     const scheduleRefresh = () => {
-      if (refreshing || this.stopTypstWatcher !== stop) return;
+      if (refreshing || this.stopLocalWatcher !== stop) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
         refreshing = true;
@@ -711,7 +716,7 @@ export class WorkspaceManager {
           .catch(console.warn)
           .finally(() => {
             refreshing = false;
-            if (scanTree || paths.size) scheduleRefresh();
+            if (scanTree || paths.size || canvases.size) scheduleRefresh();
           });
       }, 75);
       timer.unref();
@@ -722,15 +727,61 @@ export class WorkspaceManager {
       paths = new Set();
       const fullScan = scanTree;
       scanTree = false;
+      const canvasBatch = canvases;
+      canvases = new Set();
+      if (!this.wantsWorkspaceUpdates) return;
+      if (canvasBatch.size) {
+        await this.run(async () => {
+          if (this.stopLocalWatcher !== stop || this.active !== workspace)
+            return;
+          const mutations: WorkspaceMutationPayload[] = [];
+          for (const path of canvasBatch) {
+            try {
+              const absolute = await workspacePath(
+                workspace.path,
+                path,
+                'canvas',
+              );
+              const cached = this.notes.cached(workspace, path);
+              const info = await fileInfo(absolute);
+              if (info && info.mtime.toISOString() === cached?.updatedAt)
+                continue;
+              const content = info ? await readIfPresent(absolute) : undefined;
+              if (content !== undefined)
+                mutations.push({
+                  type: 'note:written',
+                  path,
+                  content,
+                  created: !cached,
+                });
+              else if (cached) mutations.push({ type: 'note:deleted', path });
+            } catch (error) {
+              console.warn('Ziegel could not refresh canvas:', error);
+            }
+          }
+          if (!mutations.length || this.stopLocalWatcher !== stop) return;
+          await this.publishCommit(workspace, mutations, {
+            upsertedSources: [],
+            deletedSourceIds: [],
+            metadataChanged: false,
+          });
+          for (const mutation of mutations) {
+            if (mutation.type === 'note:written')
+              this.notifyNote(workspace, mutation.path, mutation.content);
+            if (mutation.type === 'note:deleted')
+              this.notifyNote(workspace, mutation.path, null);
+          }
+        });
+      }
       const previous = this.publishedTypstEntries;
-      if (!this.wantsWorkspaceUpdates || (!fullScan && !batch.size)) return;
+      if (!fullScan && !batch.size) return;
       const entries =
         fullScan || !previous
           ? await this.typst.entries(workspace)
           : await this.typst.refreshFiles(workspace, previous, batch);
       if (previous === entries || isDeepStrictEqual(previous, entries)) return;
       await this.run(async () => {
-        if (this.stopTypstWatcher !== stop || !this.wantsWorkspaceUpdates)
+        if (this.stopLocalWatcher !== stop || !this.wantsWorkspaceUpdates)
           return;
         if (this.publishedTypstEntries !== previous) {
           // A workspace command published newer state while the scan was running.
@@ -753,13 +804,29 @@ export class WorkspaceManager {
 
     watcher.on('all', (event, path) => {
       const child = relative(workspace.path, path).split(sep).join('/');
-      if (event === 'addDir' || event === 'unlinkDir' || child === 'typst')
+      if (child === 'notes' || child.startsWith('notes/')) {
+        if (extname(child).toLowerCase() !== '.zcanvas') return;
+        canvases.add(child);
+      } else if (
+        event === 'addDir' ||
+        event === 'unlinkDir' ||
+        child === 'typst'
+      )
         scanTree = true;
       else paths.add(child);
       scheduleRefresh();
     });
     // Reconcile changes made before Chokidar finished attaching.
     watcher.on('ready', () => {
+      for (const note of this.notes.current(workspace) ?? [])
+        if (note.kind === 'canvas') canvases.add(note.path);
+      for (const [dir, names] of Object.entries(watcher.getWatched())) {
+        const folder = relative(workspace.path, dir).split(sep).join('/');
+        if (folder !== 'notes' && !folder.startsWith('notes/')) continue;
+        for (const name of names)
+          if (extname(name).toLowerCase() === '.zcanvas')
+            canvases.add(`${folder}/${name}`);
+      }
       scanTree = true;
       scheduleRefresh();
     });
@@ -1174,7 +1241,7 @@ export class WorkspaceManager {
     this.activating = true;
     try {
       if (previous && !isSameWorkspace) {
-        this.stopTypstWatcher?.();
+        this.stopLocalWatcher?.();
         this.active = undefined;
         this.notes.reset();
         await this.emitMutation(previous, { type: 'workspace:closed' });
@@ -1197,7 +1264,7 @@ export class WorkspaceManager {
         this.active = previous;
         this.notes.reset();
         if (previous && !isSameWorkspace) {
-          if (!this.externalWatcherManaged) this.watchTypstWorkspace(previous);
+          if (!this.externalWatcherManaged) this.watchLocalWorkspace(previous);
           await this.emitMutation(previous, {
             type: 'workspace:activated',
             data: structuredClone(previous.data),
@@ -1220,9 +1287,9 @@ export class WorkspaceManager {
       }
       if (
         !this.externalWatcherManaged &&
-        (!isSameWorkspace || !this.stopTypstWatcher)
+        (!isSameWorkspace || !this.stopLocalWatcher)
       ) {
-        this.watchTypstWorkspace(workspace);
+        this.watchLocalWorkspace(workspace);
       }
       this.publishSnapshot(workspace, snapshot);
       return snapshot;
@@ -1350,7 +1417,7 @@ export class WorkspaceManager {
   closeWorkspace(): Promise<void> {
     return this.run(async () => {
       const previous = this.active;
-      this.stopTypstWatcher?.();
+      this.stopLocalWatcher?.();
       this.active = undefined;
       this.notes.reset();
       if (previous) {
@@ -1382,7 +1449,7 @@ export class WorkspaceManager {
       const deletingActive = this.active?.data.meta.id === workspaceId;
       const activeBeforeDelete = deletingActive ? this.active : undefined;
       if (activeBeforeDelete) {
-        this.stopTypstWatcher?.();
+        this.stopLocalWatcher?.();
         await this.emitMutation(activeBeforeDelete, {
           type: 'workspace:closed',
         });
@@ -1397,7 +1464,7 @@ export class WorkspaceManager {
             data: structuredClone(activeBeforeDelete.data),
           });
           if (!this.externalWatcherManaged)
-            this.watchTypstWorkspace(activeBeforeDelete);
+            this.watchLocalWorkspace(activeBeforeDelete);
         }
         throw error;
       }
@@ -1408,7 +1475,7 @@ export class WorkspaceManager {
             data: structuredClone(activeBeforeDelete.data),
           });
           if (!this.externalWatcherManaged)
-            this.watchTypstWorkspace(activeBeforeDelete);
+            this.watchLocalWorkspace(activeBeforeDelete);
         }
         return;
       }
