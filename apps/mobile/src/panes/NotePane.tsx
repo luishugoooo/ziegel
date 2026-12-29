@@ -10,7 +10,13 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Keyboard,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Jump } from '../api';
 import { IconButton } from '../components/Ui';
@@ -28,6 +34,9 @@ import { loadWebViewHtml } from './webviewAssets';
 import { readAttachment } from './webviewBridge';
 
 const ORIGIN_WHITELIST = ['*'];
+// Full docked or floating iPad software keyboards are >= 200pt tall;
+// collapsed Scribble / hardware-keyboard shortcut bars are ~44-69pt.
+const SOFTWARE_KEYBOARD_MIN_HEIGHT = 120;
 
 function shouldStartNoteLoad({ url }: { url: string }) {
   return url === 'about:blank';
@@ -250,6 +259,30 @@ export const NotePane = memo(function NotePane({
     setLive(true);
     send({ type: 'reveal-highlight', id: reveal.id });
   }, [reveal, send, webReady]);
+
+  // Keep the editor WebView informed when iPadOS hides or collapses the
+  // software keyboard (e.g. entering Apple Pencil Scribble mode) so the next
+  // finger tap cleanly re-establishes focus and re-presents the keyboard.
+  useEffect(() => {
+    if (!webReady) return;
+    const notifyHidden = () => send({ type: 'keyboard-hidden' });
+    const willHide = Keyboard.addListener('keyboardWillHide', notifyHidden);
+    const didHide = Keyboard.addListener('keyboardDidHide', notifyHidden);
+    const didShow = Keyboard.addListener('keyboardDidShow', (event) => {
+      const height = event.endCoordinates?.height ?? 0;
+      send({
+        type:
+          height >= SOFTWARE_KEYBOARD_MIN_HEIGHT
+            ? 'keyboard-shown'
+            : 'keyboard-hidden',
+      });
+    });
+    return () => {
+      willHide.remove();
+      didHide.remove();
+      didShow.remove();
+    };
+  }, [webReady, send]);
 
   const handleMessageRef = useRef<(event: WebViewMessageEvent) => void>(
     () => {},
