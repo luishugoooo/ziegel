@@ -10,6 +10,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  createEmptyCanvasFile,
+  parseCanvasFile,
+  serializeCanvasFile,
+} from '@ziegel/canvas';
 import { MetaCrdtDoc, projectMetadata, TextCrdtDoc } from '@ziegel/sync-core';
 import {
   decodeFrame,
@@ -1489,4 +1494,45 @@ describe('copyToWorkspace with synced-but-inactive destination', () => {
       }),
     ).rejects.toThrow('This synced workspace is read-only.');
   });
+});
+
+test('copying a mixed note collection remaps canvas highlights and keeps the original intact', async () => {
+  const { manager, scratch } = await createManager();
+  const dest = await manager.createManagedWorkspace('Destination');
+  const origin = await manager.createManagedWorkspace('Origin');
+  const collection = await manager.addNoteCollection({ name: 'Drafts' });
+  const pdf = join(scratch, 'input.pdf');
+  await writeFile(pdf, '%PDF-1.7\narticle');
+  const source = await manager.addSource({
+    title: 'Paper',
+    localFilePath: pdf,
+  });
+  const mark = await manager.addHighlight(
+    source.id,
+    pdfHighlightInput(source.attachments[0].sha256, 'Quote'),
+  );
+  const canvas = createEmptyCanvasFile({ id: 'original' });
+  canvas.items.push({
+    id: 'card',
+    kind: 'highlight',
+    z: 1,
+    x: 10,
+    y: 15,
+    width: 180,
+    highlightId: mark.id,
+  });
+  const path = 'notes/Canvas.zcanvas';
+  await writeFile(join(origin.path, path), serializeCanvasFile(canvas));
+  await manager.updateNoteCollections(path, [collection.id]);
+  await manager.createNote('notes/Draft.md', '# Draft', collection.id);
+  const result = await manager.copyToWorkspace({
+    destination: { kind: 'existing', workspaceId: dest.workspace.meta.id },
+    selection: { kind: 'notes', noteCollectionIds: [collection.id] },
+  });
+  expect(result.copiedNotes).toBe(2);
+  const copied = parseCanvasFile(await readFile(join(dest.path, path), 'utf8'));
+  const [paper] = await manager.listWorkspaceSources(dest.workspace.meta.id);
+  expect(copied.id).not.toBe(canvas.id);
+  expect(copied.items[0].highlightId).toBe(paper.highlights[0].id);
+  expect(await manager.readNote(path)).toBe(serializeCanvasFile(canvas));
 });

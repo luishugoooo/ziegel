@@ -1,6 +1,7 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
+import { parseCanvasFile, renderCanvasSvg } from '@ziegel/canvas';
 import {
   formatApaCitation,
   noteIdentityHeader,
@@ -1098,6 +1099,25 @@ export function createAppHandlers({
             'Choose a different file to keep live highlights in the original note.',
           );
         await atomicWrite(filePath, markdown);
+        return true;
+      },
+      async exportCanvasSvg(workspaceId, path) {
+        const active = await workspaces.getActiveWorkspaceReadonly();
+        if (!active || active.workspaceId !== workspaceId)
+          throw new Error('The active workspace changed.');
+        if (extname(path).toLowerCase() !== '.zcanvas')
+          throw new Error('Expected a canvas file.');
+        const raw = await workspaces.readNote(path, workspaceId);
+        const canvas = parseCanvasFile(raw);
+        const svg = renderCanvasSvg(canvas);
+        const stem = basename(path, extname(path));
+        const target = await dialog.showSaveDialog({
+          title: 'Export canvas as SVG',
+          defaultPath: `${stem}.svg`,
+          filters: [{ name: 'SVG', extensions: ['svg'] }],
+        });
+        if (target.canceled || !target.filePath) return false;
+        await atomicWrite(target.filePath, svg);
         return true;
       },
       readImage: (path) => workspaces.readNoteImage(path),

@@ -288,7 +288,10 @@ export class WorkspaceProjector {
         sha256: hash,
       });
       if (!changed && previous.files[path]?.sha256 === hash) return;
-      if (file.kind === 'text' && path.startsWith('notes/'))
+      if (
+        (file.kind === 'text' || file.kind === 'canvas') &&
+        path.startsWith('notes/')
+      )
         updatedNotes.push({ path, content });
       if (path.startsWith('typst/')) typstChanged = true;
     };
@@ -478,7 +481,10 @@ export class WorkspaceProjector {
             }
           }
           finished.add(path);
-          if (file.kind === 'text' && path.startsWith('notes/'))
+          if (
+            (file.kind === 'text' || file.kind === 'canvas') &&
+            path.startsWith('notes/')
+          )
             updatedNotes.push({ path, content: null });
           if (file.kind === 'source' && file.docId)
             changedSourceIds.add(file.docId);

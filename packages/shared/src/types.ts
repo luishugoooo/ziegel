@@ -221,6 +221,8 @@ export interface NoteSummary {
   path: string;
   name: string;
   title: string;
+  /** Note format; defaults to 'markdown' when omitted. */
+  kind?: 'markdown' | 'canvas';
   /** Explicit note collection IDs assigned to this note. */
   collectionIds: string[];
   updatedAt: string;

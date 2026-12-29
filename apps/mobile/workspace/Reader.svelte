@@ -41,17 +41,23 @@
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
   import { pdfSource } from './pdf-ranges';
   import { clamp, rotate, turnRect } from './geometry';
-  import type { Workspace } from './workspace';
   import Tool from './Tool.svelte';
   import type { Mode } from './Page.svelte';
   import Page from './Page.svelte';
   import Swatches from './Swatches.svelte';
   interface Props {
-    workspace: Workspace;
+    workspaceId: string;
     source: SourceItem;
     attachment: SourceAttachment;
+    writable: boolean;
+    initialPosition?: { page: number; at: number; fraction?: number };
+    user?: { id: string; name?: string };
     jump?: Jump;
     annotate: (h: SourceHighlight) => void;
+    onPosition: (hash: string, page: number, fraction?: number) => void;
+    onPageLabels: (hash: string, labels: string[] | null) => void;
+    onHighlight: (h: SourceHighlight, remove?: boolean) => void;
+    onFail: (error: unknown) => void;
   }
   type Change = { h: SourceHighlight; remove: boolean };
   function selection() {
@@ -102,7 +108,20 @@
         } satisfies PdfHighlightAnchor,
       };
   }
-  let { workspace, source, attachment, jump, annotate }: Props = $props();
+  let {
+    workspaceId,
+    source,
+    attachment,
+    writable,
+    initialPosition,
+    user,
+    jump,
+    annotate,
+    onPosition,
+    onPageLabels,
+    onHighlight,
+    onFail,
+  }: Props = $props();
   const hash = $derived(attachment.sha256);
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
@@ -131,7 +150,7 @@
   let scroll = $state.raw<HTMLDivElement | null>(null);
   let stack = $state.raw<HTMLDivElement | null>(null);
   let saved = $state.raw(
-    untrack(() => workspace.positions[hash] ?? { page: 1, at: Date.now(), fraction: 0 }),
+    untrack(() => initialPosition ?? { page: 1, at: Date.now(), fraction: 0 }),
   );
   const first = $derived(pages.get(1));
   const width = $derived(Math.max(1, (size - 24) * zoom));
@@ -144,7 +163,6 @@
     const node = stack?.children[page - 1] as HTMLElement | undefined;
     if (node && scroll) scroll.scrollTop = node.offsetTop + node.offsetHeight * fraction;
   };
-  const writable = $derived($workspace.writable);
   $effect(() => {
     void attempt;
     const abort = new AbortController();
@@ -172,7 +190,7 @@
       pages = new Map();
       visible = new Set();
       outline = [];
-      const input = await pdfSource(workspace.ref.id, hash, abort.signal, fail);
+      const input = await pdfSource(workspaceId, hash, abort.signal, fail);
       abort.signal.throwIfAborted();
       // A WebView with an opaque origin cannot import the worker through
       // PDF.js's cross-origin wrapper. Start the bundled worker directly.
@@ -196,7 +214,7 @@
       void doc
         .getPageLabels()
         .then((labels) => {
-          if (!abort.signal.aborted) workspace.setPageLabels(hash, labels);
+          if (!abort.signal.aborted) onPageLabels(hash, labels);
         })
         .catch(() => {});
       // Malformed bookmarks should not take down a readable document.
@@ -309,7 +327,7 @@
     const timer = setTimeout(
       () =>
         void search().catch((e) => {
-          if (!cancelled) workspace.fail(e);
+          if (!cancelled) onFail(e);
         }),
       300,
     );
@@ -386,7 +404,7 @@
     let timer: ReturnType<typeof setTimeout>;
     function record() {
       const p = saved;
-      if (p) workspace.position(hash, p.page, p.fraction);
+      if (p) onPosition(hash, p.page, p.fraction);
     }
     const onScroll = () => {
       const list = stack;
@@ -500,13 +518,12 @@
     return () => document.removeEventListener('selectionchange', changed);
   });
   function change(h: SourceHighlight, remove = false) {
-    workspace.highlight(source, h, remove);
+    onHighlight(h, remove);
     undo = [...undo.slice(-49), { h, remove }];
     redo = [];
   }
   function add(anchor: PdfHighlightAnchor, text = '', comment = false) {
     const date = new Date().toISOString();
-    const user = workspace.session?.user;
     const h: SourceHighlight = {
       id: crypto.randomUUID(),
       sourceId: source.id,
@@ -530,7 +547,7 @@
     const removing = back ? !entry.remove : entry.remove;
     if (Boolean(currentMark) === removing) {
       if (currentMark) entry.h = currentMark;
-      workspace.highlight(source, entry.h, removing);
+      onHighlight(entry.h, removing);
     }
     if (back) {
       undo = list.slice(0, -1);

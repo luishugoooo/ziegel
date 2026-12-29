@@ -35,7 +35,7 @@ import {
   type WorkspaceProjection,
 } from '@ziegel/sync-core';
 import { META_DOC_ID, type WorkspaceRole } from '@ziegel-app/sync-protocol';
-import type { Device, Imported, Session } from '../src/api';
+import type { Device, Imported, Session } from '../api';
 import { Storage } from './storage';
 
 export interface WorkspaceRef {
@@ -86,7 +86,8 @@ function sanitizeCanvasStem(raw: string): string {
     .replace(/[\\/:*?"<>|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/[. ]+$/g, '')
-    .slice(0, 80);
+    .slice(0, 80)
+    .replace(/[\uD800-\uDBFF]$/, '');
   if (cleaned && isLegalFilenameSegment(`${cleaned}.zcanvas`)) return cleaned;
   return 'Untitled';
 }
@@ -133,7 +134,8 @@ export class Workspace {
       .finally(() => this.finishingCanvases.delete(task));
   }
   async drainCanvasSessions() {
-    await Promise.all(this.finishingCanvases);
+    while (this.finishingCanvases.size)
+      await Promise.all(this.finishingCanvases);
     if (this.saving && !this.writeError) {
       await new Promise<void>((resolve) => {
         const unsubscribe = this.subscribe(() => {
@@ -688,7 +690,7 @@ export class Workspace {
     this.changed();
   }
   close() {
-    if (this.saving || this.canvasHolds.size)
+    if (this.saving || this.canvasHolds.size || this.finishingCanvases.size)
       throw new Error('Wait for local changes to save.');
     this.closed = true;
     this.client?.stop();
@@ -706,7 +708,10 @@ export class Workspace {
       .catch((e) => this.fail(e));
   }
   position(hash: string, page: number, fraction = 0) {
-    this.positions[hash] = { page, fraction, at: Date.now() };
+    this.positions = {
+      ...this.positions,
+      [hash]: { page, fraction, at: Date.now() },
+    };
     this.preference('positions', JSON.stringify(this.positions));
   }
   togglePin(pin: Pin) {

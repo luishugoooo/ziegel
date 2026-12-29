@@ -11,6 +11,7 @@
     Image,
     Library,
     NotebookText,
+    PenTool,
     Pencil,
     Share2,
     X,
@@ -275,7 +276,13 @@
       {#each pane.tabs as tab, index (tab.id)}
         {const active = $derived(tab.id === pane.activeId)}
         {const tabSource = $derived(tab.kind === 'reader' ? workbench.workspace.sourcesById.get(tab.sourceId) : undefined)}
-        {const Icon = $derived(tab.kind === 'reader' && tabSource && sourceAttachment(tabSource, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind])}
+        {const Icon = $derived(
+          tab.kind === 'reader' && tabSource && sourceAttachment(tabSource, tab.attachmentSha256)?.kind === 'snapshot'
+            ? Globe
+            : tab.kind === 'note' && tab.notePath.toLowerCase().endsWith('.zcanvas')
+              ? PenTool
+              : icons[tab.kind],
+        )}
         {const parts = $derived(labelParts(tab))}
         {const revealAction = $derived(revealActionFor(tab))}
         <ContextMenu.Root>

@@ -37,7 +37,6 @@ export interface ZiegelCanvasViewHandle {
   setPaper(paper: string): Promise<void>;
   setCards(json: string): Promise<void>;
   acknowledge(revision: number): Promise<void>;
-  finishSession(): Promise<ZiegelCanvasLocalOpsEvent[]>;
   undo(): Promise<void>;
   redo(): Promise<void>;
 }
@@ -56,10 +55,16 @@ export interface ZiegelCanvasViewProps extends ViewProps {
 
 interface NativeCanvasModule {
   isSupported(): boolean;
+  finishSession(sessionId: string): Promise<ZiegelCanvasLocalOpsEvent[]>;
 }
 
 const nativeModule =
   requireOptionalNativeModule<NativeCanvasModule>('ZiegelCanvas');
+
+export async function finishNativeCanvasSession(sessionId: string) {
+  if (!nativeModule) throw new Error('Canvas module unavailable.');
+  return nativeModule.finishSession(sessionId);
+}
 
 export function isNativeCanvasSupported(): boolean {
   try {

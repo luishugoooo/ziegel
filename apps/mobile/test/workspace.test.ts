@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ChangeSet } from '@codemirror/state';
+import { ChangeSet, Text } from '@codemirror/state';
 import {
   createNoteLinkIndex,
   withNoteIdentity,
@@ -17,8 +17,9 @@ import {
   workspace,
 } from '../../../packages/sync-core/test/data';
 import type { Device, Row } from '../src/api';
+import { EditorBridge } from '../src/workspace/editorBridge';
+import { pinnedSources, Workspace } from '../src/workspace/workspace';
 import { appendInkPoint, hit, rotate, turnRect } from '../workspace/geometry';
-import { pinnedSources, Workspace } from '../workspace/workspace';
 
 async function until(check: () => boolean) {
   const start = Date.now();
@@ -881,5 +882,56 @@ test('canvas notes create, edit, embed highlights, rollback invalid ops, and sur
   expect(loaded?.strokes[0].id).toBe('11111111-1111-4111-8111-111111111111');
   expect(loaded?.items).toHaveLength(1);
   expect(loaded?.items[0].highlightId).toBe(highlight.id);
+  restored.close();
+});
+
+test('crossing WebView and remote edits retain UTF-16 offsets and converge', () => {
+  const host = new EditorBridge(true);
+  const editor = new EditorBridge(false);
+  let a = Text.of(['A😀B']);
+  let b = a;
+  const remote = ChangeSet.of({ from: 1, insert: 'r' }, a.length);
+  const first = ChangeSet.of({ from: 1, insert: 'x' }, b.length);
+  const second = ChangeSet.of(
+    { from: 2, to: 4, insert: '😊' },
+    first.newLength,
+  );
+  const sent = host.send(remote);
+  const edits = [editor.send(first), editor.send(second)];
+  a = remote.apply(a);
+  b = second.apply(first.apply(b));
+  for (const edit of edits) a = host.receive(edit, a.length).apply(a);
+  b = editor.receive(sent, b.length).apply(b);
+  host.acknowledge(sent.seq);
+  editor.acknowledge(edits[1].seq);
+  expect(a.toString()).toBe('Arx😊B');
+  expect(b.toString()).toBe(a.toString());
+  expect(() => host.receive(edits[0], a.length)).toThrow(
+    'Missing editor changes',
+  );
+});
+
+test('closing a canvas drains final native revisions before freeing its replica', async () => {
+  const { device } = memory();
+  const ws = new Workspace(ref, null, device);
+  await ws.open(true);
+  const id = ws.createCanvas('Lab');
+  await until(() => !ws.saving);
+  const release = ws.holdCanvas(id);
+  ws.finishCanvasSession(
+    Promise.resolve()
+      .then(() => {
+        ws.editCanvas(id, [{ kind: 'set-paper', paper: 'ruled' }]);
+      })
+      .finally(release),
+  );
+  ws.closeCanvas(id);
+  expect(() => ws.close()).toThrow('Wait for local changes');
+  await ws.drainCanvasSessions();
+  ws.close();
+  const restored = new Workspace(ref, null, device);
+  await restored.open();
+  await restored.openCanvas(id);
+  expect(restored.canvases.get(id)?.paper).toBe('ruled');
   restored.close();
 });
