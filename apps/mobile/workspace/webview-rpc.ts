@@ -25,7 +25,6 @@ window.__ziegelReceive = (message: unknown) => {
     const res = message as { id: number; result?: unknown; error?: string };
     const slot = pending.get(res.id);
     if (!slot) return;
-    pending.delete(res.id);
     if (res.error) slot.reject(new Error(res.error));
     else slot.resolve(res.result);
     return;
@@ -46,14 +45,52 @@ export function onHostMessage(
   };
 }
 
-export function callHostRpc<T>(method: string, ...args: unknown[]): Promise<T> {
+export function callHostRpc<T>(
+  method: string,
+  signal?: AbortSignal,
+  ...args: unknown[]
+): Promise<T> {
   const id = nextId++;
   return new Promise<T>((resolve, reject) => {
+    signal?.throwIfAborted();
+    if (!window.ReactNativeWebView)
+      throw new Error('Native bridge unavailable.');
+    const abort = () => {
+      cleanup();
+      reject(new Error('Attachment read cancelled.'));
+    };
+    const timer =
+      method === 'pickNoteImage'
+        ? undefined
+        : setTimeout(
+            () => {
+              cleanup();
+              reject(new Error('Attachment read timed out.'));
+            },
+            method === 'ensure' ? 180000 : 30000,
+          );
+    function cleanup() {
+      clearTimeout(timer);
+      pending.delete(id);
+      signal?.removeEventListener('abort', abort);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
     pending.set(id, {
-      resolve: resolve as (value: unknown) => void,
-      reject,
+      resolve(value) {
+        cleanup();
+        resolve(value as T);
+      },
+      reject(error) {
+        cleanup();
+        reject(error);
+      },
     });
-    sendToHost({ type: 'rpc', id, method, args });
+    try {
+      sendToHost({ type: 'rpc', id, method, args });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   });
 }
 
@@ -64,14 +101,20 @@ export async function readHostBlob(
   kind: 'pdf' | 'png' = 'png',
 ): Promise<Uint8Array> {
   const chunkSize = 256 * 1024;
-  const size = await callHostRpc<number>('ensure', workspaceId, hash, kind);
+  const size = await callHostRpc<number>(
+    'ensure',
+    signal,
+    workspaceId,
+    hash,
+    kind,
+  );
   signal.throwIfAborted();
   const data = new Uint8Array(size);
   for (let offset = 0; offset < size; ) {
     signal.throwIfAborted();
     const length = Math.min(chunkSize, size - offset);
     const bytes = toByteArray(
-      await callHostRpc<string>('chunk', hash, offset, kind, length),
+      await callHostRpc<string>('chunk', signal, hash, offset, kind, length),
     );
     if (bytes.length !== length) throw new Error('Incomplete attachment read.');
     data.set(bytes, offset);

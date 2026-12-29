@@ -155,7 +155,7 @@ export class NoteService {
           const ids = parsed.items
             .filter((item) => item.kind === 'highlight')
             .map((item) => item.highlightId);
-          if (ids.length) highlightIds = [...new Set(ids)];
+          if (ids.length) highlightIds = ids;
         } catch {
           // Keep invalid canvas files visible in the sidebar rather than breaking listing.
         }

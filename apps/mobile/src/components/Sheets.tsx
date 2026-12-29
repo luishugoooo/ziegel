@@ -122,16 +122,22 @@ export function NameSheet({
 }) {
   const theme = useTheme();
   const [name, setName] = useState('');
+  const [error, setError] = useState('');
 
   function submit() {
     const trimmed = name.trim();
     if (!trimmed) return;
-    onSave(trimmed);
-    onClose();
+    try {
+      onSave(trimmed);
+      onClose();
+    } catch (error) {
+      setError(String(error));
+    }
   }
 
   return (
     <SheetModal title={title} onClose={onClose}>
+      {error ? <Text style={{ color: theme.destructive }}>{error}</Text> : null}
       <Field
         label="Name"
         theme={theme}
@@ -159,7 +165,8 @@ export function MetadataSheet({
   useWorkspace(workspace);
   const theme = useTheme();
   const readOnly = !workspace.writable;
-  const initial = useMemo(() => sourceDraft(source), [source]);
+  const [original] = useState(source);
+  const initial = useMemo(() => sourceDraft(original), [original]);
   const [title, setTitle] = useState(initial.title);
   const [authorText, setAuthorText] = useState(initial.authorText);
   const [year, setYear] = useState(initial.year);
@@ -170,17 +177,24 @@ export function MetadataSheet({
 
   function save() {
     if (readOnly || !title.trim()) return;
-    const parsed = sourceInput({ ...initial, title, authorText, year }, source);
-    workspace.updateSource(
-      source,
-      {
-        title: parsed.title,
-        authors: parsed.authors,
-        year: year.trim() || undefined,
-      },
-      collections,
-    );
-    onClose();
+    try {
+      const parsed = sourceInput(
+        { ...initial, title, authorText, year },
+        original,
+      );
+      workspace.updateSource(
+        original,
+        {
+          title: parsed.title,
+          authors: parsed.authors,
+          year: year.trim() || undefined,
+        },
+        collections,
+      );
+      onClose();
+    } catch (error) {
+      workspace.fail(error);
+    }
   }
 
   return (
@@ -257,14 +271,18 @@ export function SourceNoteSheet({
   function submit() {
     const trimmed = title.trim();
     if (!trimmed) return;
-    onShow(
-      workspace.createNote(trimmed, {
-        source,
-        citation,
-        highlights,
-      }),
-    );
-    onClose();
+    try {
+      onShow(
+        workspace.createNote(trimmed, {
+          source,
+          citation,
+          highlights,
+        }),
+      );
+      onClose();
+    } catch (error) {
+      workspace.fail(error);
+    }
   }
 
   return (
@@ -360,23 +378,35 @@ export function AnnotationSheet({
     '';
 
   function saveChanges() {
-    if (
-      source &&
-      workspace.writable &&
-      (color !== highlight.color || comment !== (highlight.annotation ?? ''))
-    ) {
-      workspace.highlight(source, {
-        ...highlight,
-        color,
-        annotation: comment,
-        updatedAt: new Date().toISOString(),
-      });
+    try {
+      if (
+        source &&
+        workspace.writable &&
+        (color !== highlight.color || comment !== (highlight.annotation ?? ''))
+      ) {
+        const current = source.highlights.find(
+          (mark) => mark.id === highlight.id,
+        );
+        if (!current) throw new Error('Highlight unavailable.');
+        workspace.highlight(source, {
+          ...current,
+          ...(color !== highlight.color && { color }),
+          ...(comment !== (highlight.annotation ?? '') && {
+            annotation: comment,
+          }),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return true;
+    } catch (error) {
+      workspace.fail(error);
+      return false;
     }
   }
 
   async function addToDestination() {
     if (adding || !effectiveDest) return;
-    saveChanges();
+    if (!saveChanges()) return;
     setAdding(true);
     try {
       if (workspace.isCanvas(effectiveDest)) {
@@ -441,8 +471,12 @@ export function AnnotationSheet({
               title="Delete annotation"
               destructive
               onPress={() => {
-                workspace.highlight(source, highlight, true);
-                onClose();
+                try {
+                  workspace.highlight(source, highlight, true);
+                  onClose();
+                } catch (error) {
+                  workspace.fail(error);
+                }
               }}
             />
           ) : (
@@ -457,7 +491,7 @@ export function AnnotationSheet({
           <PrimaryButton
             title="Save"
             onPress={() => {
-              saveChanges();
+              if (!saveChanges()) return;
               onClose();
             }}
           />
@@ -470,7 +504,7 @@ export function AnnotationSheet({
           <Pressable
             key={`used-${item.id}`}
             onPress={() => {
-              saveChanges();
+              if (!saveChanges()) return;
               onShow(item.id, highlight.id);
               onClose();
             }}

@@ -13,6 +13,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createEmptyCanvasFile, serializeCanvasFile } from '@ziegel/canvas';
 import {
   createNoteLinkIndex,
   formatNoteLink,
@@ -1035,6 +1036,44 @@ test('creates nested and empty Typst folders and validates all path segments', a
   expect((await manager.getActiveWorkspace())?.typstFolders).toEqual(
     active?.typstFolders,
   );
+});
+
+test('local canvas additions, edits and deletions update the sidebar and viewer', async () => {
+  await manager.createWorkspace(root, 'Research');
+  const path = 'notes/Drawing.zcanvas';
+  const file = join(root, path);
+  const changes: WorkspaceChangeEvent[] = [];
+  const unsubscribe = manager.addListener({
+    onWorkspaceChange: (event) => changes.push(event),
+  });
+  async function change(content: string | null) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const stop = manager.addListener({
+      onNoteUpdated: (event) => {
+        if (event.path === path && event.content === content) resolve();
+      },
+    });
+    try {
+      if (content === null) await rm(file);
+      else await writeFile(file, content);
+      await promise;
+    } finally {
+      stop();
+    }
+  }
+  try {
+    for (const id of ['first', 'second']) {
+      await change(serializeCanvasFile(createEmptyCanvasFile({ id })));
+      expect(changes.at(-1)?.upsertedNotes).toMatchObject([
+        { path, kind: 'canvas', linkId: id },
+      ]);
+    }
+    await change(null);
+    expect(changes.at(-1)?.deletedNotePaths).toEqual([path]);
+  } finally {
+    unsubscribe();
+    await manager.closeWorkspace();
+  }
 });
 
 test('publishes external changes to the Typst workspace tree', async () => {

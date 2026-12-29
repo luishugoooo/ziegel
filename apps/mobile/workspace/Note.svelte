@@ -137,9 +137,10 @@
   const imageMap = $derived(new Map(ctxPayload?.noteImages ?? []));
   const pageLabelsMap = $derived(new Map(ctxPayload?.pageLabels ?? []));
 
+  const imageWorkspace = $derived(ctxPayload?.workspaceId ?? '');
   const loadImage = $derived.by(() => {
     const abort = new AbortController();
-    const workspaceId = ctxPayload?.workspaceId ?? '';
+    const workspaceId = imageWorkspace;
     return {
       dispose: () => abort.abort(),
       load: createNoteImageLoader(async (path) => {

@@ -50,6 +50,7 @@ private enum JsonInput: Decodable {
   case int(Int64)
   case double(Double)
   case string(String)
+  case binary(Data)
   case array([JsonInput])
   case object([String: JsonInput])
 
@@ -64,7 +65,17 @@ private enum JsonInput: Decodable {
     } else if let d = try? container.decode(Double.self) {
       self = .double(d)
     } else if let s = try? container.decode(String.self) {
-      self = .string(s)
+      if s.hasPrefix("\0\0") {
+        self = .string(String(s.dropFirst()))
+      } else if s.hasPrefix("\0b"), let bytes = Data(base64Encoded: String(s.dropFirst(2))) {
+        self = .binary(bytes)
+      } else if s == "\0NaN" {
+        self = .double(.nan)
+      } else if s == "\0Infinity" || s == "\0-Infinity" {
+        self = .double(s == "\0Infinity" ? .infinity : -.infinity)
+      } else {
+        self = .string(s)
+      }
     } else if let arr = try? container.decode([JsonInput].self) {
       self = .array(arr)
     } else if let obj = try? container.decode([String: JsonInput].self) {
@@ -81,6 +92,7 @@ private enum JsonInput: Decodable {
     case .int(let i): return .i64(value: i)
     case .double(let d): return .double(value: d)
     case .string(let s): return .string(value: s)
+    case .binary(let data): return .binary(value: data)
     case .array(let arr): return .list(value: arr.map { $0.toLoroValue() })
     case .object(let obj): return .map(value: obj.mapValues { $0.toLoroValue() })
     }
@@ -116,7 +128,7 @@ private func escapeJsonString(_ s: String) -> String {
   return out
 }
 
-private func encodeLoroValueToJson(_ value: LoroValue, strictNoBinary: Bool = false) throws -> String {
+private func encodeLoroValueToJson(_ value: LoroValue) throws -> String {
   switch value {
   case .null:
     return "null"
@@ -125,27 +137,22 @@ private func encodeLoroValueToJson(_ value: LoroValue, strictNoBinary: Bool = fa
   case .i64(let i):
     return String(i)
   case .double(let d):
-    if !d.isFinite {
-      if strictNoBinary { throw ZiegelLoroError.unsupportedContainerTreeValue }
-      return "null"
-    }
+    guard d.isFinite else { throw ZiegelLoroError.unsupportedContainerTreeValue }
     return String(d)
   case .string(let s):
     return escapeJsonString(s)
-  case .binary(let data):
-    if strictNoBinary { throw ZiegelLoroError.unsupportedContainerTreeValue }
-    return escapeJsonString(data.base64EncodedString())
+  case .binary:
+    throw ZiegelLoroError.unsupportedContainerTreeValue
   case .list(let items):
-    let parts = try items.map { try encodeLoroValueToJson($0, strictNoBinary: strictNoBinary) }
+    let parts = try items.map { try encodeLoroValueToJson($0) }
     return "[\(parts.joined(separator: ","))]"
   case .map(let dict):
     let parts = try dict.map { key, val in
-      "\(escapeJsonString(key)):\(try encodeLoroValueToJson(val, strictNoBinary: strictNoBinary))"
+      "\(escapeJsonString(key)):\(try encodeLoroValueToJson(val))"
     }
     return "{\(parts.joined(separator: ","))}"
   case .container:
-    if strictNoBinary { throw ZiegelLoroError.unsupportedContainerTreeValue }
-    return "null"
+    throw ZiegelLoroError.unsupportedContainerTreeValue
   }
 }
 
@@ -163,11 +170,29 @@ private func encodeMapContainerTree(_ map: LoroMap, depth: Int = 0) throws -> St
       }
       parts.append("\(encodedKey):\(try encodeMapContainerTree(childMap, depth: depth + 1))")
     } else if let val = voc.asValue() {
-      let json = try encodeLoroValueToJson(val, strictNoBinary: true)
+      let json = try encodeLoroValueToJson(val)
       parts.append("\(encodedKey):{\"type\":\"Value\",\"value\":\(json)}")
     }
   }
   return "{\"type\":\"Map\",\"value\":{\(parts.joined(separator: ","))}}"
+}
+
+// Keep JSON-only metadata on the fast path. For nested binary registers,
+// use typed leaves so a byte buffer can never become an ordinary string.
+private func encodeRegister(_ value: LoroValue) throws -> [String: Any] {
+  if case .binary(let data) = value { return ["k": "b", "v": data] }
+  if let json = try? encodeLoroValueToJson(value) { return ["k": "j", "v": json] }
+  switch value {
+  case .map(let fields):
+    let entries: [[Any]] = try fields.map { key, child in [key, try encodeRegister(child)] }
+    return ["k": "object", "v": entries]
+  case .list(let items):
+    return ["k": "array", "v": try items.map(encodeRegister)]
+  case .double(let number):
+    return ["k": "number", "v": number]
+  default:
+    throw ZiegelLoroError.unsupportedContainerTreeValue
+  }
 }
 
 private func encodeValueOrContainer(_ voc: ValueOrContainer?) throws -> [String: Any] {
@@ -187,10 +212,7 @@ private func encodeValueOrContainer(_ voc: ValueOrContainer?) throws -> [String:
     return ["k": "u"]
   }
   if let val = voc.asValue() {
-    if case .binary(let data) = val {
-      return ["k": "b", "v": data]
-    }
-    return ["k": "j", "v": try encodeLoroValueToJson(val)]
+    return try encodeRegister(val)
   }
   return ["k": "u"]
 }
@@ -410,7 +432,11 @@ public final class ZiegelLoroModule: Module {
           guard let peer = UInt64(item.peer) else {
             throw ZiegelLoroError.invalidPeerId(item.peer)
           }
-          return IdSpan(peer: peer, counter: CounterSpan(start: item.counter, end: item.counter + item.len))
+          let (end, overflow) = item.counter.addingReportingOverflow(item.len)
+          guard item.counter >= 0, item.len > 0, !overflow else {
+            throw ZiegelLoroError.invalidJson("Invalid update range")
+          }
+          return IdSpan(peer: peer, counter: CounterSpan(start: item.counter, end: end))
         }
         return try obj.require().exportUpdatesInRange(spans: spans)
       }
@@ -553,8 +579,8 @@ public final class ZiegelLoroModule: Module {
         return try map.values().map { try encodeValueOrContainer($0) }
       }
 
-      Function("toJsonString") { (obj: NativeLoroMap) throws -> String in
-        try encodeLoroValueToJson(try obj.require().getDeepValue())
+      Function("deepValue") { (obj: NativeLoroMap) throws -> [String: Any] in
+        try encodeRegister(try obj.require().getDeepValue())
       }
 
       Function("ensureMergeableMap") { (obj: NativeLoroMap, key: String) throws -> NativeLoroMap in
@@ -568,13 +594,21 @@ public final class ZiegelLoroModule: Module {
 
     Class("NativeLoroText", NativeLoroText.self) {
       Function("insert") { (obj: NativeLoroText, pos: Int, value: String) throws in
-        guard pos >= 0 else { throw ZiegelLoroError.invalidJson("Negative text position") }
-        try obj.require().insertUtf16(pos: UInt32(pos), s: value)
+        let text = try obj.require()
+        guard let start = UInt32(exactly: pos), start <= text.lenUtf16() else {
+          throw ZiegelLoroError.invalidJson("Invalid text position")
+        }
+        try text.insertUtf16(pos: start, s: value)
       }
 
       Function("delete") { (obj: NativeLoroText, pos: Int, len: Int) throws in
-        guard pos >= 0, len >= 0 else { throw ZiegelLoroError.invalidJson("Negative text range") }
-        try obj.require().deleteUtf16(pos: UInt32(pos), len: UInt32(len))
+        let text = try obj.require()
+        let count = text.lenUtf16()
+        guard let start = UInt32(exactly: pos), let length = UInt32(exactly: len),
+              start <= count, length <= count - start else {
+          throw ZiegelLoroError.invalidJson("Invalid text range")
+        }
+        try text.deleteUtf16(pos: start, len: length)
       }
 
       Function("update") { (obj: NativeLoroText, value: String) throws in

@@ -119,66 +119,26 @@ class PureUtf8Decoder {
       const b0 = bytes[i++];
       if (b0 < 0x80) {
         out += String.fromCharCode(b0);
-      } else if (b0 >= 0xc2 && b0 <= 0xdf) {
-        if (i >= bytes.length) {
-          fail();
-          break;
-        }
-        const b1 = bytes[i++];
-        if ((b1 & 0xc0) !== 0x80) {
-          i--;
-          fail();
-          continue;
-        }
-        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-      } else if (b0 >= 0xe0 && b0 <= 0xef) {
-        if (i + 1 >= bytes.length) {
-          fail();
-          break;
-        }
-        const b1 = bytes[i++];
-        const b2 = bytes[i++];
-        const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
-        const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
-        if (b1 < minB1 || b1 > maxB1 || (b2 & 0xc0) !== 0x80) {
-          i -= 2;
-          fail();
-          continue;
-        }
-        const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-        out += String.fromCharCode(cp);
-      } else if (b0 >= 0xf0 && b0 <= 0xf4) {
-        if (i + 2 >= bytes.length) {
-          fail();
-          break;
-        }
-        const b1 = bytes[i++];
-        const b2 = bytes[i++];
-        const b3 = bytes[i++];
-        const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
-        const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
-        if (
-          b1 < minB1 ||
-          b1 > maxB1 ||
-          (b2 & 0xc0) !== 0x80 ||
-          (b3 & 0xc0) !== 0x80
-        ) {
-          i -= 3;
-          fail();
-          continue;
-        }
-        const cp =
-          ((b0 & 0x07) << 18) |
-          ((b1 & 0x3f) << 12) |
-          ((b2 & 0x3f) << 6) |
-          (b3 & 0x3f);
-        const offset = cp - 0x10000;
-        out += String.fromCharCode(
-          0xd800 + (offset >> 10),
-          0xdc00 + (offset & 0x3ff),
-        );
-      } else {
+      } else if (b0 < 0xc2 || b0 > 0xf4) {
         fail();
+      } else {
+        const needed = b0 < 0xe0 ? 1 : b0 < 0xf0 ? 2 : 3;
+        let cp = b0 & (0x3f >> needed);
+        let min = b0 === 0xe0 ? 0xa0 : b0 === 0xf0 ? 0x90 : 0x80;
+        let max = b0 === 0xed ? 0x9f : b0 === 0xf4 ? 0x8f : 0xbf;
+        let consumed = 0;
+        while (consumed < needed && i < bytes.length) {
+          const next = bytes[i];
+          if (next < min || next > max) break;
+          cp = (cp << 6) | (next & 0x3f);
+          i++;
+          consumed++;
+          min = 0x80;
+          max = 0xbf;
+        }
+        // Replace the malformed prefix once and reprocess the first invalid byte.
+        if (consumed !== needed) fail();
+        else out += String.fromCodePoint(cp);
       }
     }
     return out;

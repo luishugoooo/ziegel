@@ -2110,7 +2110,7 @@ test('canvas summaries, memberships, renames and deletion survive sync projectio
       kind: 'canvas',
       title: 'Draft',
       linkId: 'lab',
-      highlightIds: ['h'],
+      highlightIds: ['h', 'h'],
     },
   ]);
   await expect(manager.writeNote(path, '# not ink')).rejects.toThrow();
@@ -2121,7 +2121,7 @@ test('canvas summaries, memberships, renames and deletion survive sync projectio
     path: next,
     title: 'Final',
     collectionIds: [collection.id],
-    highlightIds: ['h'],
+    highlightIds: ['h', 'h'],
   });
   expect(textAt(next)).toBe(docId);
   expect(await manager.readNote(next)).toBe(raw);

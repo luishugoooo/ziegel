@@ -76,7 +76,9 @@ export function HomeScreen({
         }
       }
     }
-    void load();
+    void load().catch((error) => {
+      if (!cancelled) setError(String(error));
+    });
     return () => {
       cancelled = true;
     };
@@ -85,8 +87,8 @@ export function HomeScreen({
   async function openRef(ref: WorkspaceRef, remote = false, create = false) {
     setBusy(true);
     setError('');
+    const ws = new Workspace(ref, remote ? session : null, device);
     try {
-      const ws = new Workspace(ref, remote ? session : null, device);
       await ws.open(create);
       if (create) {
         const next = [ref, ...local];
@@ -95,6 +97,7 @@ export function HomeScreen({
       }
       onOpenWorkspace(ws);
     } catch (e) {
+      ws.close();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -135,8 +138,14 @@ export function HomeScreen({
             </Text>
             {session ? (
               <Pressable
+                disabled={busy}
                 onPress={() => {
-                  void device.logout().then(() => setSession(null));
+                  setBusy(true);
+                  void device
+                    .logout()
+                    .then(() => setSession(null))
+                    .catch((error) => setError(String(error)))
+                    .finally(() => setBusy(false));
                 }}
                 style={({ pressed }) => [
                   styles.ghostButton,
