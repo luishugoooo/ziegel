@@ -21,8 +21,11 @@ import { EditorBridge } from '../src/workspace/editorBridge';
 import { pinnedSources, Workspace } from '../src/workspace/workspace';
 import {
   appendInkPoint,
+  computePinchTransform,
   highlightLineRects,
   hit,
+  PDF_PAGE_GAP,
+  PDF_STACK_PADDING,
   randomId,
   rotate,
   simplifyFreehandPoints,
@@ -1149,4 +1152,107 @@ test('canvas embedded highlights place in viewport without stacking, resize/move
     width: 520,
   });
   reloaded.close();
+});
+
+test('computePinchTransform matches settled scroll bounds and compensates native scroll drift', () => {
+  const viewportWidth = 820;
+  const viewportHeight = 1000;
+  const ratio = 792 / 612;
+  const pageCount = 3;
+
+  const makeSnapshot = (
+    startZoom: number,
+    pageIndex: number,
+    scrollLeft: number,
+    scrollTop: number,
+    midX: number,
+    midY: number,
+  ) => {
+    const startPageWidth = (viewportWidth - PDF_STACK_PADDING * 2) * startZoom;
+    const startNodeHeight = startPageWidth * ratio;
+    const startStackWidth = Math.max(
+      viewportWidth,
+      startPageWidth + PDF_STACK_PADDING * 2,
+    );
+    const startNodeOffsetLeft = (startStackWidth - startPageWidth) / 2;
+    const startNodeOffsetTop =
+      PDF_STACK_PADDING + pageIndex * (startNodeHeight + PDF_PAGE_GAP);
+    const startStackHeight =
+      PDF_STACK_PADDING * 2 + pageCount * (startNodeHeight + PDF_PAGE_GAP);
+    const originX = scrollLeft + midX;
+    const originY = scrollTop + midY;
+    return {
+      startNodeOffsetLeft,
+      snapshot: {
+        viewportWidth,
+        viewportHeight,
+        startPageWidth,
+        startNodeOffsetTop,
+        startNodeHeight,
+        startStackHeight,
+        pageIndex,
+        pageCount,
+        anchorXFrac: (originX - startNodeOffsetLeft) / startPageWidth,
+        anchorYFrac: (originY - startNodeOffsetTop) / startNodeHeight,
+        originX,
+        originY,
+      },
+    };
+  };
+
+  // Identity at start of pinch.
+  const identity = makeSnapshot(1, 0, 0, 0, 250, 300);
+  const startResult = computePinchTransform(
+    identity.snapshot,
+    1,
+    250,
+    300,
+    0,
+    0,
+  );
+  expect(startResult.scale).toBeCloseTo(1, 6);
+  expect(startResult.tx).toBeCloseTo(0, 6);
+  expect(startResult.ty).toBeCloseTo(0, 6);
+
+  // Zooming out from 2x scrolled right to 1x smoothly settles page left at padding (no snap on release).
+  const zoomOut = makeSnapshot(2, 0, 600, 200, 400, 400);
+  const outResult = computePinchTransform(
+    zoomOut.snapshot,
+    1,
+    400,
+    400,
+    600,
+    200,
+  );
+  const previewLeftEdge =
+    zoomOut.snapshot.originX +
+    (zoomOut.startNodeOffsetLeft - zoomOut.snapshot.originX) * outResult.scale +
+    outResult.tx -
+    600;
+  expect(outResult.clampedScrollLeft).toBe(0);
+  expect(previewLeftEdge).toBeCloseTo(PDF_STACK_PADDING, 5);
+
+  // Zooming out below 1x centers the page horizontally during preview rather than snapping on release.
+  const subOne = makeSnapshot(1, 0, 0, 0, 200, 300);
+  const subResult = computePinchTransform(subOne.snapshot, 0.6, 200, 300, 0, 0);
+  const expectedWidth = (viewportWidth - PDF_STACK_PADDING * 2) * 0.6;
+  const expectedCenteredLeft = (viewportWidth - expectedWidth) / 2;
+  const subPreviewLeft =
+    subOne.snapshot.originX +
+    (subOne.startNodeOffsetLeft - subOne.snapshot.originX) * subResult.scale +
+    subResult.tx;
+  expect(subPreviewLeft).toBeCloseTo(expectedCenteredLeft, 5);
+
+  // Mid-pinch native scroll drift is cancelled out identically in screen coordinates.
+  const base = computePinchTransform(identity.snapshot, 1.8, 280, 320, 0, 0);
+  const drifted = computePinchTransform(
+    identity.snapshot,
+    1.8,
+    280,
+    320,
+    45,
+    110,
+  );
+  expect(drifted.tx - 45).toBeCloseTo(base.tx, 6);
+  expect(drifted.ty - 110).toBeCloseTo(base.ty, 6);
 });

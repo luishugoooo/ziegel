@@ -14,6 +14,110 @@ export const FREEHAND_STROKE_WIDTHS: Record<FreehandTool, number> = {
 export const clamp = (n: number, min = 0, max = 1) =>
   Math.min(max, Math.max(min, n));
 
+export const PDF_STACK_PADDING = 12;
+export const PDF_PAGE_GAP = 12;
+
+export interface PinchLayoutSnapshot {
+  viewportWidth: number;
+  viewportHeight: number;
+  startPageWidth: number;
+  startNodeOffsetTop: number;
+  startNodeHeight: number;
+  startStackHeight: number;
+  pageIndex: number;
+  pageCount: number;
+  anchorXFrac: number;
+  anchorYFrac: number;
+  originX: number;
+  originY: number;
+}
+
+export interface PinchTransformResult {
+  scale: number;
+  tx: number;
+  ty: number;
+  settledScreenX: number;
+  settledScreenY: number;
+  clampedScrollLeft: number;
+  clampedScrollTop: number;
+}
+
+/**
+ * Computes the GPU preview transform for a two-finger PDF pinch so that the
+ * preview respects the exact settled scroll bounds and horizontal centering
+ * continuously during the gesture, eliminating post-pinch snap/jank on release.
+ */
+export function computePinchTransform(
+  snapshot: PinchLayoutSnapshot,
+  targetZoom: number,
+  midX: number,
+  midY: number,
+  liveScrollLeft: number,
+  liveScrollTop: number,
+): PinchTransformResult {
+  const {
+    viewportWidth,
+    viewportHeight,
+    startPageWidth,
+    startNodeOffsetTop,
+    startNodeHeight,
+    startStackHeight,
+    pageIndex,
+    pageCount,
+    anchorXFrac,
+    anchorYFrac,
+    originX,
+    originY,
+  } = snapshot;
+
+  const nextPageWidth = Math.max(
+    1,
+    (viewportWidth - PDF_STACK_PADDING * 2) * targetZoom,
+  );
+  const scale = nextPageWidth / Math.max(1, startPageWidth);
+
+  const nextStackWidth = Math.max(
+    viewportWidth,
+    nextPageWidth + PDF_STACK_PADDING * 2,
+  );
+  const nextNodeOffsetLeft = (nextStackWidth - nextPageWidth) / 2;
+  const nextMaxScrollLeft = Math.max(0, nextStackWidth - viewportWidth);
+
+  const fixedAbove = PDF_STACK_PADDING + pageIndex * PDF_PAGE_GAP;
+  const nextNodeOffsetTop =
+    fixedAbove + Math.max(0, startNodeOffsetTop - fixedAbove) * scale;
+  const nextNodeHeight = startNodeHeight * scale;
+
+  const fixedTotal = PDF_STACK_PADDING * 2 + pageCount * PDF_PAGE_GAP;
+  const nextStackHeight =
+    fixedTotal + Math.max(0, startStackHeight - fixedTotal) * scale;
+  const nextMaxScrollTop = Math.max(0, nextStackHeight - viewportHeight);
+
+  const rawScrollLeft = nextNodeOffsetLeft + nextPageWidth * anchorXFrac - midX;
+  const rawScrollTop = nextNodeOffsetTop + nextNodeHeight * anchorYFrac - midY;
+
+  const clampedScrollLeft = clamp(rawScrollLeft, 0, nextMaxScrollLeft);
+  const clampedScrollTop = clamp(rawScrollTop, 0, nextMaxScrollTop);
+
+  const settledScreenX =
+    nextNodeOffsetLeft + nextPageWidth * anchorXFrac - clampedScrollLeft;
+  const settledScreenY =
+    nextNodeOffsetTop + nextNodeHeight * anchorYFrac - clampedScrollTop;
+
+  const tx = settledScreenX - originX + liveScrollLeft;
+  const ty = settledScreenY - originY + liveScrollTop;
+
+  return {
+    scale,
+    tx,
+    ty,
+    settledScreenX,
+    settledScreenY,
+    clampedScrollLeft,
+    clampedScrollTop,
+  };
+}
+
 /**
  * Generates an RFC-4122 v4 UUID that works in non-secure WebView contexts
  * (e.g. iPadOS WKWebView loaded from inline HTML / about:blank where

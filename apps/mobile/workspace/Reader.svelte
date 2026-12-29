@@ -40,7 +40,16 @@
     type PDFDocumentProxy,
     type PDFPageProxy,
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
-  import { clamp, hit, randomId, rotate } from './geometry';
+  import {
+    clamp,
+    computePinchTransform,
+    hit,
+    PDF_PAGE_GAP,
+    PDF_STACK_PADDING,
+    type PinchLayoutSnapshot,
+    randomId,
+    rotate,
+  } from './geometry';
   import { pdfSource } from './pdf-ranges';
   import {
     extractDomSelection,
@@ -141,6 +150,7 @@
   let focus = $state.raw<string>();
   let undo = $state.raw<Change[]>([]);
   let redo = $state.raw<Change[]>([]);
+  let lastTileScroll = { left: -1, top: -1 };
   let scroll = $state.raw<HTMLDivElement | null>(null);
   let stack = $state.raw<HTMLDivElement | null>(null);
   let saved = $state.raw(
@@ -236,7 +246,7 @@
     let node = content.children[content.children.length - 1] as HTMLElement;
     for (let i = 0; i < content.children.length; i++) {
       const candidate = content.children[i] as HTMLElement;
-      if (candidate.offsetTop + candidate.offsetHeight >= top) {
+      if (candidate.offsetTop + candidate.offsetHeight + PDF_PAGE_GAP / 2 >= top) {
         node = candidate;
         break;
       }
@@ -258,10 +268,17 @@
     if (!el || !content) return;
     const node = content.children[anchor.page - 1] as HTMLElement | undefined;
     if (!node) return;
-    el.scrollTop = Math.max(0, node.offsetTop + node.offsetHeight * anchor.yFrac - anchor.viewportY);
-    el.scrollLeft = Math.max(
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    el.scrollTop = clamp(
+      node.offsetTop + node.offsetHeight * anchor.yFrac - anchor.viewportY,
       0,
+      maxScrollTop,
+    );
+    el.scrollLeft = clamp(
       node.offsetLeft + node.offsetWidth * anchor.xFrac - anchor.viewportX,
+      0,
+      maxScrollLeft,
     );
   }
 
@@ -297,7 +314,9 @@
       return;
     }
     const timer = setTimeout(() => {
+      if (Math.abs(untrack(() => renderWidth) - targetWidth) < 0.5) return;
       renderWidth = targetWidth;
+      lastTileScroll = { left: scroll?.scrollLeft ?? -1, top: scroll?.scrollTop ?? -1 };
       viewportVersion = untrack(() => viewportVersion) + 1;
     }, 110);
     return () => clearTimeout(timer);
@@ -394,7 +413,7 @@
         flushSync(() => {
           size = next;
         });
-        if (anchor) applyZoomAnchor(anchor);
+        if (anchor) applyZoomAnchor({ ...anchor, viewportX: next / 2 });
       }
     });
     observer.observe(el);
@@ -570,6 +589,7 @@
       if (p) onPosition(hash, p.page, p.fraction);
     }
     const onScroll = () => {
+      if (pinching) return;
       const list = stack;
       if (!list || !list.children.length) return;
       let lo = 0,
@@ -590,7 +610,15 @@
       positionTimer = setTimeout(record, 400);
       clearTimeout(tileTimer);
       tileTimer = setTimeout(() => {
-        if (!pinching) viewportVersion = untrack(() => viewportVersion) + 1;
+        if (pinching) return;
+        if (
+          Math.abs(el.scrollLeft - lastTileScroll.left) < 1 &&
+          Math.abs(el.scrollTop - lastTileScroll.top) < 1
+        ) {
+          return;
+        }
+        lastTileScroll = { left: el.scrollLeft, top: el.scrollTop };
+        viewportVersion = untrack(() => viewportVersion) + 1;
       }, 100);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -611,19 +639,33 @@
     let activePinch: {
       startDist: number;
       startZoom: number;
-      startMidX: number;
-      startMidY: number;
       finalMidX: number;
       finalMidY: number;
       previewZoom: number;
       anchor: ZoomAnchor;
+      snapshot: PinchLayoutSnapshot;
     } | null = null;
+    // After one finger of a 2-finger pinch lifts, consume remaining touches until
+    // all fingers leave the screen so a trailing finger cannot yank or flick scroll.
+    let pinchSettling = false;
     let penDown = false;
 
     const onPointerGuard = (e: PointerEvent) => {
       if (e.pointerType === 'pen') {
         penDown = e.type === 'pointerdown' && effectiveMode !== 'select';
       }
+    };
+
+    const applyPinchPreview = (state: NonNullable<typeof activePinch>) => {
+      const { scale, tx, ty } = computePinchTransform(
+        state.snapshot,
+        state.previewZoom,
+        state.finalMidX,
+        state.finalMidY,
+        el.scrollLeft,
+        el.scrollTop,
+      );
+      content.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
     };
 
     const finishPinch = () => {
@@ -636,16 +678,26 @@
         viewportX: state.finalMidX,
         viewportY: state.finalMidY,
       };
-      flushSync(() => {
-        pinching = false;
-        zoom = targetZoom;
-      });
+      const zoomChanged = Math.abs(targetZoom - zoom) >= 0.0005;
+      // Clear preview transform before flushing layout so layout/effects read un-transformed geometry.
       content.style.transform = '';
       content.style.transformOrigin = '';
+      flushSync(() => {
+        pinching = false;
+        if (zoomChanged) zoom = targetZoom;
+      });
       applyZoomAnchor(anchor);
-      // Immediately render crisp canvases at the settled pinch zoom.
-      renderWidth = Math.max(1, (size - 24) * targetZoom);
+      lastTileScroll = { left: el.scrollLeft, top: el.scrollTop };
+      // Immediately render crisp canvases at the settled pinch zoom & scroll offset.
+      if (zoomChanged) {
+        renderWidth = Math.max(1, (size - PDF_STACK_PADDING * 2) * targetZoom);
+      }
       viewportVersion = untrack(() => viewportVersion) + 1;
+    };
+
+    // Compensate immediately if iOS momentum/clamping shifts scroll mid-pinch.
+    const onPinchScroll = () => {
+      if (activePinch) applyPinchPreview(activePinch);
     };
 
     const onTouch = (e: TouchEvent) => {
@@ -654,16 +706,39 @@
         (t) => 'touchType' in t && (t as Touch & { touchType?: string }).touchType === 'stylus',
       );
       if (penDown || (effectiveMode !== 'select' && hasStylus)) {
+        if (activePinch) finishPinch();
+        pinchSettling = false;
         e.preventDefault();
         return;
       }
-      if (finger && isFreehandTool) return;
-
-      if (touches.length !== 2) {
+      if (finger && isFreehandTool) {
         if (activePinch) finishPinch();
+        pinchSettling = false;
         return;
       }
 
+      if (e.type === 'touchcancel') {
+        if (activePinch) finishPinch();
+        pinchSettling = false;
+        return;
+      }
+
+      if (touches.length !== 2) {
+        if (activePinch) {
+          e.preventDefault();
+          finishPinch();
+          pinchSettling = touches.length > 0;
+        } else if (pinchSettling) {
+          if (touches.length === 0) {
+            pinchSettling = false;
+          } else {
+            e.preventDefault();
+          }
+        }
+        return;
+      }
+
+      pinchSettling = false;
       e.preventDefault();
       const [a, b] = touches;
       const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -675,6 +750,11 @@
       if (!activePinch) {
         const anchor = captureZoomAnchor(midX, midY);
         if (!anchor) return;
+        const node = content.children[anchor.page - 1] as HTMLElement | undefined;
+        if (!node) return;
+        const viewportWidth = size || el.clientWidth;
+        const startPageWidth = Math.max(1, (viewportWidth - PDF_STACK_PADDING * 2) * zoom);
+        const startNodeHeight = node.getBoundingClientRect().height || node.offsetHeight;
         const originX = el.scrollLeft + midX;
         const originY = el.scrollTop + midY;
         content.style.transformOrigin = `${originX}px ${originY}px`;
@@ -682,22 +762,35 @@
         activePinch = {
           startDist: dist,
           startZoom: zoom,
-          startMidX: midX,
-          startMidY: midY,
           finalMidX: midX,
           finalMidY: midY,
           previewZoom: zoom,
           anchor,
+          snapshot: {
+            viewportWidth,
+            viewportHeight: el.clientHeight,
+            startPageWidth,
+            startNodeOffsetTop: node.offsetTop,
+            startNodeHeight,
+            startStackHeight: content.offsetHeight,
+            pageIndex: anchor.page - 1,
+            pageCount: content.children.length,
+            anchorXFrac: anchor.xFrac,
+            anchorYFrac: anchor.yFrac,
+            originX,
+            originY,
+          },
         };
       } else {
-        const nextZoom = clamp((activePinch.startZoom * dist) / activePinch.startDist, MIN_ZOOM, MAX_ZOOM);
-        const scale = nextZoom / activePinch.startZoom;
-        const tx = midX - activePinch.startMidX;
-        const ty = midY - activePinch.startMidY;
+        const nextZoom = clamp(
+          (activePinch.startZoom * dist) / activePinch.startDist,
+          MIN_ZOOM,
+          MAX_ZOOM,
+        );
         activePinch.previewZoom = nextZoom;
         activePinch.finalMidX = midX;
         activePinch.finalMidY = midY;
-        content.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+        applyPinchPreview(activePinch);
       }
     };
 
@@ -715,18 +808,21 @@
     for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
       el.addEventListener(name, onTouch, { passive: false });
     }
+    el.addEventListener('scroll', onPinchScroll, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
       content.style.transform = '';
       content.style.transformOrigin = '';
       pinching = false;
+      pinchSettling = false;
       for (const name of ['pointerdown', 'pointerup', 'pointercancel'] as const) {
         el.removeEventListener(name, onPointerGuard);
       }
       for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
         el.removeEventListener(name, onTouch);
       }
+      el.removeEventListener('scroll', onPinchScroll);
       el.removeEventListener('wheel', onWheel);
     };
   });
