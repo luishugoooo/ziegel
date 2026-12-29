@@ -11,6 +11,7 @@ export interface ZiegelTheme {
   mutedForeground: string;
   primary: string;
   primaryForeground: string;
+  link: string;
   accent: string;
   border: string;
   input: string;
@@ -30,6 +31,7 @@ export const lightTheme: ZiegelTheme = {
   mutedForeground: '#70655d',
   primary: '#a74430',
   primaryForeground: '#fbf9f5',
+  link: '#96412f',
   accent: '#ece4d9',
   border: '#dfd7cc',
   input: '#d8cfc3',
@@ -54,6 +56,7 @@ export const darkTheme: ZiegelTheme = {
   mutedForeground: '#a69d92',
   primary: '#d87b66',
   primaryForeground: '#1c1612',
+  link: '#df947d',
   accent: '#302721',
   border: '#362d27',
   input: '#433831',

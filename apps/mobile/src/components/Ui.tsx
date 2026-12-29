@@ -292,10 +292,12 @@ export function HighlightSwatches({
 
 export function SheetModal({
   title,
+  onBack,
   onClose,
   children,
 }: {
   title: string;
+  onBack?: () => void;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -305,7 +307,7 @@ export function SheetModal({
       visible
       transparent
       animationType="fade"
-      onRequestClose={onClose}
+      onRequestClose={onBack ?? onClose}
       supportedOrientations={[
         'portrait',
         'portrait-upside-down',
@@ -329,9 +331,24 @@ export function SheetModal({
           ]}
         >
           <View
-            style={[styles.modalHeader, { borderBottomColor: theme.border }]}
+            style={[
+              styles.modalHeader,
+              onBack && styles.modalHeaderWithBack,
+              { borderBottomColor: theme.border },
+            ]}
           >
-            <Text style={[styles.modalTitle, { color: theme.foreground }]}>
+            {onBack ? (
+              <IconButton
+                icon="chevron.left"
+                label="Back"
+                onPress={onBack}
+                size={15}
+              />
+            ) : null}
+            <Text
+              numberOfLines={1}
+              style={[styles.modalTitle, { color: theme.foreground }]}
+            >
               {title}
             </Text>
             <IconButton
@@ -461,13 +478,17 @@ const styles = StyleSheet.create({
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 4,
     paddingLeft: 16,
     paddingRight: 10,
     height: 48,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  modalHeaderWithBack: {
+    paddingLeft: 8,
+  },
   modalTitle: {
+    flex: 1,
     fontSize: 15,
     fontWeight: '600',
   },
