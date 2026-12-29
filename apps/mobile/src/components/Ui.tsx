@@ -1,5 +1,5 @@
 import type { HighlightColor } from '@ziegel/shared';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -10,9 +10,16 @@ import {
   Text,
   TextInput,
   type TextInputProps,
+  type TextStyle,
   View,
 } from 'react-native';
 import { useTheme, type ZiegelTheme } from '../theme';
+import {
+  useWorkspaceSelector,
+  workspaceBannerMessage,
+  workspaceStatus,
+} from '../workspace/useWorkspace';
+import type { Workspace } from '../workspace/workspace';
 import { Icon, type IconName } from './Icon';
 
 export const HIGHLIGHT_COLORS: readonly HighlightColor[] = [
@@ -132,6 +139,47 @@ export function ErrorBanner({
   );
 }
 
+/** Subscribes solely to workspace error banner state so panes never re-render on errors. */
+export const WorkspaceErrorBanner = memo(function WorkspaceErrorBanner({
+  workspace,
+}: {
+  workspace: Workspace;
+}) {
+  const message = useWorkspaceSelector(workspace, workspaceBannerMessage);
+  if (!message) return null;
+  return (
+    <ErrorBanner
+      message={message}
+      onPress={() => {
+        if (workspace.writeError) workspace.retry();
+        else if (workspace.error) workspace.fail('');
+        else if (workspace.pinError) void workspace.fetchPins();
+        else workspace.fail('');
+      }}
+    />
+  );
+});
+
+/** Subscribes solely to workspace status text so saving/syncing never re-renders parent panes. */
+export const WorkspaceStatusText = memo(function WorkspaceStatusText({
+  workspace,
+  hideWhenSynced = false,
+  style,
+}: {
+  workspace: Workspace;
+  hideWhenSynced?: boolean;
+  style?: TextStyle;
+}) {
+  const theme = useTheme();
+  const status = useWorkspaceSelector(workspace, workspaceStatus);
+  if (hideWhenSynced && (!workspace.session || status === 'Synced')) {
+    return null;
+  }
+  return (
+    <Text style={[{ color: theme.mutedForeground }, style]}>{status}</Text>
+  );
+});
+
 export function Field({
   label,
   theme,
@@ -223,6 +271,7 @@ export function HighlightSwatches({
             accessibilityRole="button"
             accessibilityLabel={item}
             onPress={() => onChange(item)}
+            hitSlop={4}
             style={[
               styles.swatchOuter,
               active && { borderColor: theme.highlights[item] },
@@ -306,15 +355,15 @@ export function SheetModal({
 
 const styles = StyleSheet.create({
   iconButton: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
   },
   button: {
-    minHeight: 38,
-    paddingHorizontal: 14,
+    minHeight: 44,
+    paddingHorizontal: 16,
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
@@ -324,6 +373,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   errorBanner: {
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
@@ -340,7 +391,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   input: {
-    minHeight: 38,
+    minHeight: 40,
     borderWidth: 1,
     borderRadius: 7,
     paddingHorizontal: 11,
@@ -355,7 +406,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 4,
+    minHeight: 44,
+    paddingVertical: 8,
   },
   checkbox: {
     width: 20,
@@ -372,21 +424,21 @@ const styles = StyleSheet.create({
   swatchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   swatchOuter: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 2,
     borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   swatchDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
   },
   modalBackdrop: {
     flex: 1,
