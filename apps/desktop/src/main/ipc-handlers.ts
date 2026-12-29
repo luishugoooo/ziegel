@@ -8,8 +8,11 @@ import {
 } from '@ziegel/editor/markdown/syntax';
 import {
   expandHighlightEmbedsForExport,
+  formatAuthorName,
   generateBibtex,
   generateRis,
+  pdfPageLabel,
+  sourceAttachment,
   toCslItem,
 } from '@ziegel/shared';
 import type { BrowserWindow, Dialog, Shell } from 'electron';
@@ -1109,7 +1112,53 @@ export function createAppHandlers({
           throw new Error('Expected a canvas file.');
         const raw = await workspaces.readNote(path, workspaceId);
         const canvas = parseCanvasFile(raw);
-        const svg = renderCanvasSvg(canvas);
+        const highlightLookup = new Map(
+          active.sources.flatMap((source) =>
+            source.highlights.map(
+              (highlight) => [highlight.id, { source, highlight }] as const,
+            ),
+          ),
+        );
+        const svg = renderCanvasSvg(canvas, {
+          resolveHighlight(highlightId) {
+            const found = highlightLookup.get(highlightId);
+            if (!found) {
+              return {
+                color: 'amber',
+                quote: '',
+                citation: '',
+                missing: true,
+              };
+            }
+            const { source, highlight } = found;
+            const author = source.authors[0]
+              ? formatAuthorName(source.authors[0])
+              : source.title;
+            let location = '';
+            if (highlight.anchor.kind === 'pdf') {
+              const attachment = sourceAttachment(
+                source,
+                highlight.attachmentSha256,
+              );
+              const labels =
+                attachment?.kind === 'pdf' ? attachment.pageLabels : undefined;
+              location = `p. ${pdfPageLabel(highlight.anchor.page, labels)}`;
+            } else if (highlight.section?.trim()) {
+              location = highlight.section.trim();
+            } else if (highlight.anchor.kind === 'epub') {
+              location = `Ch. ${highlight.anchor.sectionIndex + 1}`;
+            }
+            const reference = [author, source.year].filter(Boolean).join(' ');
+            const citation = [reference, location].filter(Boolean).join(', ');
+            return {
+              color: highlight.color,
+              quote: highlight.text,
+              citation,
+              annotation: highlight.annotation,
+              missing: false,
+            };
+          },
+        });
         const stem = basename(path, extname(path));
         const target = await dialog.showSaveDialog({
           title: 'Export canvas as SVG',

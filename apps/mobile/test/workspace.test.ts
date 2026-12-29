@@ -935,3 +935,112 @@ test('closing a canvas drains final native revisions before freeing its replica'
   expect(restored.canvases.get(id)?.paper).toBe('ruled');
   restored.close();
 });
+
+test('canvas embedded highlights place in viewport without stacking, resize/move, delete without removing source highlight, and undo cleanly', async () => {
+  const { device } = memory();
+  const ws = new Workspace(ref, null, device, () => {});
+  await ws.open(true);
+  const srcId = ws.importPdf(file);
+  const s = ws.projection?.workspace.sources[0];
+  if (!s) throw new Error('Missing source');
+
+  const hl1 = {
+    ...highlight,
+    id: 'hl-a',
+    sourceId: srcId,
+    text: 'First quote',
+  };
+  const hl2 = {
+    ...highlight,
+    id: 'hl-b',
+    sourceId: srcId,
+    text: 'Second quote',
+  };
+  ws.highlight(s, hl1);
+  ws.highlight(s, hl2);
+  await until(() => !ws.saving);
+
+  const canvasId = ws.createCanvas('Reading Notes');
+  await ws.openCanvas(canvasId);
+  const unregister = ws.registerCanvasViewport(canvasId, async () => ({
+    minY: 500,
+    maxY: 1100,
+  }));
+
+  const savedSource = ws.projection?.workspace.sources[0];
+  if (!savedSource) throw new Error('Missing saved source');
+  const first = await ws.embedHighlightInCanvas(
+    canvasId,
+    savedSource.highlights[0],
+  );
+  const second = await ws.embedHighlightInCanvas(
+    canvasId,
+    savedSource.highlights[1],
+  );
+  unregister();
+
+  // Both embeds land inside the visible viewport and do not stack on top of each other.
+  expect(first.y).toBeGreaterThanOrEqual(500);
+  expect(first.y).toBeLessThan(1100);
+  expect(second.y).toBeGreaterThanOrEqual(500);
+  expect(second.y).toBeLessThan(1100);
+  expect(
+    Math.abs(first.x - second.x) >= 20 || Math.abs(first.y - second.y) >= 20,
+  ).toBe(true);
+
+  // Move and resize the first embedded card.
+  ws.editCanvas(canvasId, [
+    {
+      kind: 'move-item',
+      id: first.id,
+      placement: { x: 140, y: 620, width: 520 },
+    },
+  ]);
+
+  // Delete the first embedded card from the canvas; source PDF highlight MUST stay intact.
+  ws.editCanvas(canvasId, [{ kind: 'delete-item', id: first.id }]);
+  expect(
+    ws.canvases
+      .get(canvasId)
+      ?.toCanvasFile()
+      .items.map((item) => item.id),
+  ).toEqual([second.id]);
+  expect(
+    ws.projection?.workspace.sources[0].highlights.map((h) => h.id).sort(),
+  ).toEqual(['hl-a', 'hl-b']);
+
+  // Undo deletion by upserting a fresh UUID (avoiding permanent CRDT tombstone reuse).
+  const restoredId = crypto.randomUUID();
+  ws.editCanvas(canvasId, [
+    {
+      kind: 'upsert-item',
+      item: {
+        ...first,
+        id: restoredId,
+        x: 140,
+        y: 620,
+        width: 520,
+      },
+    },
+  ]);
+  await until(() => !ws.saving);
+  ws.close();
+
+  const reloaded = new Workspace(ref, null, device, () => {});
+  await reloaded.open();
+  await reloaded.openCanvas(canvasId);
+  const loadedItems =
+    reloaded.canvases.get(canvasId)?.toCanvasFile().items ?? [];
+  expect(loadedItems).toHaveLength(2);
+  const restoredItem = loadedItems.find((item) => item.id === restoredId);
+  expect(restoredItem).toEqual({
+    id: restoredId,
+    z: first.z,
+    kind: 'highlight',
+    highlightId: first.highlightId,
+    x: 140,
+    y: 620,
+    width: 520,
+  });
+  reloaded.close();
+});

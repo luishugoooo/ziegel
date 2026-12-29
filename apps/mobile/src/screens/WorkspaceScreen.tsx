@@ -337,6 +337,7 @@ export function WorkspaceScreen({
                     key={noteId}
                     workspace={workspace}
                     docId={noteId}
+                    reveal={reveal}
                     suspended={canvasSuspended}
                     onToggleLibrary={noteToggleLibrary}
                     onOpenSource={openSourceFromNote}

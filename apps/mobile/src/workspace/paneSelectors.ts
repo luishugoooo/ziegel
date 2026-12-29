@@ -1,10 +1,12 @@
-import type { CanvasFile } from '@ziegel/canvas';
+import { type CanvasFile, compareCanvasOrder } from '@ziegel/canvas';
 import {
   formatAuthorName,
   type NoteSummary,
+  pdfPageLabel,
   type SourceAttachment,
   type SourceHighlight,
   type SourceItem,
+  sourceAttachment,
 } from '@ziegel/shared';
 import type { WorkspaceProjection } from '@ziegel/sync-core';
 import { pdfFiles, type Workspace } from './workspace';
@@ -105,6 +107,7 @@ export interface CanvasPaneState {
 export function buildCanvasCardsJson(
   canvasFile: CanvasFile | null,
   sources: readonly SourceItem[],
+  pageLabels?: ReadonlyMap<string, string[] | null>,
 ): string {
   if (!canvasFile || canvasFile.items.length === 0) return '[]';
   const lookup = new Map<
@@ -116,30 +119,46 @@ export function buildCanvasCardsJson(
       lookup.set(h.id, { source: s, highlight: h });
     }
   }
+  const ordered = [...canvasFile.items].sort(compareCanvasOrder);
   return JSON.stringify(
-    canvasFile.items.map((item) => {
+    ordered.map((item) => {
       const resolved = lookup.get(item.highlightId);
       if (!resolved) {
         return {
           id: item.id,
+          z: item.z,
           highlightId: item.highlightId,
           x: item.x,
           y: item.y,
           width: item.width,
           color: 'amber',
-          quote: 'Highlight unavailable',
+          quote: '',
           citation: '',
+          missing: true,
         };
       }
       const { source, highlight } = resolved;
       const author = source.authors[0]
         ? formatAuthorName(source.authors[0])
         : source.title;
-      const page =
-        highlight.anchor.kind === 'pdf' ? `p. ${highlight.anchor.page}` : '';
-      const citation = [author, source.year, page].filter(Boolean).join(', ');
+      let pageText = '';
+      if (highlight.anchor.kind === 'pdf') {
+        const attachment = sourceAttachment(source, highlight.attachmentSha256);
+        const labels =
+          attachment?.kind === 'pdf'
+            ? (pageLabels?.get(attachment.sha256) ?? attachment.pageLabels)
+            : undefined;
+        pageText = `p. ${pdfPageLabel(highlight.anchor.page, labels)}`;
+      } else if (highlight.section?.trim()) {
+        pageText = highlight.section.trim();
+      } else if (highlight.anchor.kind === 'epub') {
+        pageText = `Ch. ${highlight.anchor.sectionIndex + 1}`;
+      }
+      const reference = [author, source.year].filter(Boolean).join(' ');
+      const citation = [reference, pageText].filter(Boolean).join(', ');
       return {
         id: item.id,
+        z: item.z,
         highlightId: item.highlightId,
         x: item.x,
         y: item.y,
@@ -147,7 +166,9 @@ export function buildCanvasCardsJson(
         color: highlight.color,
         quote: highlight.text,
         citation,
+        pageLabel: pageText || undefined,
         annotation: highlight.annotation,
+        missing: false,
       };
     }),
   );
@@ -163,7 +184,11 @@ export function selectCanvasPaneState(
   const title = entry ? workspace.canvasTitle(entry) : 'Canvas';
   const writable = canvasSupported && workspace.writable && Boolean(entry);
   const sources = workspace.projection?.workspace.sources ?? [];
-  const cardsJson = buildCanvasCardsJson(canvasFile, sources);
+  const cardsJson = buildCanvasCardsJson(
+    canvasFile,
+    sources,
+    workspace.pageLabels,
+  );
   return { title, writable, cardsJson };
 }
 

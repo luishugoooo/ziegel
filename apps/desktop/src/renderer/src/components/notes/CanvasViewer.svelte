@@ -5,13 +5,16 @@
     type CanvasPaper,
     canvasContentHeight,
     canvasPalette,
+    compareCanvasOrder,
     parseCanvasFile,
     renderCanvas2D,
   } from '@ziegel/canvas';
   import {
     formatAuthorName,
+    pdfPageLabel,
     type SourceHighlight,
     type SourceItem,
+    sourceAttachment,
   } from '@ziegel/shared';
   import {
     ArrowUpRight,
@@ -94,6 +97,8 @@
     quote: string;
     citation: string;
     annotation?: string;
+    missing: boolean;
+    tooltip: string;
     source?: SourceItem;
     highlight?: SourceHighlight;
   }
@@ -109,7 +114,8 @@
         lookup.set(highlight.id, { source, highlight });
       }
     }
-    return canvasFile.items.map((item) => {
+    const ordered = [...canvasFile.items].sort(compareCanvasOrder);
+    return ordered.map((item) => {
       const resolved = lookup.get(item.highlightId);
       if (!resolved) {
         return {
@@ -119,16 +125,42 @@
           y: item.y,
           width: item.width,
           color: 'amber',
-          quote: 'Highlight unavailable',
+          quote: '',
           citation: '',
+          missing: true,
+          tooltip: 'Source highlight was deleted or is unavailable',
         };
       }
       const { source, highlight } = resolved;
       const author = source.authors[0]
         ? formatAuthorName(source.authors[0])
         : source.title;
-      const page =
-        highlight.anchor.kind === 'pdf' ? `p. ${highlight.anchor.page}` : '';
+      let location = '';
+      if (highlight.anchor.kind === 'pdf') {
+        const attachment = sourceAttachment(
+          source,
+          highlight.attachmentSha256,
+        );
+        const labels =
+          attachment?.kind === 'pdf'
+            ? (workbench.semantic.pageLabels(source, attachment.sha256) ??
+              attachment.pageLabels)
+            : undefined;
+        location = `p. ${pdfPageLabel(highlight.anchor.page, labels)}`;
+      } else if (highlight.section?.trim()) {
+        location = highlight.section.trim();
+      } else if (highlight.anchor.kind === 'epub') {
+        location = `Ch. ${highlight.anchor.sectionIndex + 1}`;
+      }
+      const reference = [author, source.year].filter(Boolean).join(' ');
+      const citation = [reference, location].filter(Boolean).join(', ');
+      const trimmedQuote = highlight.text.trim();
+      const trimmedNote = highlight.annotation?.trim();
+      const tooltipParts = [
+        trimmedQuote,
+        citation,
+        trimmedNote,
+      ].filter(Boolean);
       return {
         id: item.id,
         highlightId: item.highlightId,
@@ -136,9 +168,11 @@
         y: item.y,
         width: item.width,
         color: highlight.color,
-        quote: highlight.text,
-        citation: [author, source.year, page].filter(Boolean).join(', '),
-        annotation: highlight.annotation,
+        quote: trimmedQuote,
+        citation,
+        annotation: trimmedNote,
+        missing: false,
+        tooltip: tooltipParts.join('\n'),
         source,
         highlight,
       };
@@ -295,7 +329,7 @@
     }
   }
 
-  function jumpToCard(card: ResolvedCard) {
+  function jumpToCard(card: ResolvedCard, event: MouseEvent) {
     if (!card.source || !card.highlight) return;
     const page =
       card.highlight.anchor.kind === 'pdf'
@@ -305,7 +339,7 @@
       card.source.id,
       page,
       card.highlight.id,
-      false,
+      event.metaKey || event.ctrlKey,
       card.highlight.attachmentSha256,
     );
   }
@@ -403,29 +437,41 @@
           <button
             type="button"
             disabled={!card.source}
-            onclick={() => jumpToCard(card)}
+            title={card.tooltip}
+            onclick={(event) => jumpToCard(card, event)}
             class="canvas-hl-card absolute flex flex-col items-start gap-1 rounded-md border text-left transition-colors"
             data-color={card.color}
             data-mode={pageMode}
+            data-missing={card.missing ? 'true' : undefined}
             style:left="{card.x * scale}px"
             style:top="{card.y * scale}px"
             style:width="{card.width * scale}px"
             style:font-size="{Math.max(10, 13 * scale)}px"
             style:padding="{Math.max(6, 8 * scale)}px {Math.max(8, 10 * scale)}px {Math.max(6, 8 * scale)}px {Math.max(10, 13 * scale)}px"
           >
-            <span class="font-serif leading-snug">
-              {card.quote ? `“${card.quote}”` : 'Highlight'}
-            </span>
+            {#if card.missing}
+              <span class="font-serif italic leading-snug opacity-70">
+                Highlight unavailable
+              </span>
+            {:else if card.quote}
+              <span class="line-clamp-6 w-full break-words font-serif leading-snug">
+                “{card.quote}”
+              </span>
+            {:else if !card.annotation}
+              <span class="font-serif leading-snug">Highlight</span>
+            {/if}
             {#if card.citation}
-              <span class="inline-flex items-center gap-0.5 text-[0.82em] font-medium text-[var(--ziegel-link)]">
-                {card.citation}
+              <span class="inline-flex max-w-full items-center gap-0.5 truncate text-[0.82em] font-medium text-[var(--ziegel-link)]">
+                <span class="truncate">{card.citation}</span>
                 {#if card.source}
-                  <ArrowUpRight size={Math.max(10, Math.round(12 * scale))} strokeWidth={1.75} />
+                  <ArrowUpRight class="shrink-0" size={Math.max(10, Math.round(12 * scale))} strokeWidth={1.75} />
                 {/if}
               </span>
             {/if}
             {#if card.annotation}
-              <span class="text-[0.88em] opacity-80">{card.annotation}</span>
+              <span class="line-clamp-4 w-full break-words text-[0.88em] opacity-80">
+                {card.annotation}
+              </span>
             {/if}
           </button>
         {/each}
@@ -463,6 +509,15 @@
   }
   .canvas-hl-card[data-color='slate'] {
     border-left-color: var(--hl-slate);
+  }
+  .canvas-hl-card[data-missing='true'] {
+    border-style: dashed;
+    border-left-style: solid;
+    border-left-color: rgba(112, 101, 93, 0.55);
+    cursor: default;
+  }
+  .canvas-hl-card:not(:disabled) {
+    cursor: pointer;
   }
   .canvas-hl-card:not(:disabled):hover {
     filter: brightness(0.97);

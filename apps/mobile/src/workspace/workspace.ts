@@ -1,9 +1,11 @@
 import type { ChangeSet } from '@codemirror/state';
 import {
   type CanvasFile,
+  type CanvasHighlightItem,
   type CanvasOp,
   type CanvasPaper,
-  canvasBounds,
+  type CanvasViewport,
+  computeNextHighlightPlacement,
 } from '@ziegel/canvas';
 import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import { noteHeading, noteLinkId } from '@ziegel/editor/markdown/syntax';
@@ -126,7 +128,22 @@ export class Workspace {
   private activeId?: string;
   private activeCanvasId?: string;
   private canvasHolds = new Map<string, number>();
+  private canvasViewports = new Map<
+    string,
+    () => Promise<CanvasViewport | undefined>
+  >();
   private finishingCanvases = new Set<Promise<void>>();
+  registerCanvasViewport(
+    id: string,
+    provider: () => Promise<CanvasViewport | undefined>,
+  ) {
+    this.canvasViewports.set(id, provider);
+    return () => {
+      if (this.canvasViewports.get(id) === provider) {
+        this.canvasViewports.delete(id);
+      }
+    };
+  }
   finishCanvasSession(task: Promise<void>) {
     this.finishingCanvases.add(task);
     void task
@@ -1119,8 +1136,18 @@ export class Workspace {
   async embedHighlightInCanvas(
     id: string,
     h: SourceHighlight,
-    signal?: AbortSignal,
-  ) {
+    signalOrOptions?:
+      | AbortSignal
+      | { signal?: AbortSignal; viewport?: CanvasViewport },
+  ): Promise<CanvasHighlightItem> {
+    const signal =
+      signalOrOptions && 'aborted' in signalOrOptions
+        ? signalOrOptions
+        : signalOrOptions?.signal;
+    const explicitViewport =
+      signalOrOptions && !('aborted' in signalOrOptions)
+        ? signalOrOptions.viewport
+        : undefined;
     const release = this.holdCanvas(id);
     try {
       if (!this.canvases.has(id)) await this.restoreCanvas(id, true);
@@ -1153,6 +1180,14 @@ export class Workspace {
         });
       }
       signal?.throwIfAborted();
+      let viewport = explicitViewport;
+      if (!viewport) {
+        const provider = this.canvasViewports.get(id);
+        if (provider) {
+          viewport = await provider().catch(() => undefined);
+          signal?.throwIfAborted();
+        }
+      }
       const doc = this.canvases.get(id);
       if (!doc || !this.canvasIds.has(id))
         throw new Error('Canvas unavailable.');
@@ -1162,16 +1197,15 @@ export class Workspace {
       if (!current || !canEmbedHighlight(current))
         throw new Error('Highlight unavailable.');
       const file = doc.toCanvasFile();
-      const bounds = canvasBounds(file);
-      const y = bounds ? Math.ceil(bounds.maxY + 48) : 64;
-      const item = {
+      const placement = computeNextHighlightPlacement(file, { viewport });
+      const item: CanvasHighlightItem = {
         id: uid(),
         z: doc.nextItemZ(),
-        kind: 'highlight' as const,
+        kind: 'highlight',
         highlightId: h.id,
-        x: Math.min(64, file.width * 0.1),
-        y,
-        width: Math.min(380, file.width * 0.8),
+        x: placement.x,
+        y: placement.y,
+        width: placement.width,
       };
       this.edit(
         [doc],
@@ -1179,6 +1213,7 @@ export class Workspace {
         undefined,
         () => this.receiveCanvas(doc, 'local'),
       );
+      return item;
     } finally {
       release();
     }

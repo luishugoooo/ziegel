@@ -3,6 +3,7 @@ import {
   type CanvasOp,
   type CanvasPaper,
   canvasPapers,
+  diffCanvasItems,
   diffCanvasStrokes,
   serializeCanvasFile,
 } from '@ziegel/canvas';
@@ -54,6 +55,7 @@ const paperLabels: Record<CanvasPaper, string> = {
 export const CanvasPane = memo(function CanvasPane({
   workspace,
   docId,
+  reveal,
   suspended = false,
   onToggleLibrary,
   onOpenSource,
@@ -61,6 +63,7 @@ export const CanvasPane = memo(function CanvasPane({
 }: {
   workspace: Workspace;
   docId: string;
+  reveal?: { id: string };
   suspended?: boolean;
   onToggleLibrary?: () => void;
   onOpenSource: (source: SourceItem, jump?: Jump, hash?: string) => void;
@@ -159,7 +162,10 @@ export const CanvasPane = memo(function CanvasPane({
           const w = file.width;
           enqueue((h) => h.setWidth(w));
         }
-        const ops = diffCanvasStrokes(previous.strokes, file.strokes);
+        const ops: CanvasOp[] = [
+          ...diffCanvasStrokes(previous.strokes, file.strokes),
+          ...diffCanvasItems(previous.items, file.items),
+        ];
         if (ops.length) {
           const payload = JSON.stringify(ops);
           enqueue((h) => h.applyRemoteOps(payload));
@@ -242,6 +248,23 @@ export const CanvasPane = memo(function CanvasPane({
     lastCardsRef.current = cardsJson;
     enqueue((h) => h.setCards(cardsJson));
   }, [cardsJson, enqueue]);
+
+  // Register viewport query so newly embedded highlights land in view.
+  useEffect(() => {
+    if (!nativeReady) return;
+    return workspace.registerCanvasViewport(docId, async () => {
+      const handle = nativeRef.current;
+      if (!handle || closingRef.current) return undefined;
+      return handle.getViewport();
+    });
+  }, [workspace, docId, nativeReady]);
+
+  // Scroll to and select a newly embedded or revealed highlight.
+  useEffect(() => {
+    if (!nativeReady || !initializedRef.current || !reveal) return;
+    const highlightId = reveal.id;
+    enqueue((h) => h.revealHighlight(highlightId));
+  }, [reveal, nativeReady, enqueue]);
 
   function cyclePaper() {
     if (!writable || !canvasFile) return;
