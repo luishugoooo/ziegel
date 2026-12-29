@@ -80,7 +80,7 @@ try {
     ).__ziegelReceive({
       type: 'init',
       docId: 'note-1',
-      text: '# Lecture\n\nHello',
+      text: '# Lecture\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\nHello',
       writable: true,
       live: true,
       context: {
@@ -99,6 +99,264 @@ try {
   await editorPage.keyboard.type(' world');
   const editMsg = editorMessages.find((m) => m.type === 'edits');
   assert.ok(editMsg, 'Editor should emit UTF-16 edit ops');
+
+  // 1a. Pen -> Touch switch on already-focused Markdown editor forces a clean
+  //     blur -> focus transition so iPadOS re-presents the software keyboard,
+  //     while subsequent Touch -> Touch taps do not spuriously blur.
+  const penToTouch = await editorPage.evaluate(async () => {
+    const content = document.querySelector<HTMLElement>(
+      '[aria-label="Markdown"]',
+    );
+    if (!content) throw new Error('Missing Markdown contentDOM');
+    content.focus();
+    const events: string[] = [];
+    const onBlur = () => events.push('blur');
+    const onFocus = () => events.push('focus');
+    content.addEventListener('blur', onBlur);
+    content.addEventListener('focus', onFocus);
+
+    const rect = content.getBoundingClientRect();
+    const x = rect.left + 40;
+    const y = rect.top + 30;
+    const fire = (
+      target: EventTarget,
+      type: string,
+      pointerType: string,
+      pointerId: number,
+      cx = x,
+      cy = y,
+    ) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId,
+          pointerType,
+          isPrimary: true,
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+
+    // Apple Pencil interaction while editor stays focused.
+    fire(content, 'pointerdown', 'pen', 1);
+    fire(content, 'pointerup', 'pen', 1);
+
+    // Switch to finger tap on the same focused editor.
+    fire(content, 'pointerdown', 'touch', 2);
+    const blurredOnDown = document.activeElement !== content;
+    fire(content, 'pointerup', 'touch', 2);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const focusedAfterTap = document.activeElement === content;
+    const eventsAfterSwitch = [...events];
+
+    // Subsequent finger tap must not spuriously blur.
+    events.length = 0;
+    fire(content, 'pointerdown', 'touch', 3);
+    fire(content, 'pointerup', 'touch', 3);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const eventsAfterSecondTouch = [...events];
+
+    // Pen -> Touch scroll (drag > 10px) blurs on down and must NOT refocus.
+    events.length = 0;
+    fire(content, 'pointerdown', 'pen', 4);
+    fire(content, 'pointerup', 'pen', 4);
+    fire(content, 'pointerdown', 'touch', 5, x, y);
+    fire(window, 'pointermove', 'touch', 5, x, y + 36);
+    fire(window, 'pointerup', 'touch', 5, x, y + 36);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const focusedAfterScroll = document.activeElement === content;
+
+    // Host keyboard-hidden while focused (e.g. Scribble / split-screen Pencil)
+    // arms recovery on next touch tap; keyboard-shown prevents blur.
+    content.focus();
+    events.length = 0;
+    const receive = (window as unknown as { __ziegelReceive(m: unknown): void })
+      .__ziegelReceive;
+    receive({ type: 'keyboard-shown' });
+    fire(content, 'pointerdown', 'touch', 6);
+    fire(content, 'pointerup', 'touch', 6);
+    const eventsWhileKeyboardOpen = [...events];
+
+    receive({ type: 'keyboard-hidden' });
+    fire(content, 'pointerdown', 'touch', 7);
+    fire(content, 'pointerup', 'touch', 7);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const eventsAfterKeyboardHidden = [...events];
+    const focusedAfterKeyboardHidden = document.activeElement === content;
+
+    content.removeEventListener('blur', onBlur);
+    content.removeEventListener('focus', onFocus);
+
+    return {
+      blurredOnDown,
+      focusedAfterTap,
+      eventsAfterSwitch,
+      eventsAfterSecondTouch,
+      focusedAfterScroll,
+      eventsWhileKeyboardOpen,
+      eventsAfterKeyboardHidden,
+      focusedAfterKeyboardHidden,
+    };
+  });
+  assert.equal(
+    penToTouch.blurredOnDown,
+    true,
+    'Touch pointerdown after pen must blur already-focused editor',
+  );
+  assert.equal(
+    penToTouch.focusedAfterTap,
+    true,
+    'Touch tap after pen must refocus editor',
+  );
+  assert.deepEqual(
+    penToTouch.eventsAfterSwitch,
+    ['blur', 'focus'],
+    'Pen-to-touch tap should emit a clean blur -> focus cycle',
+  );
+  assert.deepEqual(
+    penToTouch.eventsAfterSecondTouch,
+    [],
+    'Subsequent touch-to-touch tap must not spuriously blur',
+  );
+  assert.equal(
+    penToTouch.focusedAfterScroll,
+    false,
+    'Touch scroll drag after pen must not refocus editor',
+  );
+  assert.deepEqual(
+    penToTouch.eventsWhileKeyboardOpen,
+    [],
+    'Touch tap while keyboard is already shown must not blur',
+  );
+  assert.deepEqual(
+    penToTouch.eventsAfterKeyboardHidden,
+    ['blur', 'focus'],
+    'Touch tap after keyboard hides while focused should emit blur -> focus',
+  );
+  assert.equal(
+    penToTouch.focusedAfterKeyboardHidden,
+    true,
+    'Editor should remain focused after keyboard-hidden recovery tap',
+  );
+
+  // 1b. Pen -> Touch inside an interactive table cell recovers focus cleanly.
+  await editorPage
+    .locator('.note-table-widget td[data-row="1"]')
+    .first()
+    .click();
+  await editorPage.locator('.note-table-cell-input').waitFor({
+    timeout: 2000,
+  });
+  const tablePenToTouch = await editorPage.evaluate(async () => {
+    const cellContent = document.querySelector<HTMLElement>(
+      '.note-table-cell-input',
+    );
+    if (!cellContent) throw new Error('Missing table cell editor');
+    const rect = cellContent.getBoundingClientRect();
+    const x = rect.left + 8;
+    const y = rect.top + 8;
+    const fire = (
+      target: EventTarget,
+      type: string,
+      pointerType: string,
+      pointerId: number,
+    ) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId,
+          pointerType,
+          isPrimary: true,
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    fire(cellContent, 'pointerdown', 'pen', 11);
+    fire(cellContent, 'pointerup', 'pen', 11);
+    fire(cellContent, 'pointerdown', 'touch', 12);
+    const closedOnDown = !document.querySelector('.note-table-cell-input');
+    fire(window, 'pointerup', 'touch', 12);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const reopened = document.querySelector<HTMLElement>(
+      '.note-table-cell-input',
+    );
+    return {
+      closedOnDown,
+      refocused: Boolean(reopened && document.activeElement === reopened),
+    };
+  });
+  assert.equal(
+    tablePenToTouch.closedOnDown,
+    true,
+    'Touch pointerdown after pen should blur active table cell',
+  );
+  assert.equal(
+    tablePenToTouch.refocused,
+    true,
+    'Touch tap after pen should reopen and refocus table cell',
+  );
+
+  // 1c. Pen -> Touch inside the toolbar search input recovers focus cleanly.
+  await editorPage
+    .locator('[aria-label="Markdown"] > .cm-line')
+    .first()
+    .click();
+  await editorPage.locator('[aria-label="Cite"]').click();
+  await editorPage.locator('.note-picker input[type="search"]').waitFor({
+    timeout: 2000,
+  });
+  const pickerPenToTouch = await editorPage.evaluate(async () => {
+    const input = document.querySelector<HTMLInputElement>(
+      '.note-picker input[type="search"]',
+    );
+    if (!input) throw new Error('Missing picker search input');
+    const events: string[] = [];
+    input.addEventListener('blur', () => events.push('blur'));
+    input.addEventListener('focus', () => events.push('focus'));
+    const rect = input.getBoundingClientRect();
+    const x = rect.left + 12;
+    const y = rect.top + 12;
+    const fire = (type: string, pointerType: string, pointerId: number) =>
+      input.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId,
+          pointerType,
+          isPrimary: true,
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    fire('pointerdown', 'pen', 21);
+    fire('pointerup', 'pen', 21);
+    fire('pointerdown', 'touch', 22);
+    fire('pointerup', 'touch', 22);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return {
+      events,
+      focused: document.activeElement === input,
+    };
+  });
+  assert.deepEqual(
+    pickerPenToTouch.events,
+    ['blur', 'focus'],
+    'Pen-to-touch tap on toolbar search input should emit blur -> focus',
+  );
+  assert.equal(
+    pickerPenToTouch.focused,
+    true,
+    'Toolbar search input should regain focus after pen-to-touch tap',
+  );
+
   await editorPage.close();
 
   // 2. Verify scoped PDF reader WebView (dist/pdf.html) at 2x Retina DPR

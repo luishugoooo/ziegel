@@ -18,6 +18,10 @@
   import { createNoteLinkIndex, noteTitleKey } from '@ziegel/editor/markdown/syntax';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import NoteToolbar from './NoteToolbar.svelte';
+  import {
+    attachTouchKeyboardRecovery,
+    type TouchKeyboardController,
+  } from './touch-keyboard';
   import { callHostRpc, onHostMessage, readHostBlob, sendToHost } from './webview-rpc';
 
   interface EditorContextPayload {
@@ -56,6 +60,7 @@
   let cite = $state.raw<MarkdownCitationContext | null>(null);
   let cell = $state.raw<EditorView | null>(null);
   let reveal = $state.raw<{ id: string; nonce: number } | null>(null);
+  let touchKeyboard: TouchKeyboardController | null = null;
   const dismiss = () => (cite = null);
 
   onMount(() => {
@@ -90,6 +95,10 @@
         ctxPayload = msg.context as EditorContextPayload;
       } else if (msg.type === 'reveal-highlight' && typeof msg.id === 'string') {
         reveal = { id: msg.id, nonce: Date.now() };
+      } else if (msg.type === 'keyboard-hidden') {
+        touchKeyboard?.notifyKeyboardHidden();
+      } else if (msg.type === 'keyboard-shown') {
+        touchKeyboard?.notifyKeyboardShown();
       }
     });
     sendToHost({ type: 'ready' });
@@ -249,11 +258,15 @@
       });
       editor = view;
       marks = markdownFormattingState(view.state);
+      const noteRoot = view.dom.closest<HTMLElement>('.note');
+      const keyboard = noteRoot ? attachTouchKeyboardRecovery(noteRoot, view) : null;
+      touchKeyboard = keyboard;
       const viewport = window.visualViewport;
       const resize = () => {
         if (!viewport) return;
         const bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
-        view.dom.closest<HTMLElement>('.note')?.style.setProperty('--keyboard', `${bottom}px`);
+        noteRoot?.style.setProperty('--keyboard', `${bottom}px`);
+        keyboard?.syncViewportInset(bottom);
       };
       const observer = new ResizeObserver(() => {
         view.requestMeasure();
@@ -268,6 +281,8 @@
         observer.disconnect();
         viewport?.removeEventListener('resize', resize);
         viewport?.removeEventListener('scroll', resize);
+        keyboard?.destroy();
+        if (touchKeyboard === keyboard) touchKeyboard = null;
         editor = null;
         view.destroy();
       };
