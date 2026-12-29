@@ -1,3 +1,7 @@
+import type {
+  CitationForm,
+  MarkdownCitationContext,
+} from '@ziegel/editor/citations';
 import {
   canEmbedHighlight,
   type HighlightColor,
@@ -7,13 +11,35 @@ import {
 } from '@ziegel/shared';
 import { sourceDraft, sourceInput } from '@ziegel/ui/source-draft';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { Session } from '../api';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  type TextInputInstance,
+  type TextInputSelectionChangeEvent,
+  View,
+} from 'react-native';
+import type { Jump, Session } from '../api';
 import { device } from '../device';
 import { useTheme } from '../theme';
+import {
+  activeCommentMention,
+  estimateSelectionAfterEdit,
+  insertCommentCitation,
+  type ResolvedCommentSource,
+  rankCommentSources,
+  resolvedCommentSources,
+  type TextSelection,
+} from '../workspace/commentCitations';
 import { useWorkspace } from '../workspace/useWorkspace';
 import type { Workspace } from '../workspace/workspace';
 import { Icon } from './Icon';
+import {
+  CitedPaperChips,
+  InlinePaperSuggestions,
+  PaperPickerPanel,
+} from './PaperCitationPicker';
 import {
   CheckboxRow,
   Field,
@@ -22,6 +48,8 @@ import {
   PrimaryButton,
   SheetModal,
 } from './Ui';
+
+const CITE_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 } as const;
 
 export function LoginSheet({
   onDone,
@@ -315,6 +343,7 @@ export function AnnotationSheet({
   confirmDelete = false,
   canvasSupported,
   onShow,
+  onOpenSource,
   onClose,
 }: {
   workspace: Workspace;
@@ -322,13 +351,35 @@ export function AnnotationSheet({
   confirmDelete?: boolean;
   canvasSupported: boolean;
   onShow: (docId: string, highlightId: string) => void;
+  onOpenSource?: (source: SourceItem, jump?: Jump) => void;
   onClose: () => void;
 }) {
   useWorkspace(workspace);
   const theme = useTheme();
   const abortRef = useRef(new AbortController());
+  const commentInputRef = useRef<TextInputInstance | null>(null);
+  const initialComment = highlight.annotation ?? '';
   const [color, setColor] = useState<HighlightColor>(highlight.color);
-  const [comment, setComment] = useState(highlight.annotation ?? '');
+  const [comment, setComment] = useState(initialComment);
+  const selectionRef = useRef<TextSelection>({
+    start: initialComment.length,
+    end: initialComment.length,
+  });
+  const [selection, setSelection] = useState<TextSelection>(
+    () => selectionRef.current,
+  );
+  const [commentFocused, setCommentFocused] = useState(false);
+  const [pickingPaper, setPickingPaper] = useState(false);
+  const [paperQuery, setPaperQuery] = useState('');
+  const [dismissedMentionFrom, setDismissedMentionFrom] = useState<
+    number | null
+  >(null);
+  const pickerContextRef = useRef<{
+    selection: TextSelection;
+    mention: MarkdownCitationContext | null;
+  }>({ selection: selectionRef.current, mention: null });
+  const pendingCaretRef = useRef<number | null>(null);
+  const caretFrameRef = useRef<number | null>(null);
   const [confirming, setConfirming] = useState(confirmDelete);
   const [adding, setAdding] = useState(false);
   const [selectedDest, setSelectedDest] = useState('');
@@ -336,12 +387,79 @@ export function AnnotationSheet({
   useEffect(() => {
     void workspace.prepareCatalog();
     const controller = abortRef.current;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (caretFrameRef.current !== null) {
+        cancelAnimationFrame(caretFrameRef.current);
+      }
+    };
   }, [workspace]);
 
-  const source = workspace.projection?.workspace.sources.find(
-    (s) => s.id === highlight.sourceId,
+  useEffect(() => {
+    if (pickingPaper) return;
+    const caret = pendingCaretRef.current;
+    if (caret === null) return;
+    pendingCaretRef.current = null;
+    if (caretFrameRef.current !== null) {
+      cancelAnimationFrame(caretFrameRef.current);
+    }
+    caretFrameRef.current = requestAnimationFrame(() => {
+      caretFrameRef.current = null;
+      commentInputRef.current?.focus();
+      commentInputRef.current?.setSelection(caret, caret);
+    });
+  }, [pickingPaper]);
+
+  const allSources = workspace.projection?.workspace.sources ?? [];
+  const source = allSources.find((s) => s.id === highlight.sourceId);
+
+  const activeMention = useMemo(
+    () =>
+      commentFocused && workspace.writable && allSources.length > 0
+        ? activeCommentMention(comment, selection)
+        : null,
+    [commentFocused, workspace.writable, allSources.length, comment, selection],
   );
+
+  const showInlineSuggestions = Boolean(
+    !pickingPaper &&
+      activeMention &&
+      dismissedMentionFrom !== activeMention.from,
+  );
+
+  const inlineSources = useMemo(
+    () =>
+      showInlineSuggestions && activeMention
+        ? rankCommentSources(allSources, activeMention.query, {
+            currentSourceId: source?.id,
+            positions: workspace.positions,
+          })
+        : [],
+    [
+      showInlineSuggestions,
+      activeMention,
+      allSources,
+      source?.id,
+      workspace.positions,
+    ],
+  );
+
+  const pickerSources = useMemo(
+    () =>
+      pickingPaper
+        ? rankCommentSources(allSources, paperQuery, {
+            currentSourceId: source?.id,
+            positions: workspace.positions,
+          })
+        : [],
+    [pickingPaper, allSources, paperQuery, source?.id, workspace.positions],
+  );
+
+  const citedSources = useMemo(
+    () => resolvedCommentSources(comment, allSources, workspace.pageLabels),
+    [comment, allSources, workspace.pageLabels],
+  );
+
   if (!source) return null;
 
   const destinations = [
@@ -432,6 +550,102 @@ export function AnnotationSheet({
     }
   }
 
+  function handleCommentChange(nextText: string) {
+    const estimated = estimateSelectionAfterEdit(
+      comment,
+      nextText,
+      selectionRef.current,
+    );
+    selectionRef.current = estimated;
+    setSelection(estimated);
+    setComment(nextText);
+    setDismissedMentionFrom(null);
+  }
+
+  function handleCommentSelectionChange(event: TextInputSelectionChangeEvent) {
+    const next = event.nativeEvent.selection;
+    selectionRef.current = next;
+    setSelection((prev) =>
+      prev.start === next.start && prev.end === next.end ? prev : next,
+    );
+  }
+
+  function openPaperPicker() {
+    pickerContextRef.current = {
+      selection: selectionRef.current,
+      mention: activeMention,
+    };
+    setPaperQuery(activeMention?.query ?? '');
+    setPickingPaper(true);
+  }
+
+  function closePaperPicker() {
+    setPickingPaper(false);
+  }
+
+  function citePaper(
+    picked: SourceItem,
+    form: CitationForm,
+    fromPicker: boolean,
+  ) {
+    const targetSelection = fromPicker
+      ? pickerContextRef.current.selection
+      : selectionRef.current;
+    const targetMention = fromPicker
+      ? pickerContextRef.current.mention
+      : activeMention;
+    const inserted = insertCommentCitation(
+      comment,
+      targetSelection,
+      picked.citekey,
+      form,
+      targetMention,
+    );
+    const nextSelection = { start: inserted.caret, end: inserted.caret };
+    selectionRef.current = nextSelection;
+    setSelection(nextSelection);
+    setComment(inserted.text);
+    setDismissedMentionFrom(null);
+    if (fromPicker) {
+      pendingCaretRef.current = inserted.caret;
+      setPickingPaper(false);
+    } else {
+      if (caretFrameRef.current !== null) {
+        cancelAnimationFrame(caretFrameRef.current);
+      }
+      caretFrameRef.current = requestAnimationFrame(() => {
+        caretFrameRef.current = null;
+        commentInputRef.current?.focus();
+        commentInputRef.current?.setSelection(inserted.caret, inserted.caret);
+      });
+    }
+  }
+
+  function openCitedSource(item: ResolvedCommentSource) {
+    if (!onOpenSource) return;
+    if (!saveChanges()) return;
+    onOpenSource(item.source, item.page ? { page: item.page } : undefined);
+    onClose();
+  }
+
+  if (pickingPaper) {
+    return (
+      <SheetModal
+        title="Cite paper"
+        onBack={closePaperPicker}
+        onClose={onClose}
+      >
+        <PaperPickerPanel
+          query={paperQuery}
+          onChangeQuery={setPaperQuery}
+          sources={pickerSources}
+          allowInText={!pickerContextRef.current.mention?.inGroup}
+          onCite={(picked, form) => citePaper(picked, form, true)}
+        />
+      </SheetModal>
+    );
+  }
+
   return (
     <SheetModal title="Annotation" onClose={onClose}>
       {highlight.text ? (
@@ -454,15 +668,69 @@ export function AnnotationSheet({
         <HighlightSwatches color={color} onChange={setColor} />
       ) : null}
 
-      <Field
-        label="Comment"
-        theme={theme}
-        value={comment}
-        onChangeText={setComment}
-        editable={workspace.writable}
-        placeholder="Add a comment…"
-        multiline
-      />
+      <View style={styles.section}>
+        <View style={styles.commentHeader}>
+          <Text style={[styles.sectionLabel, { color: theme.mutedForeground }]}>
+            Comment
+          </Text>
+          {workspace.writable && allSources.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cite paper"
+              hitSlop={CITE_HIT_SLOP}
+              onPress={openPaperPicker}
+              style={({ pressed }) => [
+                styles.citeTrigger,
+                {
+                  borderColor: theme.border,
+                  backgroundColor: pressed ? theme.accent : theme.sidebar,
+                },
+              ]}
+            >
+              <Icon name="at" size={12} color={theme.link} weight="medium" />
+              <Text
+                style={[styles.citeTriggerText, { color: theme.foreground }]}
+              >
+                Cite paper
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+        <TextInput
+          ref={commentInputRef}
+          value={comment}
+          onChangeText={handleCommentChange}
+          onSelectionChange={handleCommentSelectionChange}
+          onFocus={() => setCommentFocused(true)}
+          onBlur={() => setCommentFocused(false)}
+          editable={workspace.writable}
+          placeholder="Add a comment…"
+          placeholderTextColor={theme.mutedForeground}
+          multiline
+          style={[
+            styles.commentInput,
+            {
+              backgroundColor: theme.background,
+              borderColor: theme.input,
+              color: theme.foreground,
+            },
+          ]}
+        />
+        {showInlineSuggestions && activeMention ? (
+          <InlinePaperSuggestions
+            sources={inlineSources}
+            query={activeMention.query}
+            allowInText={!activeMention.inGroup}
+            onCite={(picked, form) => citePaper(picked, form, false)}
+            onDismiss={() => setDismissedMentionFrom(activeMention.from)}
+          />
+        ) : (
+          <CitedPaperChips
+            items={citedSources}
+            onOpen={onOpenSource ? openCitedSource : undefined}
+          />
+        )}
+      </View>
 
       {workspace.writable ? (
         <View style={styles.actionRow}>
@@ -603,6 +871,35 @@ const styles = StyleSheet.create({
   quoteText: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  commentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  citeTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 28,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  citeTriggerText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  commentInput: {
+    minHeight: 88,
+    borderWidth: 1,
+    borderRadius: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    fontSize: 14,
+    textAlignVertical: 'top',
   },
   actionRow: {
     flexDirection: 'row',

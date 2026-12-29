@@ -421,6 +421,7 @@ export function WorkspaceScreen({
           confirmDelete={annotation.deleting}
           canvasSupported={canvasSupported}
           onShow={showNote}
+          onOpenSource={openSource}
           onClose={() => setAnnotation(null)}
         />
       ) : null}
