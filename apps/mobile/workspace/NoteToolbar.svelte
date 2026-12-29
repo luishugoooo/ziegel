@@ -41,12 +41,12 @@
     X,
   } from 'lucide-svelte';
   import Tool from './Tool.svelte';
-  const formats = [
-    ...Object.entries(inlineFormats).map(
-      ([key, { icon, label }]) => [key as keyof typeof inlineFormats, icon, label] as const,
-    ),
-    ['indent', IndentIncrease, 'Indent'],
+  const formats = Object.entries(inlineFormats).map(
+    ([key, { icon, label }]) => [key as keyof typeof inlineFormats, icon, label] as const,
+  );
+  const indents = [
     ['outdent', IndentDecrease, 'Outdent'],
+    ['indent', IndentIncrease, 'Indent'],
   ] as const;
   type Panel = 'Cite' | 'Insert highlight' | 'Link note';
   interface Props {
@@ -256,19 +256,18 @@
     active={active === 'Link note'}
     onclick={() => toggle('Link note')}
   />
+  <span class="sep" aria-hidden="true"></span>
   {#each formats as [key, icon, label] (key)}
-    {#if view === parent || (key !== 'indent' && key !== 'outdent')}
-      <Tool
-        {icon}
-        {label}
-        active={key === 'indent' || key === 'outdent' ? undefined : marks[key]}
-        onclick={() => run(markdownFormatting[key])}
-      />
-    {/if}
+    <Tool {icon} {label} active={marks[key]} onclick={() => run(markdownFormatting[key])} />
   {/each}
   {#if view === parent}
+    <span class="sep" aria-hidden="true"></span>
+    {#each indents as [key, icon, label] (key)}
+      <Tool {icon} {label} onclick={() => run(markdownFormatting[key])} />
+    {/each}
     <Tool icon={ImagePlus} label="Insert PNG" onclick={image} />
   {/if}
+  <span class="sep" aria-hidden="true"></span>
   <Tool
     icon={Undo2}
     label="Undo note edit"

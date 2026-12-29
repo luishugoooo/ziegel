@@ -323,7 +323,7 @@ export const PdfPane = memo(function PdfPane({
         ]}
       >
         <IconButton
-          icon="arrow.left"
+          icon="chevron.left"
           label="Back to library"
           onPress={onBackToLibrary}
         />
@@ -369,7 +369,7 @@ export const PdfPane = memo(function PdfPane({
         />
         {writable ? (
           <IconButton
-            icon="text.badge.plus"
+            icon="note.text.badge.plus"
             label="Create note from source"
             onPress={onCreateNoteFromSource}
           />

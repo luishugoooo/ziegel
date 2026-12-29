@@ -19,11 +19,21 @@ import {
   pdfFiles,
   type Workspace,
 } from '../workspace/workspace';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { IconButton, WorkspaceStatusText } from './Ui';
 
 const SEG_HIT_SLOP = { top: 5, bottom: 5, left: 2, right: 2 } as const;
 const CHIP_HIT_SLOP = { top: 5, bottom: 5, left: 2, right: 2 } as const;
+
+function sourceIconName(source: SourceItem, hasPdf: boolean): IconName {
+  if (hasPdf) return 'book';
+  const primary = source.attachments[0];
+  if (primary?.kind === 'snapshot' || (!primary && source.type === 'webpage')) {
+    return 'globe';
+  }
+  if (source.type === 'book') return 'book.closed';
+  return 'doc';
+}
 
 const SidebarFooter = memo(function SidebarFooter({
   workspace,
@@ -37,7 +47,7 @@ const SidebarFooter = memo(function SidebarFooter({
       {downloading ? (
         <View style={styles.footerStatus}>
           <Icon
-            name="icloud.and.arrow.down"
+            name="arrow.down.circle"
             size={14}
             color={theme.mutedForeground}
           />
@@ -168,8 +178,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     const active = snapshot.pins.includes(key);
     return (
       <IconButton
-        icon={active ? 'pin.slash' : 'pin'}
-        label={active ? 'Unpin' : 'Keep offline'}
+        icon={active ? 'arrow.down.circle.fill' : 'arrow.down.circle'}
+        label={active ? 'Remove offline copy' : 'Keep offline'}
         active={active}
         size={15}
         onPress={() => workspace.togglePin(key)}
@@ -274,13 +284,13 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               <>
                 {canvasSupported ? (
                   <IconButton
-                    icon="pencil.tip"
+                    icon="pencil.tip.crop.circle.badge.plus"
                     label="New canvas"
                     onPress={() => onOpenDialog('canvas')}
                   />
                 ) : null}
                 <IconButton
-                  icon="plus"
+                  icon="note.text.badge.plus"
                   label="New note"
                   onPress={() => onOpenDialog('note')}
                 />
@@ -425,7 +435,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                   ]}
                 >
                   <Icon
-                    name={isCanvas ? 'pencil.tip' : 'doc.text'}
+                    name={isCanvas ? 'scribble.variable' : 'note.text'}
                     size={16}
                     color={active ? theme.primary : theme.mutedForeground}
                   />
@@ -480,7 +490,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                     style={styles.sourceMain}
                   >
                     <Icon
-                      name="book"
+                      name={sourceIconName(s, hasPdf)}
                       size={16}
                       color={active ? theme.primary : theme.mutedForeground}
                     />

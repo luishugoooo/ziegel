@@ -261,7 +261,11 @@ export function HomeScreen({
                   },
                 ]}
               >
-                <Icon name="folder" size={18} color={theme.primary} />
+                <Icon
+                  name="folder.badge.plus"
+                  size={18}
+                  color={theme.primary}
+                />
                 <Text style={[styles.entryTitle, { color: theme.foreground }]}>
                   Create a local workspace
                 </Text>

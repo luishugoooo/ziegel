@@ -14,10 +14,10 @@ public final class ZiegelSymbolView: ExpoView {
     imageView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(imageView)
     NSLayoutConstraint.activate([
-      imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      imageView.topAnchor.constraint(equalTo: topAnchor),
-      imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      imageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+      imageView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+      imageView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor),
     ])
   }
 
@@ -51,7 +51,11 @@ public final class ZiegelSymbolView: ExpoView {
       imageView.image = nil
       return
     }
-    let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: symbolWeight)
+    let config = UIImage.SymbolConfiguration(
+      pointSize: pointSize,
+      weight: symbolWeight,
+      scale: .medium
+    )
     imageView.image = UIImage(systemName: symbolName, withConfiguration: config)?
       .withRenderingMode(.alwaysTemplate)
   }
