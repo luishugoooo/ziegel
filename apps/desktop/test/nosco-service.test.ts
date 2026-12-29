@@ -434,7 +434,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === 'capabilities') {
-  ${fakeNoscoCapabilities('0.4.1')}
+  ${fakeNoscoCapabilities('0.4.2')}
   process.exit(0);
 }
 if (args[0] === 'serve') {
@@ -479,7 +479,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === 'capabilities') {
-  ${fakeNoscoCapabilities('0.4.1')}
+  ${fakeNoscoCapabilities('0.4.2')}
   process.exit(0);
 }
 if (args[0] === 'serve') {
@@ -539,7 +539,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === 'capabilities') {
-  ${fakeNoscoCapabilities('0.4.1')}
+  ${fakeNoscoCapabilities('0.4.2')}
   process.exit(0);
 }
 if (args[0] === 'serve') {
