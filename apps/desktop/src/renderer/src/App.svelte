@@ -484,6 +484,7 @@
     if (!workbench.workspace.snapshot || workbench.workspace.loading) return;
     const active = workbench.layout.activeTab;
     if (input.shiftKey && key === 'b') return toggleSidebar;
+    if (input.shiftKey && key === 't') return () => workbench.layout.reopenClosedTab();
     if (input.shiftKey && key === 'v') {
       if (previewPath) return () => workbench.typst.revealTypstSource(previewPath);
       if (active?.kind === 'typst') return () => workbench.typst.openTypstPreview(active.filePath);

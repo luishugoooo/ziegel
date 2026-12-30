@@ -140,6 +140,7 @@ export class LayoutStore {
   draggedTab = $state<string | null>(null);
   readonly handles = new TabHandles();
   private mountedTabIds = $state<string[]>([]);
+  private closedTabs: { tab: Tab; paneId: PaneId; index: number }[] = [];
   private nextPaneSeq = 2;
   get maxPanes() {
     return maxPanesForWidth(this.workbenchWidth);
@@ -255,6 +256,9 @@ export class LayoutStore {
 
   remapNotePath(from: string, to: string) {
     if (from === to) return;
+    for (const { tab } of this.closedTabs) {
+      if (tab.kind === 'note' && tab.notePath === from) tab.notePath = to;
+    }
     let changed = false;
     for (const pane of this.panes) {
       for (const tab of pane.tabs) {
@@ -272,6 +276,10 @@ export class LayoutStore {
   }
 
   remapTypstTabs(from: string, to: string) {
+    for (const { tab } of this.closedTabs) {
+      if ('filePath' in tab)
+        tab.filePath = remapTypstPath(tab.filePath, from, to) ?? tab.filePath;
+    }
     let changed = false;
     for (const pane of this.panes) {
       for (const tab of pane.tabs) {
@@ -296,8 +304,12 @@ export class LayoutStore {
     delta?: WorkspaceChangeEvent,
   ) {
     const hasOpenTabs = this.panes.some((pane) => pane.tabs.length > 0);
-    if (!hasOpenTabs) return;
-    const staleReaders = this.allTabs.filter((tab) => {
+    if (!hasOpenTabs && !this.closedTabs.length) return;
+    const trackedTabs: Tab[] = [
+      ...this.allTabs,
+      ...this.closedTabs.map(({ tab }) => tab),
+    ];
+    const staleReaders = trackedTabs.filter((tab) => {
       if (tab.kind !== 'reader' || !tab.attachmentSha256) return false;
       const source = next.workspace.sources.find(
         (item) => item.id === tab.sourceId,
@@ -368,7 +380,10 @@ export class LayoutStore {
       }
       if (removedIds.size === 0 && !staleReaders.length) return;
     }
-    for (const tab of staleReaders) removedIds.add(tab.id);
+    for (const tab of staleReaders) removedIds.add(tabId(tab));
+    this.closedTabs = this.closedTabs.filter(
+      ({ tab }) => !removedIds.has(tabId(tab)),
+    );
     let removed = false;
     for (const pane of [...this.panes]) {
       let emptied = false;
@@ -664,7 +679,7 @@ export class LayoutStore {
       ? pane.tabs.findIndex((item) => item.preview && !item.dirty)
       : -1;
     if (previewIndex >= 0) pane.tabs.splice(previewIndex, 1, entry);
-    else pane.tabs.push(entry);
+    else pane.tabs.splice(options.index ?? pane.tabs.length, 0, entry);
     this.syncMountedTabIds();
     this.activate(pane.id, id, false, shouldFocus);
     return id;
@@ -834,8 +849,17 @@ export class LayoutStore {
       return;
     const closing = options.entirePane
       ? pane.tabs
-      : tabs.filter((tab) => pane.tabs.includes(tab));
+      : pane.tabs.filter((tab) => tabs.includes(tab));
     if (!this.confirmClose(closing, failedSaves)) return;
+    // Account for earlier removals so undoing a bulk close preserves tab order.
+    closing.forEach((tab, offset) => {
+      this.closedTabs.push({
+        tab: { ...tab },
+        paneId: pane.id,
+        index: pane.tabs.indexOf(tab) - offset,
+      });
+    });
+    this.closedTabs = this.closedTabs.slice(-50);
     if (options.entirePane) this.removePaneAt(this.getPaneIndex(pane.id));
     else {
       const activeIndex = pane.tabs.findIndex(({ id }) => id === pane.activeId);
@@ -853,6 +877,19 @@ export class LayoutStore {
     }
     this.syncMountedTabIds();
     this.persistLayout();
+  }
+
+  reopenClosedTab() {
+    while (this.closedTabs.length) {
+      const entry = this.closedTabs.pop();
+      if (!entry || this.findTabLocation(tabId(entry.tab))) continue;
+      const pane = this.getPane(entry.paneId);
+      this.openTab(entry.tab, {
+        target: pane?.id,
+        index: pane ? entry.index : undefined,
+      });
+      return;
+    }
   }
 
   closeTab(paneId: PaneId, id: string) {
@@ -966,6 +1003,7 @@ export class LayoutStore {
 
   reset(snapshot: WorkspaceSnapshot | null, includeGraph: boolean) {
     this.persistLayout();
+    this.closedTabs = [];
     const saved = snapshot && loadWorkspaceLayout(snapshot, { includeGraph });
     this.panes = saved?.panes ?? [createEmptyPane('pane-1', 1)];
     this.focusedPaneId = saved?.focusedPaneId ?? this.panes[0].id;
@@ -976,6 +1014,7 @@ export class LayoutStore {
   }
 
   closeGraphTabs() {
+    this.closedTabs = this.closedTabs.filter(({ tab }) => tab.kind !== 'graph');
     for (const pane of [...this.panes]) {
       if (!pane.tabs.some((tab) => tab.kind === 'graph')) continue;
       this.detachTab(pane, 'graph');

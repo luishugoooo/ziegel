@@ -111,6 +111,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
   listeners.keydown({ ...shortcut, key: 'p' });
   listeners.keydown({ ...shortcut, shiftKey: true, key: 'B' });
   listeners.keydown({ ...shortcut, shiftKey: true, key: 'P' });
+  listeners.keydown({ ...shortcut, shiftKey: true, key: 'T' });
   listeners.keydown({ ...shortcut, key: 'Tab' });
   listeners.keydown({ ...shortcut, altKey: true, key: 'ArrowRight' });
   listeners.keydown({ ...shortcut, key: '\\', repeat: true });
@@ -131,7 +132,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       altKey: undefined,
       repeat: undefined,
     })),
-    ...['b', 'p'].map((key) => ({
+    ...['b', 'p', 't'].map((key) => ({
       source: 'ziegel-typst-preview',
       type: 'shortcut',
       key,
