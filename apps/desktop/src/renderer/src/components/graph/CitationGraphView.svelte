@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { formatAuthorName } from '@ziegel/shared';
-  import { attachmentLabel } from '@ziegel/shared';
+  import { attachmentLabel, formatAuthorName } from '@ziegel/shared';
   import type {
     ExternalGraphNode,
-    WorkspaceGraphNode,
+    PaperCitationGraph,
     VisualCitationContext,
     VisualCitationGraph,
     VisualCitationNode,
+    WorkspaceGraphNode,
   } from '@ziegel/shared';
   import {
     BookOpen,
@@ -17,8 +17,10 @@
     LoaderCircle,
     Maximize2,
     Pencil,
+    Pin,
     Plus,
     Search,
+    Share2,
     X,
   } from 'lucide-svelte';
   import { untrack } from 'svelte';
@@ -31,20 +33,34 @@
   import { cn } from '../ui/utils';
   import {
     drawGraphCanvas,
+    drawPaperGraphCanvas,
     hitTestLayoutNode,
+    paperYearFill,
     readGraphPalette,
     screenToWorld,
   } from './graph-canvas';
   import {
     type CameraTransform,
     computeGraphLayout,
+    computePaperGraphLayout,
     connectedPaperIds,
+    connectedPaperNetNeighbors,
+    fitCameraToCenteredLayout,
     fitCameraToLayout,
-    scopeGraph,
+    type GraphLayoutResult,
     type GraphRoleFilter,
     type GraphSizeMode,
     type LayoutNode,
+    type PaperGraphLayoutResult,
+    type PaperGraphRoleFilter,
+    type PaperGraphSizeMode,
+    type PaperLayoutNode,
+    type PaperNodeRelation,
+    scopeGraph,
   } from './graph-layout';
+
+  let { sourceId }: { sourceId?: string } = $props();
+  let singlePaper = $derived(Boolean(sourceId));
 
   let canvas = $state<HTMLCanvasElement>();
   let viewWidth = $state(0);
@@ -54,6 +70,8 @@
   let collectionId = $state('');
   let roleFilter = $state<GraphRoleFilter>('all');
   let sizeMode = $state<GraphSizeMode>('local');
+  let paperRoleFilter = $state<PaperGraphRoleFilter>('all');
+  let paperSizeMode = $state<PaperGraphSizeMode>('citations');
   let searchQuery = $state('');
   let listOpen = $state(false);
   let listLimit = $state(60);
@@ -71,10 +89,13 @@
     graph: VisualCitationGraph;
   } | null>(null);
   let awaitingPromotedId = $state<string | null>(null);
+  let promotedId = $state<string | null>(null);
+  let autoEnrichedFor = $state<string | null>(null);
 
   let camera = $state<CameraTransform>({ x: 0, y: 0, scale: 1 });
   let cameraMode = $state<'overview' | 'focus' | 'manual'>('overview');
   const positionsById = new Map<string, { x: number; y: number }>();
+  let lastNetKey = '';
 
   let draggingNode = $state(false);
   let pointerGesture: {
@@ -89,15 +110,39 @@
   let contextsByFromSource = $state<Record<string, VisualCitationContext[]>>({});
   let contextSeq = 0;
 
-  let graph = $derived(promotion?.graph ?? workbench.semantic.visualCitationGraph);
   let collections = $derived(workbench.workspace.collections);
   let workspaceSources = $derived(workbench.workspace.sourcesById);
-  let enrichmentStatus = $derived(workbench.semantic.citationEnrichmentStatus);
+  let centerSource = $derived(
+    sourceId ? workspaceSources.get(sourceId) : undefined,
+  );
+  let paperGraph = $derived<PaperCitationGraph | null>(
+    sourceId
+      ? ((promotion?.graph as PaperCitationGraph | undefined) ??
+          workbench.semantic.paperGraphs[sourceId] ??
+          null)
+      : null,
+  );
+  let graph = $derived<VisualCitationGraph | null>(
+    singlePaper
+      ? paperGraph
+      : (promotion?.graph ?? workbench.semantic.visualCitationGraph),
+  );
+  let enrichmentStatus = $derived(
+    sourceId
+      ? (workbench.semantic.paperEnrichmentStatus[sourceId] ?? null)
+      : workbench.semantic.citationEnrichmentStatus,
+  );
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
   let enrichedAt = $derived(graph?.enrichedAt);
   let enrichmentError = $derived(enrichmentStatus?.state === 'error');
   let enrichmentAction = $derived(
-    enrichmentError ? 'Retry OpenAlex enrichment' : 'Refresh OpenAlex data',
+    enrichmentError
+      ? singlePaper
+        ? 'Retry OpenAlex citation net'
+        : 'Retry OpenAlex enrichment'
+      : singlePaper
+        ? 'Refresh OpenAlex citation net'
+        : 'Refresh OpenAlex data',
   );
   let enrichmentTitle = $derived(
     enrichmentError && enrichmentStatus?.error
@@ -120,15 +165,50 @@
     Boolean(graph?.nodes.some((node) => node.globalCitedByCount !== undefined)),
   );
 
-  // Promoted papers are initially unfiled. Keep one in its original collection
-  // view until the reader moves on.
-  let promotedId = $state<string | null>(null);
-  let pinnedNodeId = $derived(selectedId === promotedId ? promotedId : null);
-  let scope = $derived(graph && scopeGraph(graph, { collectionId, roleFilter, pinnedNodeId }));
-  let extraId = $derived(selectedId && !scope?.overviewIds.has(selectedId) ? selectedId : null);
+  let availablePaperRoles = $derived.by(() => {
+    if (!paperGraph) return { prior: false, derivative: false, related: false };
+    const priorSet = new Set<string>();
+    const derivativeSet = new Set<string>();
+    for (const edge of paperGraph.edges) {
+      if (edge.from === paperGraph.centerNodeId) priorSet.add(edge.to);
+      if (edge.to === paperGraph.centerNodeId) derivativeSet.add(edge.from);
+    }
+    let prior = false;
+    let derivative = false;
+    let related = false;
+    for (const node of paperGraph.nodes) {
+      if (node.id === paperGraph.centerNodeId) continue;
+      const isP = priorSet.has(node.id);
+      const isD = derivativeSet.has(node.id);
+      if (isP) prior = true;
+      if (isD) derivative = true;
+      if (!isP && !isD) related = true;
+    }
+    return { prior, derivative, related };
+  });
+  let paperRoleCount = $derived(
+    Number(availablePaperRoles.prior) +
+      Number(availablePaperRoles.derivative) +
+      Number(availablePaperRoles.related),
+  );
 
-  let layout = $derived.by(() => {
-    if (!scope) {
+  // Workspace mode scoping.
+  let pinnedNodeId = $derived(
+    !singlePaper && selectedId === promotedId ? promotedId : null,
+  );
+  let scope = $derived(
+    !singlePaper && graph
+      ? scopeGraph(graph, { collectionId, roleFilter, pinnedNodeId })
+      : null,
+  );
+  let extraId = $derived(
+    selectedId && scope && !scope.overviewIds.has(selectedId)
+      ? selectedId
+      : null,
+  );
+
+  let workspaceLayout = $derived.by<GraphLayoutResult>(() => {
+    if (singlePaper || !scope) {
       return {
         nodes: [],
         nodeById: new Map<string, LayoutNode>(),
@@ -143,11 +223,64 @@
     return next;
   });
 
+  let paperLayout = $derived.by<PaperGraphLayoutResult>(() => {
+    if (!singlePaper || !paperGraph) {
+      return {
+        centerNodeId: sourceId ?? '',
+        nodes: [],
+        nodeById: new Map<string, PaperLayoutNode>(),
+        edges: [],
+        similarityEdges: [],
+        yearRange: null,
+      };
+    }
+    const netKey = `${paperGraph.centerNodeId}:${paperGraph.netBuilt ? '1' : '0'}:${paperGraph.enrichedAt ?? ''}`;
+    if (netKey !== lastNetKey) {
+      lastNetKey = netKey;
+      positionsById.clear();
+    }
+    const next = computePaperGraphLayout(
+      paperGraph,
+      { roleFilter: paperRoleFilter, sizeMode: paperSizeMode },
+      positionsById,
+    );
+    for (const item of next.nodes) {
+      positionsById.set(item.id, { x: item.x, y: item.y });
+    }
+    return next;
+  });
+
+  let activeNodes = $derived<readonly LayoutNode[]>(
+    singlePaper ? paperLayout.nodes : workspaceLayout.nodes,
+  );
+  let activeNodeById = $derived<ReadonlyMap<string, LayoutNode>>(
+    singlePaper ? paperLayout.nodeById : workspaceLayout.nodeById,
+  );
+
+  let legendSwatches = $derived.by(() => {
+    const range = paperLayout.yearRange;
+    if (!singlePaper || !range || range[1] <= range[0]) return [];
+    const dark = theme.dark;
+    const steps = 5;
+    return Array.from({ length: steps }, (_, i) => {
+      const yr = Math.round(
+        range[0] + ((range[1] - range[0]) * i) / (steps - 1),
+      );
+      return paperYearFill(String(yr), range, dark);
+    });
+  });
+
+  let searchableNodes = $derived<readonly VisualCitationNode[]>(
+    singlePaper
+      ? paperLayout.nodes.map((entry) => entry.node)
+      : (scope?.nodes ?? []),
+  );
+
   let matchedIds = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return null;
     const hits = new Set<string>();
-    for (const n of scope?.nodes ?? []) {
+    for (const n of searchableNodes) {
       const haystack = [
         n.title,
         n.year,
@@ -164,14 +297,73 @@
     return hits;
   });
 
+  let selectedPaperEntry = $derived<PaperLayoutNode | null>(
+    singlePaper && selectedId
+      ? (paperLayout.nodeById.get(selectedId) ?? null)
+      : null,
+  );
   let selectedNode = $derived<VisualCitationNode | null>(
-    (selectedId && scope?.nodeById.get(selectedId)) || null,
+    singlePaper
+      ? (selectedPaperEntry?.node ?? null)
+      : ((selectedId && scope?.nodeById.get(selectedId)) || null),
   );
 
-  let selectedEdges = $derived.by(() => {
+  let selectedConnections = $derived.by(() => {
     const citedBy: VisualCitationNode[] = [];
     const cites: VisualCitationNode[] = [];
-    if (!selectedNode || !scope) return { citedBy, cites };
+    const similar: Array<{ entry: PaperLayoutNode; weight: number }> = [];
+    if (!selectedNode) return { citedBy, cites, similar };
+
+    if (singlePaper && selectedPaperEntry) {
+      const directIds = new Set<string>([selectedPaperEntry.id]);
+      for (const edge of paperLayout.edges) {
+        if (edge.to === selectedPaperEntry.id) {
+          const from = paperLayout.nodeById.get(edge.from);
+          if (from) {
+            citedBy.push(from.node);
+            directIds.add(from.id);
+          }
+        } else if (edge.from === selectedPaperEntry.id) {
+          const to = paperLayout.nodeById.get(edge.to);
+          if (to) {
+            cites.push(to.node);
+            directIds.add(to.id);
+          }
+        }
+      }
+      for (const sim of paperLayout.similarityEdges) {
+        const otherId =
+          sim.source === selectedPaperEntry.id
+            ? sim.target
+            : sim.target === selectedPaperEntry.id
+              ? sim.source
+              : null;
+        if (!otherId || directIds.has(otherId)) continue;
+        const other = paperLayout.nodeById.get(otherId);
+        if (other) similar.push({ entry: other, weight: sim.weight });
+      }
+      const rank = (a: VisualCitationNode, b: VisualCitationNode) => {
+        const ea = paperLayout.nodeById.get(a.id);
+        const eb = paperLayout.nodeById.get(b.id);
+        return (
+          Number(Boolean(eb?.isCenter)) - Number(Boolean(ea?.isCenter)) ||
+          (eb?.similarity ?? 0) - (ea?.similarity ?? 0) ||
+          a.title.localeCompare(b.title)
+        );
+      };
+      similar.sort(
+        (a, b) =>
+          b.weight - a.weight ||
+          a.entry.node.title.localeCompare(b.entry.node.title),
+      );
+      return {
+        citedBy: citedBy.sort(rank),
+        cites: cites.sort(rank),
+        similar: similar.slice(0, 12),
+      };
+    }
+
+    if (!scope) return { citedBy, cites, similar };
     for (const edge of scope.edges) {
       if (edge.to === selectedNode.id) {
         const from = scope.nodeById.get(edge.from);
@@ -181,21 +373,54 @@
         if (to) cites.push(to);
       }
     }
-    // List visible connections first, then the rest of the bibliography.
     const { overviewIds } = scope;
     const compare = (a: VisualCitationNode, b: VisualCitationNode) =>
-      Number(overviewIds.has(b.id)) - Number(overviewIds.has(a.id)) || a.title.localeCompare(b.title);
-    return { citedBy: citedBy.sort(compare), cites: cites.sort(compare) };
+      Number(overviewIds.has(b.id)) - Number(overviewIds.has(a.id)) ||
+      a.title.localeCompare(b.title);
+    return { citedBy: citedBy.sort(compare), cites: cites.sort(compare), similar };
   });
 
   let listVisible = $derived(listOpen || matchedIds !== null);
   let listNodes = $derived.by(() => {
-    if (!listVisible || !scope) return [];
+    if (!listVisible) return [];
+    if (singlePaper) {
+      return paperLayout.nodes
+        .filter((entry) => !matchedIds || matchedIds.has(entry.id))
+        .sort(
+          (a, b) =>
+            Number(b.isCenter) - Number(a.isCenter) ||
+            b.similarity - a.similarity ||
+            a.node.title.localeCompare(b.node.title),
+        )
+        .map((entry) => ({
+          id: entry.id,
+          node: entry.node,
+          isCenter: entry.isCenter,
+          meta: [authorYear(entry.node), shortRelation(entry.relation)]
+            .filter(Boolean)
+            .join(' · '),
+        }));
+    }
+    if (!scope) return [];
     const { nodes, scopedDegreeById } = scope;
     return nodes
       .filter((node) => !matchedIds || matchedIds.has(node.id))
-      .map((node) => ({ node, id: node.id, scopedDegree: scopedDegreeById.get(node.id) ?? 0 }))
-      .sort((a, b) => b.scopedDegree - a.scopedDegree || a.node.title.localeCompare(b.node.title));
+      .map((node) => ({
+        node,
+        id: node.id,
+        scopedDegree: scopedDegreeById.get(node.id) ?? 0,
+      }))
+      .sort(
+        (a, b) =>
+          b.scopedDegree - a.scopedDegree ||
+          a.node.title.localeCompare(b.node.title),
+      )
+      .map(({ id, node, scopedDegree }) => ({
+        id,
+        node,
+        isCenter: false,
+        meta: `${authorYear(node)}${scopedDegree ? ` · ${scopedDegree} link${scopedDegree === 1 ? '' : 's'}` : ''}`,
+      }));
   });
 
   function closeList() {
@@ -210,27 +435,77 @@
     cameraMode = 'overview';
   }
 
+  // Load graph data and trigger automatic OpenAlex enrichment on first open.
   $effect(() => {
-    if (!workbench.semantic.noscoFullAvailable || !workbench.workspace.snapshot) return;
+    if (!workbench.workspace.snapshot) return;
+    if (sourceId) {
+      if (workbench.semantic.paperGraphs[sourceId] === undefined) {
+        untrack(() => void workbench.semantic.refreshPaperCitationGraph(sourceId));
+        return;
+      }
+      const current = workbench.semantic.paperGraphs[sourceId];
+      const status = workbench.semantic.paperEnrichmentStatus[sourceId];
+      if (current && !current.netBuilt && !status && autoEnrichedFor !== sourceId) {
+        autoEnrichedFor = sourceId;
+        untrack(
+          () =>
+            void workbench.semantic.enrichPaperCitationGraph(sourceId, {
+              quiet: true,
+            }),
+        );
+      }
+      return;
+    }
+    if (!workbench.semantic.noscoFullAvailable) return;
     if (!graph) {
       untrack(() => void workbench.semantic.refreshVisualCitationGraph());
-    } else if (!enrichmentStatus && graph.nodes.some((node) => node.kind === 'workspace')) {
+    } else if (
+      !enrichmentStatus &&
+      graph.nodes.some((node) => node.kind === 'workspace')
+    ) {
       untrack(() => void workbench.semantic.enrichCitationGraph({ quiet: true }));
     }
   });
 
-  // A direct click keeps the paper under the pointer. Navigating from a
-  // list instead frames its neighborhood, including after the list closes.
+  // Reset per-source view state if sourceId changes on a reused component.
+  $effect(() => {
+    void sourceId;
+    positionsById.clear();
+    lastNetKey = '';
+    selectedId = null;
+    hoveredId = null;
+    paperRoleFilter = 'all';
+    cameraMode = 'overview';
+  });
+
+  // Frame camera automatically when in overview/centered or focus mode.
   $effect(() => {
     if (cameraMode === 'manual' || !stageWidth || !stageHeight) return;
-    let nodes = layout.nodes;
-    if (cameraMode === 'focus' && selectedNode) {
-      const connected = connectedPaperIds(layout, selectedNode.id);
-      nodes = nodes.filter((item) => connected.has(item.id));
-    }
     const width = stageWidth;
     const height = stageHeight;
-    untrack(() => framePapers(nodes, width, height));
+    if (singlePaper) {
+      if (
+        cameraMode === 'focus' &&
+        selectedPaperEntry &&
+        !selectedPaperEntry.isCenter
+      ) {
+        const connected = connectedPaperNetNeighbors(
+          paperLayout,
+          selectedPaperEntry.id,
+        );
+        const subset = paperLayout.nodes.filter((item) => connected.has(item.id));
+        untrack(() => framePapers(subset, width, height, false));
+        return;
+      }
+      untrack(() => framePapers(paperLayout.nodes, width, height, true));
+      return;
+    }
+    let nodes = workspaceLayout.nodes;
+    if (cameraMode === 'focus' && selectedNode) {
+      const connected = connectedPaperIds(workspaceLayout, selectedNode.id);
+      nodes = nodes.filter((item) => connected.has(item.id));
+    }
+    untrack(() => framePapers(nodes, width, height, false));
   });
 
   // Reset collection filter if collection was deleted.
@@ -241,11 +516,12 @@
     }
   });
 
-  // Keep the selection across filters when the paper is still in scope.
+  // Keep the selection across filters/refreshes when the paper is still in scope.
   $effect(() => {
-    if (!selectedId || !scope) return;
-    const present = scope.nodeById.has(selectedId);
-    // A background refresh can supersede the import's own graph request.
+    if (!selectedId || !graph) return;
+    const present = singlePaper
+      ? paperLayout.nodeById.has(selectedId)
+      : Boolean(scope?.nodeById.has(selectedId));
     if (selectedId === awaitingPromotedId) {
       if (present) awaitingPromotedId = null;
     } else if (!present) {
@@ -257,8 +533,10 @@
   $effect(() => {
     const target = selectedNode;
     referenceLimit = 25;
-    const citingWorkspaceIds = selectedEdges.citedBy
-      .filter((n): n is WorkspaceGraphNode => n.kind === 'workspace' && n.hasNoscoIndex)
+    const citingWorkspaceIds = selectedConnections.citedBy
+      .filter(
+        (n): n is WorkspaceGraphNode => n.kind === 'workspace' && n.hasNoscoIndex,
+      )
       .map((n) => n.sourceId);
     const seq = ++contextSeq;
     contextsByFromSource = {};
@@ -268,7 +546,7 @@
     }
     contextLoading = true;
     void window.ziegel.nosco
-      .getCitationContexts(citingWorkspaceIds.slice(0, 12), target.id)
+      .getCitationContexts(citingWorkspaceIds.slice(0, 12), target.id, sourceId)
       .catch(() => ({}))
       .then((bySource) => {
         if (seq !== contextSeq) return;
@@ -282,10 +560,15 @@
     const el = canvas;
     const w = stageWidth;
     const h = stageHeight;
-    void theme.dark;
-    const currentLayout = layout;
+    const dark = theme.dark;
     const currentCamera = camera;
-    const currentState = { selectedId: selectedNode?.id ?? null, hoveredId, matchedIds };
+    const currentState = {
+      selectedId: selectedNode?.id ?? null,
+      hoveredId,
+      matchedIds,
+    };
+    const wsLayout = singlePaper ? null : workspaceLayout;
+    const pLayout = singlePaper ? paperLayout : null;
     if (!el || w <= 0 || h <= 0) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.round(w * dpr);
@@ -294,22 +577,44 @@
     if (el.height !== targetH) el.height = targetH;
     const ctx = el.getContext('2d');
     if (!ctx) return;
-    drawGraphCanvas(
-      ctx,
-      w,
-      h,
-      dpr,
-      currentLayout,
-      currentCamera,
-      currentState,
-      readGraphPalette(el),
-    );
+    const palette = readGraphPalette(el);
+    if (pLayout) {
+      drawPaperGraphCanvas(
+        ctx,
+        w,
+        h,
+        dpr,
+        pLayout,
+        currentCamera,
+        currentState,
+        palette,
+        dark,
+      );
+    } else if (wsLayout) {
+      drawGraphCanvas(
+        ctx,
+        w,
+        h,
+        dpr,
+        wsLayout,
+        currentCamera,
+        currentState,
+        palette,
+      );
+    }
   });
 
-  function framePapers(nodes: LayoutNode[], width: number, height: number) {
+  function framePapers(
+    nodes: readonly LayoutNode[],
+    width: number,
+    height: number,
+    centered: boolean,
+  ) {
     const insetX = selectedNode && width >= narrowWidth ? sidePanelWidth : 0;
     const insetY = selectedNode && width < narrowWidth ? height / 2 : 0;
-    const fit = fitCameraToLayout(nodes, width - insetX, height - insetY);
+    const fit = centered
+      ? fitCameraToCenteredLayout(nodes, width - insetX, height - insetY)
+      : fitCameraToLayout(nodes, width - insetX, height - insetY);
     if (detailsAtStart) {
       fit.x += insetX;
       fit.y += insetY;
@@ -319,7 +624,16 @@
 
   function fitView() {
     cameraMode = 'overview';
-    framePapers(layout.nodes, stageWidth, stageHeight);
+    framePapers(activeNodes, stageWidth, stageHeight, singlePaper);
+  }
+
+  function selectPinnedCenter() {
+    if (!singlePaper) return;
+    selectedId = paperLayout.centerNodeId;
+    hoveredId = null;
+    detailsAtStart = false;
+    cameraMode = 'overview';
+    framePapers(paperLayout.nodes, stageWidth, stageHeight, true);
   }
 
   function closeDetails() {
@@ -329,11 +643,12 @@
   }
 
   function focusNode(id: string) {
-    cameraMode = 'focus';
     hoveredId = null;
     selectedId = id;
     detailsAtStart = false;
     searchQuery = '';
+    cameraMode =
+      singlePaper && id === paperLayout.centerNodeId ? 'overview' : 'focus';
     if (narrow || fullWidthList) closeList();
   }
 
@@ -345,7 +660,7 @@
       event.clientY - rect.top,
       camera,
     );
-    return hitTestLayoutNode(layout.nodes, world.x, world.y, camera.scale);
+    return hitTestLayoutNode(activeNodes, world.x, world.y, camera.scale);
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -369,18 +684,21 @@
     if (gesture.pointerId !== event.pointerId) return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
-    // Keep measuring from pointer-down until there is enough movement to drag.
     if (!gesture.moved && Math.hypot(dx, dy) <= 2) return;
     cameraMode = 'manual';
     gesture.moved = true;
     gesture.x = event.clientX;
     gesture.y = event.clientY;
 
-    if (gesture.nodeId === null) {
+    // In single-paper mode the center paper stays pinned at (0, 0).
+    if (
+      gesture.nodeId === null ||
+      (singlePaper && gesture.nodeId === paperLayout.centerNodeId)
+    ) {
       camera = { ...camera, x: camera.x + dx, y: camera.y + dy };
       return;
     }
-    const node = layout.nodeById.get(gesture.nodeId);
+    const node = activeNodeById.get(gesture.nodeId);
     if (!node) return;
     draggingNode = true;
     node.x += dx / camera.scale;
@@ -436,10 +754,11 @@
 
   async function promoteExternal(node: ExternalGraphNode) {
     if (promotion || !graph) return;
-    // Workspace updates can refresh the graph before the import returns its source ID.
     promotion = { id: node.id, graph };
     try {
-      const result = await workbench.semantic.promoteGraphNode(node.importPayload);
+      const result = await workbench.semantic.promoteGraphNode(
+        node.importPayload,
+      );
       if (result) {
         const id = result.source.id;
         const position = positionsById.get(node.id);
@@ -447,7 +766,7 @@
           positionsById.set(id, position);
         }
         if (selectedId === node.id) {
-          promotedId = id;
+          if (!singlePaper) promotedId = id;
           awaitingPromotedId = id;
           selectedId = id;
         }
@@ -476,7 +795,26 @@
     );
   }
 
+  function shortRelation(relation: PaperNodeRelation): string {
+    if (relation === 'center') return 'Pinned';
+    if (relation === 'prior') return 'Prior';
+    if (relation === 'derivative') return 'Citing';
+    if (relation === 'both') return 'Prior & citing';
+    return 'Related';
+  }
+
   function nodeRoleLabel(node: VisualCitationNode): string {
+    if (singlePaper && selectedPaperEntry) {
+      const status = node.kind === 'workspace' ? 'In workspace' : 'External';
+      const labels: Record<PaperNodeRelation, string> = {
+        center: 'Pinned paper',
+        prior: 'Prior work',
+        derivative: 'Citing work',
+        both: 'Prior & citing work',
+        related: 'Related work',
+      };
+      return `${labels[selectedPaperEntry.relation]} · ${status}`;
+    }
     if (node.kind === 'workspace') {
       if (node.hasNoscoIndex) return 'In workspace · Indexed';
       if (node.hasPdf) return 'In workspace · PDF pending';
@@ -490,52 +828,93 @@
 
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
   <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-0.5 text-xs">
-    {#if collections.length}
-      <Select
-        label="Filter by collection"
-        class="h-6 w-auto max-w-44 rounded-sm border-border text-xs"
-        bind:value={collectionId}
-        onValueChange={changeFilter}
-        options={[
-          { value: '', label: 'All sources' },
-          ...collections.map((collection) => ({
-            value: collection.id,
-            label: collectionPath(collections, collection.id),
-          })),
-        ]}
-      />
-    {/if}
+    {#if singlePaper}
+      {#if centerSource}
+        <button
+          type="button"
+          title={`Center on pinned paper: ${centerSource.title}`}
+          class="inline-flex h-6 max-w-52 items-center gap-1.5 rounded-sm px-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
+          onclick={selectPinnedCenter}
+        >
+          <Pin size={12} strokeWidth={1.75} class="shrink-0 text-primary" />
+          <span class="truncate">{centerSource.title}</span>
+        </button>
+      {/if}
 
-    {#if hasDerivativeNodes}
-      <Select
-        label="Filter external paper direction"
-        class="h-6 w-auto rounded-sm border-border text-xs"
-        bind:value={roleFilter}
-        onValueChange={changeFilter}
-        options={[
-          { value: 'all', label: 'Prior & citing' },
-          { value: 'prior', label: 'Prior works' },
-          { value: 'derivative', label: 'Citing works' },
-        ]}
-      />
-    {/if}
+      {#if paperRoleCount > 1}
+        <Select
+          label="Filter connected paper role"
+          class="h-6 w-auto rounded-sm border-border text-xs"
+          bind:value={paperRoleFilter}
+          onValueChange={changeFilter}
+          options={[
+            { value: 'all', label: 'All connected' },
+            ...(availablePaperRoles.prior ? [{ value: 'prior', label: 'Prior works' }] : []),
+            ...(availablePaperRoles.derivative ? [{ value: 'derivative', label: 'Citing works' }] : []),
+            ...(availablePaperRoles.related ? [{ value: 'related', label: 'Related works' }] : []),
+          ]}
+        />
+      {/if}
 
-    {#if hasGlobalCounts}
-      <Select
-        label="Node size metric"
-        class="h-6 w-auto rounded-sm border-border text-xs"
-        bind:value={sizeMode}
-        options={[
-          { value: 'local', label: 'Size: Workspace links' },
-          { value: 'global', label: 'Size: Global citations' },
-        ]}
-      />
+      {#if hasGlobalCounts}
+        <Select
+          label="Node size metric"
+          class="h-6 w-auto rounded-sm border-border text-xs"
+          bind:value={paperSizeMode}
+          options={[
+            { value: 'citations', label: 'Size: Citations' },
+            { value: 'similarity', label: 'Size: Similarity' },
+          ]}
+        />
+      {/if}
+    {:else}
+      {#if collections.length}
+        <Select
+          label="Filter by collection"
+          class="h-6 w-auto max-w-44 rounded-sm border-border text-xs"
+          bind:value={collectionId}
+          onValueChange={changeFilter}
+          options={[
+            { value: '', label: 'All sources' },
+            ...collections.map((collection) => ({
+              value: collection.id,
+              label: collectionPath(collections, collection.id),
+            })),
+          ]}
+        />
+      {/if}
+
+      {#if hasDerivativeNodes}
+        <Select
+          label="Filter external paper direction"
+          class="h-6 w-auto rounded-sm border-border text-xs"
+          bind:value={roleFilter}
+          onValueChange={changeFilter}
+          options={[
+            { value: 'all', label: 'Prior & citing' },
+            { value: 'prior', label: 'Prior works' },
+            { value: 'derivative', label: 'Citing works' },
+          ]}
+        />
+      {/if}
+
+      {#if hasGlobalCounts}
+        <Select
+          label="Node size metric"
+          class="h-6 w-auto rounded-sm border-border text-xs"
+          bind:value={sizeMode}
+          options={[
+            { value: 'local', label: 'Size: Workspace links' },
+            { value: 'global', label: 'Size: Global citations' },
+          ]}
+        />
+      {/if}
     {/if}
 
     <div class="relative flex items-center">
       <Search size={12} strokeWidth={1.75} class="pointer-events-none absolute left-2 text-muted-foreground" />
       <Input
-        aria-label="Search graph nodes"
+        aria-label={singlePaper ? 'Search papers in citation net' : 'Search graph nodes'}
         placeholder="Find paper…"
         bind:value={searchQuery}
         oninput={() => { listLimit = 60; }}
@@ -560,18 +939,30 @@
 
     <div class="ml-auto flex items-center gap-1">
       {#if enriching}
-        {const message = $derived(enrichmentStatus?.message ?? 'Checking OpenAlex…')}
+        {const message = $derived(enrichmentStatus?.message ?? (singlePaper ? 'Building citation net…' : 'Checking OpenAlex…'))}
         <span class="grid size-6 place-items-center text-muted-foreground" role="status" title={message}>
           <LoaderCircle size={14} aria-hidden="true" class="animate-spin motion-reduce:animate-none" />
           <span class="sr-only">{message}</span>
         </span>
-      {:else if enrichmentError || enrichedAt}
+      {:else if singlePaper || enrichmentError || enrichedAt}
         <Button
           size="icon"
           class="text-muted-foreground"
           title={enrichmentTitle}
           aria-label={enrichmentAction}
-          onclick={() => void workbench.semantic.enrichCitationGraph({ force: Boolean(enrichedAt && !enrichmentError), quiet: true })}
+          onclick={() => {
+            if (sourceId) {
+              void workbench.semantic.enrichPaperCitationGraph(sourceId, {
+                force: Boolean(paperGraph?.netBuilt && !enrichmentError),
+                quiet: true,
+              });
+            } else {
+              void workbench.semantic.enrichCitationGraph({
+                force: Boolean(enrichedAt && !enrichmentError),
+                quiet: true,
+              });
+            }
+          }}
         >
           {#if enrichmentError}
             <CircleAlert size={14} strokeWidth={1.75} />
@@ -590,7 +981,12 @@
       >
         <List size={14} strokeWidth={1.75} />
       </Button>
-      <Button size="icon" title="Fit view" aria-label="Fit graph to view" onclick={fitView}>
+      <Button
+        size="icon"
+        title={singlePaper ? 'Center & fit view' : 'Fit view'}
+        aria-label={singlePaper ? 'Center and fit graph' : 'Fit graph to view'}
+        onclick={fitView}
+      >
         <Maximize2 size={14} strokeWidth={1.75} />
       </Button>
     </div>
@@ -599,7 +995,7 @@
   <div bind:clientWidth={viewWidth} class="relative flex min-h-0 flex-1 overflow-hidden">
     {#if listVisible}
       <aside
-        aria-label="Graph papers list"
+        aria-label={singlePaper ? 'Connected papers list' : 'Graph papers list'}
         class={cn(
           'flex shrink-0 flex-col',
           fullWidthList ? 'absolute inset-0 z-10 bg-sidebar' : 'w-64 border-r border-border bg-sidebar/60',
@@ -625,16 +1021,16 @@
               <span
                 class={cn(
                   'mt-1 size-2 shrink-0 rounded-full',
-                  item.node.kind === 'workspace'
-                    ? 'bg-foreground'
-                    : 'border border-muted-foreground/70 bg-transparent',
+                  item.isCenter
+                    ? 'bg-primary ring-2 ring-primary/30'
+                    : item.node.kind === 'workspace'
+                      ? 'bg-foreground'
+                      : 'border border-muted-foreground/70 bg-transparent',
                 )}
               ></span>
               <span class="min-w-0 flex-1">
                 <span class="line-clamp-2 leading-snug">{item.node.title}</span>
-                <span class="block truncate text-2xs text-muted-foreground">
-                  {authorYear(item.node)}{item.scopedDegree ? ` · ${item.scopedDegree} link${item.scopedDegree === 1 ? '' : 's'}` : ''}
-                </span>
+                <span class="block truncate text-2xs text-muted-foreground">{item.meta}</span>
               </span>
             </button>
           {:else}
@@ -656,14 +1052,14 @@
         <div class="grid h-full place-content-center text-xs text-muted-foreground">
           Loading citation graph…
         </div>
-      {:else if !layout.nodes.length}
+      {:else if !activeNodes.length}
         <div class="grid h-full place-content-center px-6 text-center text-xs text-muted-foreground">
-          <p>{!workbench.workspace.sources.length ? 'No sources yet' : 'No papers match the current filter.'}</p>
+          <p>{singlePaper ? 'Source unavailable.' : !workbench.workspace.sources.length ? 'No sources yet' : 'No papers match the current filter.'}</p>
         </div>
       {:else}
         <canvas
           bind:this={canvas}
-          aria-label="Citation graph canvas"
+          aria-label={singlePaper ? 'Single-paper citation graph canvas' : 'Citation graph canvas'}
           class={cn(
             'block h-full w-full touch-none select-none',
             draggingNode ? 'cursor-grabbing' : hoveredId ? 'cursor-pointer' : 'cursor-grab',
@@ -677,6 +1073,42 @@
           onwheel={handleWheel}
           ondblclick={handleDoubleClick}
         ></canvas>
+
+        {#if singlePaper && activeNodes.length === 1 && !enriching}
+          <div class="pointer-events-none absolute inset-x-4 bottom-4 flex justify-center">
+            <span class="rounded-sm border border-border/80 bg-popover/90 px-2.5 py-1 text-2xs text-muted-foreground shadow-popover">
+              {enrichmentError
+                ? 'Could not reach OpenAlex. Use the refresh button to retry.'
+                : 'No connected papers found for this source yet.'}
+            </span>
+          </div>
+        {:else if singlePaper && activeNodes.length > 1}
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute bottom-2.5 left-2.5 flex items-center gap-2.5 rounded-sm border border-border/70 bg-background/85 px-2 py-1 text-2xs text-muted-foreground tabular-nums"
+          >
+            {#if paperLayout.yearRange && legendSwatches.length}
+              <span class="flex items-center gap-1">
+                <span>{paperLayout.yearRange[0]}</span>
+                <span class="flex items-center gap-0.5">
+                  {#each legendSwatches as fill, idx (idx)}
+                    <span class="size-2 rounded-full border border-border/60" style:background={fill}></span>
+                  {/each}
+                </span>
+                <span>{paperLayout.yearRange[1]}</span>
+              </span>
+              <span class="h-2.5 w-px bg-border"></span>
+            {/if}
+            <span class="flex items-center gap-1">
+              <span class="size-2 rounded-full border-[1.5px] border-foreground bg-transparent"></span>
+              <span>In workspace</span>
+            </span>
+            <span class="flex items-center gap-1">
+              <span class="size-2 rounded-full border border-dashed border-muted-foreground bg-transparent"></span>
+              <span>External</span>
+            </span>
+          </div>
+        {/if}
       {/if}
 
       {#if selectedNode}
@@ -698,9 +1130,18 @@
                   {[authorYear(selectedNode), selectedNode.venue].filter(Boolean).join(' · ')}
                 </p>
               {/if}
-              {#if selectedNode.globalCitedByCount !== undefined}
+              {#if selectedNode.globalCitedByCount !== undefined || (singlePaper && selectedPaperEntry && !selectedPaperEntry.isCenter)}
                 <p class="mt-0.5 text-2xs text-muted-foreground tabular-nums">
-                  {selectedNode.globalCitedByCount.toLocaleString()} global citations
+                  {[
+                    selectedNode.globalCitedByCount !== undefined
+                      ? `${selectedNode.globalCitedByCount.toLocaleString()} ${singlePaper ? 'citations' : 'global citations'}`
+                      : null,
+                    singlePaper && selectedPaperEntry && !selectedPaperEntry.isCenter
+                      ? `${Math.round(selectedPaperEntry.similarity * 100)}% similarity`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               {/if}
             </div>
@@ -728,15 +1169,27 @@
                   <Pencil size={12} strokeWidth={1.75} /> Metadata
                 </Button>
               {/if}
-              <Button
-                size="sm"
-                variant="outline"
-                title="Expand online via OpenAlex"
-                disabled={enriching}
-                onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'workspace' ? selectedNode.sourceId : undefined })}
-              >
-                <Globe size={12} strokeWidth={1.75} /> Expand
-              </Button>
+              {#if singlePaper}
+                {#if source && selectedPaperEntry && !selectedPaperEntry.isCenter}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onclick={() => workbench.layout.openTab({ kind: 'paper-graph', sourceId: source.id })}
+                  >
+                    <Share2 size={12} strokeWidth={1.75} /> Paper graph
+                  </Button>
+                {/if}
+              {:else}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title="Expand online via OpenAlex"
+                  disabled={enriching}
+                  onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'workspace' ? selectedNode.sourceId : undefined })}
+                >
+                  <Globe size={12} strokeWidth={1.75} /> Expand
+                </Button>
+              {/if}
             {:else}
               {const ext = $derived(selectedNode)}
               <Button
@@ -764,19 +1217,19 @@
           </div>
 
           <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-auto p-3">
-            {#if selectedEdges.citedBy.length}
+            {#if selectedConnections.citedBy.length}
               <section class="grid gap-1.5">
                 <h3 class="text-2xs font-medium text-muted-foreground">
-                  Cited by ({selectedEdges.citedBy.length})
+                  Cited by ({selectedConnections.citedBy.length})
                 </h3>
-                {#each selectedEdges.citedBy as paper (paper.id)}
+                {#each selectedConnections.citedBy as paper (paper.id)}
                   {const contexts = $derived(paper.kind === 'workspace' ? (contextsByFromSource[paper.sourceId] ?? []) : [])}
                   <div class="grid gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
                     <button
                       type="button"
                       class="truncate text-left font-medium text-ziegel-link hover:underline"
                       title={paper.title}
-                      onpointerenter={() => { if (layout.nodeById.has(paper.id)) hoveredId = paper.id; }}
+                      onpointerenter={() => { if (activeNodeById.has(paper.id)) hoveredId = paper.id; }}
                       onpointerleave={() => { hoveredId = null; }}
                       onclick={() => focusNode(paper.id)}
                     >
@@ -810,34 +1263,67 @@
               </section>
             {/if}
 
-            {#if selectedEdges.cites.length}
+            {#if selectedConnections.cites.length}
               <section class="grid gap-1">
                 <h3 class="text-2xs font-medium text-muted-foreground">
-                  References ({selectedEdges.cites.length})
+                  References ({selectedConnections.cites.length})
                 </h3>
-                {#each selectedEdges.cites.slice(0, referenceLimit) as paper (paper.id)}
+                {#each selectedConnections.cites.slice(0, referenceLimit) as paper (paper.id)}
                   <button
                     type="button"
                     class="flex items-center gap-1.5 truncate rounded-sm px-1 py-0.5 text-left hover:bg-accent"
                     title={paper.title}
-                    onpointerenter={() => { if (layout.nodeById.has(paper.id)) hoveredId = paper.id; }}
+                    onpointerenter={() => { if (activeNodeById.has(paper.id)) hoveredId = paper.id; }}
                     onpointerleave={() => { hoveredId = null; }}
                     onclick={() => focusNode(paper.id)}
                   >
                     <span
                       class={cn(
                         'size-1.5 shrink-0 rounded-full',
-                        paper.kind === 'workspace'
-                          ? 'bg-foreground'
-                          : 'border border-muted-foreground/70 bg-transparent',
+                        singlePaper && paper.id === paperLayout.centerNodeId
+                          ? 'bg-primary'
+                          : paper.kind === 'workspace'
+                            ? 'bg-foreground'
+                            : 'border border-muted-foreground/70 bg-transparent',
                       )}
                     ></span>
                     <span class="truncate text-ziegel-link">{paper.title}</span>
                   </button>
                 {/each}
-                {#if selectedEdges.cites.length > referenceLimit}
+                {#if selectedConnections.cites.length > referenceLimit}
                   <Button size="sm" onclick={() => { referenceLimit += 25; }}>Show more references</Button>
                 {/if}
+              </section>
+            {/if}
+
+            {#if selectedConnections.similar.length}
+              <section class="grid gap-1">
+                <h3 class="text-2xs font-medium text-muted-foreground">
+                  Similar in net ({selectedConnections.similar.length})
+                </h3>
+                {#each selectedConnections.similar as { entry } (entry.id)}
+                  {const paper = $derived(entry.node)}
+                  <button
+                    type="button"
+                    class="flex items-center gap-1.5 truncate rounded-sm px-1 py-0.5 text-left hover:bg-accent"
+                    title={paper.title}
+                    onpointerenter={() => { hoveredId = entry.id; }}
+                    onpointerleave={() => { hoveredId = null; }}
+                    onclick={() => focusNode(entry.id)}
+                  >
+                    <span
+                      class={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        entry.isCenter
+                          ? 'bg-primary'
+                          : paper.kind === 'workspace'
+                            ? 'bg-foreground'
+                            : 'border border-muted-foreground/70 bg-transparent',
+                      )}
+                    ></span>
+                    <span class="truncate text-ziegel-link">{paper.title}</span>
+                  </button>
+                {/each}
               </section>
             {/if}
           </div>

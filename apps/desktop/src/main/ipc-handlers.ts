@@ -450,6 +450,7 @@ export interface AppHandlerDependencies {
     | 'getCitationContexts'
     | 'getCitationGraph'
     | 'getIndex'
+    | 'getPaperCitationGraph'
     | 'getVisualCitationGraph'
     | 'indexWorkspaceInBackground'
     | 'isFullNoscoAvailable'
@@ -462,7 +463,7 @@ export interface AppHandlerDependencies {
   >;
   citationEnrichment: Pick<
     CitationEnrichmentService,
-    'cancel' | 'enrich' | 'readActiveCache'
+    'cancel' | 'enrich' | 'enrichPaperNet' | 'readActiveCache'
   >;
   sync: Pick<
     SyncService,
@@ -1031,23 +1032,26 @@ export function createAppHandlers({
         const cache = await citationEnrichment.readActiveCache();
         return workspaceIndex.getVisualCitationGraph(cache);
       },
-      async getCitationContexts(fromSourceIds, targetNodeId) {
-        if (!(await workspaceIndex.isFullNoscoAvailable())) return {};
+      async getPaperCitationGraph(sourceId) {
+        const cache = await citationEnrichment.readActiveCache();
+        return workspaceIndex.getPaperCitationGraph(sourceId, cache);
+      },
+      async getCitationContexts(fromSourceIds, targetNodeId, paperSourceId) {
+        if (!paperSourceId && !(await workspaceIndex.isFullNoscoAvailable()))
+          return {};
         const cache = await citationEnrichment.readActiveCache();
         return workspaceIndex.getCitationContexts(
           fromSourceIds,
           targetNodeId,
           cache,
+          paperSourceId,
         );
       },
       enrichCitationGraph: (options) => citationEnrichment.enrich(options),
+      enrichPaperCitationGraph: (sourceId, options) =>
+        citationEnrichment.enrichPaperNet(sourceId, options),
       cancelCitationEnrichment: () => citationEnrichment.cancel(),
       async promoteGraphNode(input) {
-        if (!(await workspaceIndex.isFullNoscoAvailable())) {
-          throw new Error(
-            'Citation graph requires Nosco with fulltext models installed.',
-          );
-        }
         return workspaces.promoteGraphSource(input);
       },
     },

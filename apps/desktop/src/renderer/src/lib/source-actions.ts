@@ -57,6 +57,11 @@ export function sourceContextActions(
       label: 'Edit metadata',
       action: () => layout.openTab({ kind: 'source', sourceId: source.id }),
     },
+    {
+      label: 'Citation graph',
+      action: () =>
+        layout.openTab({ kind: 'paper-graph', sourceId: source.id }),
+    },
     { separator: true },
     {
       label: 'Cite or export…',

@@ -199,14 +199,23 @@ class Workbench {
       this.semantic.applyNoscoAvailability(availability);
     });
     const offEnrichment = api.events.onCitationEnrichmentUpdated?.((event) => {
-      if (
-        event.workspaceId !== this.workspace.snapshot?.workspace.meta.id ||
-        !this.semantic.noscoFullAvailable
-      )
+      if (event.workspaceId !== this.workspace.snapshot?.workspace.meta.id)
         return;
+      if (event.sourceId) {
+        this.semantic.paperEnrichmentStatus = {
+          ...this.semantic.paperEnrichmentStatus,
+          [event.sourceId]: event,
+        };
+        if (event.state === 'idle') {
+          void this.semantic.refreshPaperCitationGraph(event.sourceId);
+        }
+        return;
+      }
+      if (!this.semantic.noscoFullAvailable) return;
       this.semantic.citationEnrichmentStatus = event;
       if (event.state === 'idle') {
         void this.semantic.refreshVisualCitationGraph();
+        void this.semantic.refreshOpenPaperGraphs();
       }
     });
     const offUpgraded = api.events.onSourceUpgraded((event) => {
@@ -443,6 +452,7 @@ class Workbench {
       void this.semantic.refreshCitationGraph();
       if (this.semantic.shouldRefreshVisualGraph())
         void this.semantic.refreshVisualCitationGraph();
+      void this.semantic.refreshOpenPaperGraphs();
     }
   }
 

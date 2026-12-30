@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
+  buildPaperCitationGraph,
   buildVisualCitationGraph,
   collectVisualCitationContexts,
   createEmptyEnrichmentCache,
@@ -823,4 +824,143 @@ test('OpenAlex DOI fetch filters comma DOIs, bisects HTTP 400 batches, and surfa
   );
   expect(byDoi.get('10.1000/good')?.openAlexId).toBe('W77');
   expect(byDoi.has('10.1000/bad-edge')).toBe(false);
+});
+
+test('buildPaperCitationGraph constructs a Connected-Papers net with prior, citing, and related works', () => {
+  const center = makeSource({
+    id: 'src-center',
+    title: 'Origin Paper',
+    doi: '10.1000/origin',
+    year: '2022',
+    openAlexId: 'W100',
+  });
+  const wsPrior = makeSource({
+    id: 'src-prior',
+    title: 'Workspace Foundational Paper',
+    doi: '10.1000/prior',
+    year: '2018',
+    openAlexId: 'W10',
+  });
+  const unrelated = makeSource({
+    id: 'src-unrelated',
+    title: 'Completely Unrelated Paper',
+    year: '2021',
+  });
+
+  const cache = createEmptyEnrichmentCache();
+  cache.works.W100 = {
+    openAlexId: 'W100',
+    title: 'Origin Paper',
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
+    year: '2022',
+    doi: '10.1000/origin',
+    citedByCount: 40,
+    referencedWorkIds: ['W10', 'W11', 'W12'],
+    relatedWorkIds: ['W50'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W10 = {
+    openAlexId: 'W10',
+    title: 'Workspace Foundational Paper',
+    authors: [{ kind: 'person', first: 'Alan', last: 'Turing' }],
+    year: '2018',
+    doi: '10.1000/prior',
+    citedByCount: 500,
+    referencedWorkIds: ['W12'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W11 = {
+    openAlexId: 'W11',
+    title: 'External Prior Work',
+    authors: [{ kind: 'person', first: 'Grace', last: 'Hopper' }],
+    year: '2019',
+    citedByCount: 220,
+    referencedWorkIds: ['W10', 'W12'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W12 = {
+    openAlexId: 'W12',
+    title: 'Shared Classic Reference',
+    authors: [{ kind: 'person', first: 'Donald', last: 'Knuth' }],
+    year: '2015',
+    citedByCount: 1200,
+    referencedWorkIds: [],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W200 = {
+    openAlexId: 'W200',
+    title: 'Derivative Followup Study',
+    authors: [{ kind: 'person', first: 'Linus', last: 'Torvalds' }],
+    year: '2024',
+    citedByCount: 35,
+    referencedWorkIds: ['W100', 'W10', 'W11', 'W50'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W50 = {
+    openAlexId: 'W50',
+    title: 'Co-Cited Sibling Paper',
+    authors: [{ kind: 'person', first: 'Barbara', last: 'Liskov' }],
+    year: '2022',
+    citedByCount: 90,
+    referencedWorkIds: ['W10', 'W11', 'W12'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.paperNets = {
+    W100: {
+      seedOpenAlexId: 'W100',
+      citingIds: ['W200'],
+      relatedIds: ['W50'],
+      truncated: false,
+      fetchedAt: '2026-01-01T00:00:00Z',
+    },
+  };
+
+  expect(buildPaperCitationGraph('missing-id', [center], {}, cache)).toBeNull();
+
+  const graph = buildPaperCitationGraph(
+    'src-center',
+    [center, wsPrior, unrelated],
+    {},
+    cache,
+  );
+  if (!graph) throw new Error('expected paper citation graph');
+
+  expect(graph.centerNodeId).toBe('src-center');
+  expect(graph.netBuilt).toBe(true);
+  expect(graph.similarityToCenter['src-center']).toBe(1);
+
+  // Unrelated workspace paper is excluded; connected workspace paper is reconciled.
+  expect(graph.nodes.some((n) => n.id === 'src-unrelated')).toBe(false);
+  expect(graph.nodes.find((n) => n.id === 'src-prior')?.kind).toBe('workspace');
+
+  // External prior, derivative, and related (sibling) roles are all present.
+  const extPrior = graph.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W11',
+  );
+  const extDeriv = graph.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W200',
+  );
+  const extRelated = graph.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W50',
+  );
+  expect(extPrior?.kind === 'external' && extPrior.role).toBe('prior');
+  expect(extDeriv?.kind === 'external' && extDeriv.role).toBe('derivative');
+  expect(extRelated?.kind === 'external' && extRelated.role).toBe('related');
+
+  // Inter-neighbor citation edges and similarity web connect the net together.
+  if (!extDeriv || !extRelated || !extPrior)
+    throw new Error('expected net nodes');
+  expect(
+    graph.edges.some((e) => e.from === extDeriv.id && e.to === extRelated.id),
+  ).toBe(true);
+  expect(
+    graph.edges.some((e) => e.from === extPrior.id && e.to === 'src-prior'),
+  ).toBe(true);
+  expect(
+    graph.similarityEdges.some(
+      (s) =>
+        (s.source === extRelated.id && s.target === 'src-center') ||
+        (s.target === extRelated.id && s.source === 'src-center'),
+    ),
+  ).toBe(true);
 });

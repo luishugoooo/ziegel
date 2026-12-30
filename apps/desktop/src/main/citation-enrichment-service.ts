@@ -39,7 +39,10 @@ export interface CitationEnrichmentServiceOptions {
     'addListener' | 'getActiveWorkspaceContext' | 'getActiveWorkspaceLocation'
   >;
   nosco: Pick<NoscoService, 'checkAvailability'>;
-  workspaceIndex: Pick<WorkspaceIndexService, 'getVisualCitationGraph'>;
+  workspaceIndex: Pick<
+    WorkspaceIndexService,
+    'getVisualCitationGraph' | 'getPaperCitationGraph'
+  >;
   fetchImpl?: Fetch;
   getApiKey?: () => Promise<string | undefined> | string | undefined;
   onStatusUpdated?: (event: CitationEnrichmentStatusEvent) => void;
@@ -78,6 +81,7 @@ async function loadCacheFromDisk(
         sourceResolutions: raw.sourceResolutions,
         bibResolutions: raw.bibResolutions ?? {},
         discoveries: raw.discoveries ?? {},
+        paperNets: raw.paperNets ?? {},
         ...(typeof raw.lastEnrichedAt === 'string'
           ? { lastEnrichedAt: raw.lastEnrichedAt }
           : {}),
@@ -112,6 +116,15 @@ export class CitationEnrichmentService {
     changedSources: Map<string, string | undefined>;
     controller: AbortController;
   };
+  private readonly paperJobs = new Map<
+    string,
+    {
+      workspaceId: string;
+      generation: number;
+      changedSources: Map<string, string | undefined>;
+      controller: AbortController;
+    }
+  >();
   private jobSeq = 0;
   private workspaceEpoch = 0;
   private readonly cacheWrites = new Map<string, Promise<void>>();
@@ -143,6 +156,9 @@ export class CitationEnrichmentService {
       for (const id of event.deletedSourceIds ?? []) {
         if (resolutions) delete resolutions[id];
         this.activeJob?.changedSources.set(id, undefined);
+        for (const job of this.paperJobs.values()) {
+          job.changedSources.set(id, undefined);
+        }
       }
       for (const source of event.upsertedSources ?? []) {
         const fingerprint = sourceEnrichmentFingerprint(source);
@@ -152,6 +168,9 @@ export class CitationEnrichmentService {
         )
           delete resolutions[source.id];
         this.activeJob?.changedSources.set(source.id, fingerprint);
+        for (const job of this.paperJobs.values()) {
+          job.changedSources.set(source.id, fingerprint);
+        }
       }
       return;
     }
@@ -169,7 +188,27 @@ export class CitationEnrichmentService {
     }
   }
 
+  private cancelPaperJob(sourceId: string): void {
+    const job = this.paperJobs.get(sourceId);
+    if (!job) return;
+    this.paperJobs.delete(sourceId);
+    job.controller.abort();
+    this.options.onStatusUpdated?.({
+      workspaceId: job.workspaceId,
+      sourceId,
+      state: 'idle',
+      enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+    });
+  }
+
+  private cancelAllPaperJobs(): void {
+    for (const sourceId of [...this.paperJobs.keys()]) {
+      this.cancelPaperJob(sourceId);
+    }
+  }
+
   private cancelJob(): void {
+    this.cancelAllPaperJobs();
     if (!this.activeJob) return;
     const { workspaceId, controller } = this.activeJob;
     this.activeJob = undefined;
@@ -235,6 +274,159 @@ export class CitationEnrichmentService {
       location.path,
     );
     return epoch === this.workspaceEpoch ? cache : null;
+  }
+
+  private async resolveSourcesToOpenAlex(
+    sources: readonly SourceItem[],
+    working: CitationEnrichmentCache,
+    reqOptions: { fetchImpl?: Fetch; signal: AbortSignal; apiKey?: string },
+    force: boolean,
+    now: string,
+  ): Promise<void> {
+    const doiSources: Array<{ source: SourceItem; doi: string; fp: string }> =
+      [];
+    const metadataSources: Array<{ source: SourceItem; fp: string }> = [];
+
+    for (const source of sources) {
+      const fp = sourceEnrichmentFingerprint(source);
+      if (normalizeOpenAlexId(source.openAlexId)) continue;
+      const cachedRes = working.sourceResolutions[source.id];
+      if (
+        !force &&
+        cachedRes &&
+        cachedRes.fingerprint === fp &&
+        (!cachedRes.openAlexId || working.works[cachedRes.openAlexId])
+      ) {
+        continue;
+      }
+      const doi = lookupDoiForCandidate(source);
+      if (doi) doiSources.push({ source, doi, fp });
+      else metadataSources.push({ source, fp });
+    }
+
+    if (doiSources.length) {
+      const byDoi = await fetchOpenAlexWorksByDois(
+        doiSources.map((entry) => entry.doi),
+        reqOptions,
+      );
+      for (const { source, doi, fp } of doiSources) {
+        const fact = byDoi.get(doi);
+        if (fact) {
+          working.works[fact.openAlexId] = fact;
+          working.sourceResolutions[source.id] = {
+            fingerprint: fp,
+            openAlexId: fact.openAlexId,
+            resolvedAt: now,
+          };
+        } else {
+          metadataSources.push({ source, fp });
+        }
+      }
+    }
+
+    for (const { source, fp } of metadataSources) {
+      reqOptions.signal.throwIfAborted();
+      const fact = await resolveOpenAlexWorkByMetadata(source, reqOptions);
+      if (fact) {
+        working.works[fact.openAlexId] = fact;
+        working.sourceResolutions[source.id] = {
+          fingerprint: fp,
+          openAlexId: fact.openAlexId,
+          resolvedAt: now,
+        };
+      } else {
+        working.sourceResolutions[source.id] = {
+          fingerprint: fp,
+          openAlexId: null,
+          resolvedAt: now,
+        };
+      }
+    }
+
+    const missingAliasIds = sources
+      .map((source) => normalizeOpenAlexId(source.openAlexId))
+      .filter((id): id is string =>
+        Boolean(id && (force || !working.works[id])),
+      );
+    if (missingAliasIds.length) {
+      const fetched = await fetchOpenAlexWorksByIds(
+        missingAliasIds,
+        reqOptions,
+      );
+      for (const [id, fact] of fetched) working.works[id] = fact;
+    }
+  }
+
+  private resolvedOpenAlexIdForSource(
+    source: SourceItem,
+    cache: CitationEnrichmentCache,
+  ): string | undefined {
+    const alias = normalizeOpenAlexId(source.openAlexId);
+    if (alias) return alias;
+    const res = cache.sourceResolutions[source.id];
+    if (
+      res?.openAlexId &&
+      res.fingerprint === sourceEnrichmentFingerprint(source)
+    ) {
+      return normalizeOpenAlexId(res.openAlexId) ?? undefined;
+    }
+    return undefined;
+  }
+
+  private async persistMergedCache(
+    workspace: { workspaceId: string; path: string },
+    existingCache: CitationEnrichmentCache,
+    working: CitationEnrichmentCache,
+    changedSources: ReadonlyMap<string, string | undefined>,
+    isCurrent: () => boolean,
+    lastEnrichedAt?: string,
+  ): Promise<void> {
+    await this.serializeCache(workspace.path, async () => {
+      if (!isCurrent()) return;
+      const latest =
+        this.activeWorkspace?.workspaceId === workspace.workspaceId &&
+        this.activeWorkspace.path === workspace.path &&
+        this.activeWorkspace.cache
+          ? this.activeWorkspace.cache
+          : existingCache;
+      const mergedLastEnrichedAt = lastEnrichedAt ?? latest.lastEnrichedAt;
+      const merged: CitationEnrichmentCache = {
+        version: 1,
+        works: { ...latest.works, ...working.works },
+        sourceResolutions: {
+          ...latest.sourceResolutions,
+          ...working.sourceResolutions,
+        },
+        bibResolutions: {
+          ...latest.bibResolutions,
+          ...working.bibResolutions,
+        },
+        discoveries: { ...latest.discoveries, ...working.discoveries },
+        paperNets: {
+          ...(latest.paperNets ?? {}),
+          ...(working.paperNets ?? {}),
+        },
+        ...(mergedLastEnrichedAt
+          ? { lastEnrichedAt: mergedLastEnrichedAt }
+          : {}),
+      };
+      for (const [id, fingerprint] of changedSources) {
+        if (
+          fingerprint === undefined ||
+          merged.sourceResolutions[id]?.fingerprint !== fingerprint
+        ) {
+          delete merged.sourceResolutions[id];
+        }
+      }
+      await saveCacheToDisk(workspace.path, merged);
+      if (isCurrent()) {
+        this.activeWorkspace = {
+          workspaceId: workspace.workspaceId,
+          path: workspace.path,
+          cache: merged,
+        };
+      }
+    });
   }
 
   private async isFullNoscoAvailable(): Promise<boolean> {
@@ -326,80 +518,13 @@ export class CitationEnrichmentService {
       const sourcesToResolve = options?.focusSourceId
         ? workspace.sources.filter((s) => s.id === options.focusSourceId)
         : workspace.sources;
-      const doiSources: Array<{ source: SourceItem; doi: string; fp: string }> =
-        [];
-      const metadataSources: Array<{ source: SourceItem; fp: string }> = [];
-
-      for (const source of sourcesToResolve) {
-        const fp = sourceEnrichmentFingerprint(source);
-        const aliasOa = normalizeOpenAlexId(source.openAlexId);
-        if (aliasOa) continue;
-        const cachedRes = working.sourceResolutions[source.id];
-        if (
-          !force &&
-          cachedRes &&
-          cachedRes.fingerprint === fp &&
-          (!cachedRes.openAlexId || working.works[cachedRes.openAlexId])
-        ) {
-          continue;
-        }
-        const doi = lookupDoiForCandidate(source);
-        if (doi) doiSources.push({ source, doi, fp });
-        else metadataSources.push({ source, fp });
-      }
-
-      if (doiSources.length) {
-        const byDoi = await fetchOpenAlexWorksByDois(
-          doiSources.map((entry) => entry.doi),
-          reqOptions,
-        );
-        for (const { source, doi, fp } of doiSources) {
-          const fact = byDoi.get(doi);
-          if (fact) {
-            working.works[fact.openAlexId] = fact;
-            working.sourceResolutions[source.id] = {
-              fingerprint: fp,
-              openAlexId: fact.openAlexId,
-              resolvedAt: now,
-            };
-          } else {
-            metadataSources.push({ source, fp });
-          }
-        }
-      }
-
-      for (const { source, fp } of metadataSources) {
-        signal.throwIfAborted();
-        const fact = await resolveOpenAlexWorkByMetadata(source, reqOptions);
-        if (fact) {
-          working.works[fact.openAlexId] = fact;
-          working.sourceResolutions[source.id] = {
-            fingerprint: fp,
-            openAlexId: fact.openAlexId,
-            resolvedAt: now,
-          };
-        } else {
-          working.sourceResolutions[source.id] = {
-            fingerprint: fp,
-            openAlexId: null,
-            resolvedAt: now,
-          };
-        }
-      }
-
-      // Fetch missing work facts for aliased sources (e.g. promoted DOI-less works).
-      const missingAliasIds = sourcesToResolve
-        .map((source) => normalizeOpenAlexId(source.openAlexId))
-        .filter((id): id is string =>
-          Boolean(id && (force || !working.works[id])),
-        );
-      if (missingAliasIds.length) {
-        const fetched = await fetchOpenAlexWorksByIds(
-          missingAliasIds,
-          reqOptions,
-        );
-        for (const [id, fact] of fetched) working.works[id] = fact;
-      }
+      await this.resolveSourcesToOpenAlex(
+        sourcesToResolve,
+        working,
+        reqOptions,
+        force,
+        now,
+      );
 
       if (!isCurrent()) {
         return {
@@ -413,14 +538,7 @@ export class CitationEnrichmentService {
       const resolvedWorkspaceIds: string[] = [];
       let focusOpenAlexId: string | undefined;
       for (const source of workspace.sources) {
-        const alias = normalizeOpenAlexId(source.openAlexId);
-        const res = working.sourceResolutions[source.id];
-        const oaId =
-          alias ??
-          (res?.openAlexId &&
-          res.fingerprint === sourceEnrichmentFingerprint(source)
-            ? normalizeOpenAlexId(res.openAlexId)
-            : undefined);
+        const oaId = this.resolvedOpenAlexIdForSource(source, working);
         if (oaId) {
           resolvedWorkspaceIds.push(oaId);
           if (source.id === options?.focusSourceId) focusOpenAlexId = oaId;
@@ -637,24 +755,14 @@ export class CitationEnrichmentService {
       }
 
       working.lastEnrichedAt = now;
-      await this.serializeCache(workspace.path, async () => {
-        if (!isCurrent()) return;
-        for (const [id, fingerprint] of this.activeJob?.changedSources ?? []) {
-          if (
-            fingerprint === undefined ||
-            working.sourceResolutions[id]?.fingerprint !== fingerprint
-          )
-            delete working.sourceResolutions[id];
-        }
-        await saveCacheToDisk(workspace.path, working);
-        if (isCurrent()) {
-          this.activeWorkspace = {
-            workspaceId: workspace.workspaceId,
-            path: workspace.path,
-            cache: working,
-          };
-        }
-      });
+      await this.persistMergedCache(
+        workspace,
+        existingCache,
+        working,
+        this.activeJob?.changedSources ?? new Map(),
+        isCurrent,
+        now,
+      );
       if (!isCurrent()) {
         return {
           workspaceId: workspace.workspaceId,
@@ -681,6 +789,387 @@ export class CitationEnrichmentService {
       const message = error instanceof Error ? error.message : String(error);
       return emit({
         workspaceId: workspace.workspaceId,
+        state: 'error',
+        error: message,
+        enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+      });
+    }
+  }
+
+  /**
+   * Builds and caches a Connected-Papers-style citation net around a single
+   * paper via OpenAlex (works with or without full Nosco models).
+   */
+  async enrichPaperNet(
+    sourceId: string,
+    options?: { force?: boolean },
+  ): Promise<CitationEnrichmentStatusEvent> {
+    const epoch = this.workspaceEpoch;
+    const workspace = await this.options.workspaces.getActiveWorkspaceContext();
+    if (epoch !== this.workspaceEpoch) {
+      throw new Error('The active workspace changed.');
+    }
+    if (!workspace) {
+      throw new Error('Open a workspace first.');
+    }
+    const centerSource = workspace.sources.find((s) => s.id === sourceId);
+    if (!centerSource) {
+      throw new Error('Source not found in the active workspace.');
+    }
+
+    this.cancelPaperJob(sourceId);
+    const generation = ++this.jobSeq;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const job = {
+      workspaceId: workspace.workspaceId,
+      generation,
+      controller,
+      changedSources: new Map<string, string | undefined>(),
+    };
+    this.paperJobs.set(sourceId, job);
+
+    const isCurrent = () =>
+      !signal.aborted &&
+      epoch === this.workspaceEpoch &&
+      this.paperJobs.get(sourceId)?.generation === generation &&
+      job.workspaceId === workspace.workspaceId;
+
+    const emit = (status: CitationEnrichmentStatusEvent) => {
+      if (
+        this.paperJobs.get(sourceId)?.generation === generation ||
+        status.state !== 'enriching'
+      ) {
+        this.options.onStatusUpdated?.(status);
+      }
+      return status;
+    };
+
+    emit({
+      workspaceId: workspace.workspaceId,
+      sourceId,
+      state: 'enriching',
+      message: 'Resolving paper…',
+    });
+
+    try {
+      const existingCache = await this.ensureWorkspaceCache(
+        workspace.workspaceId,
+        workspace.path,
+      );
+      const working: CitationEnrichmentCache = structuredClone(existingCache);
+      working.paperNets ??= {};
+      const apiKey = await this.options.getApiKey?.();
+      const reqOptions = {
+        fetchImpl: this.options.fetchImpl,
+        signal,
+        ...(apiKey ? { apiKey } : {}),
+      };
+      const force = Boolean(options?.force);
+      const now = new Date().toISOString();
+
+      // Step 1: Resolve center paper to an OpenAlex work.
+      await this.resolveSourcesToOpenAlex(
+        [centerSource],
+        working,
+        reqOptions,
+        force,
+        now,
+      );
+      const centerOaId = this.resolvedOpenAlexIdForSource(
+        centerSource,
+        working,
+      );
+
+      if (!isCurrent()) {
+        return {
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'idle',
+          enrichedAt: existingCache.lastEnrichedAt,
+        };
+      }
+
+      // Step 2: Opportunistically enrich any local Nosco references with DOIs.
+      const baseGraph = await this.options.workspaceIndex.getPaperCitationGraph(
+        sourceId,
+        working,
+        workspace.workspaceId,
+      );
+      if (!isCurrent()) {
+        return {
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'idle',
+          enrichedAt: existingCache.lastEnrichedAt,
+        };
+      }
+      if (baseGraph) {
+        const extWithDoi: Array<{ bibKeys: string[]; doi: string }> = [];
+        for (const node of baseGraph.nodes) {
+          if (node.kind !== 'external') continue;
+          if (!force && node.openAlexId && working.works[node.openAlexId])
+            continue;
+          const doi = lookupDoiForCandidate(node);
+          if (!doi) continue;
+          const bibKeys = node.bibKeys ?? [node.id];
+          if (
+            !force &&
+            bibKeys.every(
+              (key) => working.bibResolutions[key]?.openAlexId === null,
+            )
+          )
+            continue;
+          if (extWithDoi.length < 40) {
+            extWithDoi.push({ bibKeys, doi });
+          }
+        }
+        if (extWithDoi.length) {
+          const byDoi = await fetchOpenAlexWorksByDois(
+            extWithDoi.map((e) => e.doi),
+            reqOptions,
+          );
+          for (const { bibKeys, doi } of extWithDoi) {
+            const fact = byDoi.get(doi);
+            if (fact) {
+              working.works[fact.openAlexId] = fact;
+              for (const key of bibKeys) {
+                working.bibResolutions[key] = {
+                  openAlexId: fact.openAlexId,
+                  resolvedAt: now,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      // Step 3: Build the Connected-Papers net around centerOaId.
+      if (centerOaId && working.works[centerOaId]) {
+        const centerFact = working.works[centerOaId];
+
+        emit({
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'enriching',
+          message: 'Finding citing papers…',
+        });
+        const forward = await fetchOpenAlexForwardCitations([centerOaId], {
+          ...reqOptions,
+          perBatchLimit: 100,
+        });
+        const citingIds: string[] = [];
+        const coCitedCounts = new Map<string, number>();
+        for (const fact of forward.works) {
+          working.works[fact.openAlexId] = fact;
+          if (fact.openAlexId !== centerOaId) {
+            citingIds.push(fact.openAlexId);
+          }
+          for (const rawRef of fact.referencedWorkIds) {
+            const refOa = normalizeOpenAlexId(rawRef);
+            if (!refOa || refOa === centerOaId) continue;
+            coCitedCounts.set(refOa, (coCitedCounts.get(refOa) ?? 0) + 1);
+          }
+        }
+
+        if (!isCurrent()) {
+          return {
+            workspaceId: workspace.workspaceId,
+            sourceId,
+            state: 'idle',
+            enrichedAt: existingCache.lastEnrichedAt,
+          };
+        }
+
+        emit({
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'enriching',
+          message: 'Building citation net…',
+        });
+
+        const centerRefIds = [
+          ...new Set(
+            centerFact.referencedWorkIds
+              .map((id) => normalizeOpenAlexId(id))
+              .filter((id): id is string => Boolean(id && id !== centerOaId)),
+          ),
+        ];
+        const centerRefSet = new Set(centerRefIds);
+        const topRefs = [...centerRefIds]
+          .sort(
+            (a, b) =>
+              (coCitedCounts.get(b) ?? 0) - (coCitedCounts.get(a) ?? 0) ||
+              (a < b ? -1 : 1),
+          )
+          .slice(0, 50);
+
+        const topCoCited = [...coCitedCounts.entries()]
+          .filter(([id]) => !centerRefSet.has(id) && id !== centerOaId)
+          .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+          .slice(0, 25)
+          .map(([id]) => id);
+
+        const oaRelated = (centerFact.relatedWorkIds ?? [])
+          .map((id) => normalizeOpenAlexId(id))
+          .filter((id): id is string => Boolean(id && id !== centerOaId))
+          .slice(0, 15);
+
+        const factsToFetch = [
+          ...new Set([...topRefs, ...topCoCited, ...oaRelated]),
+        ]
+          .filter((id) => force || !working.works[id])
+          .slice(0, 90);
+
+        if (factsToFetch.length) {
+          const fetched = await fetchOpenAlexWorksByIds(
+            factsToFetch,
+            reqOptions,
+          );
+          for (const [id, fact] of fetched) working.works[id] = fact;
+        }
+
+        if (!isCurrent()) {
+          return {
+            workspaceId: workspace.workspaceId,
+            sourceId,
+            state: 'idle',
+            enrichedAt: existingCache.lastEnrichedAt,
+          };
+        }
+
+        // Bibliographic coupling: discover sibling works sharing references with center.
+        const couplingIds: string[] = [];
+        if (topRefs.length) {
+          const couplingSeeds = [...topRefs]
+            .sort((a, b) => {
+              const ca = working.works[a]?.citedByCount;
+              const cb = working.works[b]?.citedByCount;
+              const moderateA =
+                ca !== undefined && ca >= 5 && ca <= 5000 ? 0 : 1;
+              const moderateB =
+                cb !== undefined && cb >= 5 && cb <= 5000 ? 0 : 1;
+              if (moderateA !== moderateB) return moderateA - moderateB;
+              const coDiff =
+                (coCitedCounts.get(b) ?? 0) - (coCitedCounts.get(a) ?? 0);
+              if (coDiff !== 0) return coDiff;
+              return (ca ?? Infinity) - (cb ?? Infinity);
+            })
+            .slice(0, 15);
+
+          try {
+            const coupled = await fetchOpenAlexForwardCitations(couplingSeeds, {
+              ...reqOptions,
+              perBatchLimit: 50,
+              batchSize: 15,
+            });
+            const citingSet = new Set(citingIds);
+            const scoredCoupled: Array<{
+              id: string;
+              overlap: number;
+              cites: number;
+            }> = [];
+            for (const fact of coupled.works) {
+              working.works[fact.openAlexId] = fact;
+              if (
+                fact.openAlexId === centerOaId ||
+                citingSet.has(fact.openAlexId)
+              ) {
+                continue;
+              }
+              let overlap = 0;
+              for (const rawRef of fact.referencedWorkIds) {
+                const refOa = normalizeOpenAlexId(rawRef);
+                if (refOa && centerRefSet.has(refOa)) overlap++;
+              }
+              if (overlap > 0) {
+                scoredCoupled.push({
+                  id: fact.openAlexId,
+                  overlap,
+                  cites: fact.citedByCount ?? 0,
+                });
+              }
+            }
+            scoredCoupled.sort(
+              (a, b) =>
+                b.overlap - a.overlap ||
+                b.cites - a.cites ||
+                (a.id < b.id ? -1 : 1),
+            );
+            for (const entry of scoredCoupled.slice(0, 30)) {
+              couplingIds.push(entry.id);
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            // Bibliographic coupling is an enhancement; keep prior + citing net on failure.
+          }
+        }
+
+        const relatedIds = [
+          ...new Set([...topCoCited, ...oaRelated, ...couplingIds]),
+        ]
+          .filter((id) => id !== centerOaId)
+          .slice(0, 60);
+
+        working.paperNets[centerOaId] = {
+          seedOpenAlexId: centerOaId,
+          citingIds: citingIds.slice(0, 60),
+          relatedIds,
+          truncated: forward.truncated,
+          fetchedAt: now,
+        };
+      }
+
+      if (!isCurrent()) {
+        return {
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'idle',
+          enrichedAt: existingCache.lastEnrichedAt,
+        };
+      }
+
+      await this.persistMergedCache(
+        workspace,
+        existingCache,
+        working,
+        job.changedSources,
+        isCurrent,
+      );
+
+      if (!isCurrent()) {
+        return {
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'idle',
+          enrichedAt: existingCache.lastEnrichedAt,
+        };
+      }
+
+      this.paperJobs.delete(sourceId);
+      return emit({
+        workspaceId: workspace.workspaceId,
+        sourceId,
+        state: 'idle',
+        enrichedAt: now,
+      });
+    } catch (error) {
+      if (
+        signal.aborted ||
+        this.paperJobs.get(sourceId)?.generation !== generation
+      ) {
+        return {
+          workspaceId: workspace.workspaceId,
+          sourceId,
+          state: 'idle',
+          enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+        };
+      }
+      this.paperJobs.delete(sourceId);
+      const message = error instanceof Error ? error.message : String(error);
+      return emit({
+        workspaceId: workspace.workspaceId,
+        sourceId,
         state: 'error',
         error: message,
         enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,

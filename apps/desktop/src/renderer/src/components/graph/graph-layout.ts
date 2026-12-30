@@ -1,4 +1,5 @@
 import type {
+  PaperCitationGraph,
   VisualCitationEdge,
   VisualCitationGraph,
   VisualCitationNode,
@@ -9,6 +10,7 @@ import {
   forceCollide,
   forceLink,
   forceManyBody,
+  forceRadial,
   forceSimulation,
   forceX,
   forceY,
@@ -18,6 +20,10 @@ import {
 
 export type GraphSizeMode = 'local' | 'global';
 export type GraphRoleFilter = 'all' | 'prior' | 'derivative';
+export type PaperGraphRoleFilter = 'all' | 'prior' | 'derivative' | 'related';
+export type PaperGraphSizeMode = 'citations' | 'similarity';
+export type PaperNodeRelation =
+  'center' | 'prior' | 'derivative' | 'both' | 'related';
 
 export interface GraphFilterOptions {
   collectionId: string;
@@ -40,6 +46,21 @@ export interface GraphLayoutResult {
   nodeById: Map<string, LayoutNode>;
   edges: VisualCitationEdge[];
   similarityEdges: VisualSimilarityEdge[];
+}
+
+export interface PaperLayoutNode extends LayoutNode {
+  isCenter: boolean;
+  similarity: number;
+  relation: PaperNodeRelation;
+}
+
+export interface PaperGraphLayoutResult {
+  centerNodeId: string;
+  nodes: PaperLayoutNode[];
+  nodeById: Map<string, PaperLayoutNode>;
+  edges: VisualCitationEdge[];
+  similarityEdges: VisualSimilarityEdge[];
+  yearRange: [number, number] | null;
 }
 
 export interface CameraTransform {
@@ -238,11 +259,111 @@ interface SimNode extends SimulationNodeDatum {
   y: number;
 }
 
-interface SimLink extends SimulationLinkDatum<SimNode> {
-  source: string | SimNode;
-  target: string | SimNode;
+interface SimLink<N extends SimNode = SimNode> extends SimulationLinkDatum<N> {
+  source: string | N;
+  target: string | N;
   strength: number;
   distance: number;
+}
+
+function buildNeighborMap(
+  edges: readonly VisualCitationEdge[],
+  similarityEdges: readonly VisualSimilarityEdge[],
+): Map<string, string[]> {
+  const neighbors = new Map<string, string[]>();
+  const add = (a: string, b: string) => {
+    const list = neighbors.get(a);
+    if (list) list.push(b);
+    else neighbors.set(a, [b]);
+  };
+  for (const sim of similarityEdges) {
+    add(sim.source, sim.target);
+    add(sim.target, sim.source);
+  }
+  for (const edge of edges) {
+    add(edge.from, edge.to);
+    add(edge.to, edge.from);
+  }
+  return neighbors;
+}
+
+function seedNearNeighbors(
+  id: string,
+  neighbors: ReadonlyMap<string, string[]>,
+  previousPositions: ReadonlyMap<string, { x: number; y: number }> | undefined,
+  jitterAngle: number,
+  jitterDistance: number,
+): { x: number; y: number } | undefined {
+  if (!previousPositions?.size) return undefined;
+  let sumX = 0;
+  let sumY = 0;
+  let count = 0;
+  for (const other of neighbors.get(id) ?? []) {
+    const otherPos = previousPositions.get(other);
+    if (otherPos) {
+      sumX += otherPos.x;
+      sumY += otherPos.y;
+      count++;
+    }
+  }
+  if (!count) return undefined;
+  return {
+    x: sumX / count + Math.cos(jitterAngle) * jitterDistance,
+    y: sumY / count + Math.sin(jitterAngle) * jitterDistance,
+  };
+}
+
+function buildForceLinks<N extends SimNode>(
+  edges: readonly VisualCitationEdge[],
+  similarityEdges: readonly VisualSimilarityEdge[],
+  config: {
+    simStrengthBase: number;
+    simStrengthScale: number;
+    simDistanceBase: number;
+    simDistanceScale: number;
+    edgeBoostStrength: number;
+    edgeMaxStrength: number;
+    edgeMinDistance: number;
+    edgeDistanceDelta: number;
+    edgeOnlyStrength: number;
+    edgeOnlyDistance: number;
+  },
+): SimLink<N>[] {
+  const orderedPair = (left: string, right: string): [string, string] =>
+    left < right ? [left, right] : [right, left];
+  const linkMap = new Map<string, SimLink<N>>();
+  for (const sim of similarityEdges) {
+    const [a, b] = orderedPair(sim.source, sim.target);
+    linkMap.set(`${a}\0${b}`, {
+      source: a,
+      target: b,
+      strength: config.simStrengthBase + sim.weight * config.simStrengthScale,
+      distance: config.simDistanceBase - sim.weight * config.simDistanceScale,
+    });
+  }
+  for (const edge of edges) {
+    const [a, b] = orderedPair(edge.from, edge.to);
+    const key = `${a}\0${b}`;
+    const existing = linkMap.get(key);
+    if (existing) {
+      existing.strength = Math.min(
+        config.edgeMaxStrength,
+        existing.strength + config.edgeBoostStrength,
+      );
+      existing.distance = Math.max(
+        config.edgeMinDistance,
+        existing.distance - config.edgeDistanceDelta,
+      );
+    } else {
+      linkMap.set(key, {
+        source: a,
+        target: b,
+        strength: config.edgeOnlyStrength,
+        distance: config.edgeOnlyDistance,
+      });
+    }
+  }
+  return [...linkMap.values()];
 }
 
 export function computeGraphLayout(
@@ -264,22 +385,7 @@ export function computeGraphLayout(
     return { nodes: [], nodeById: new Map(), edges: [], similarityEdges: [] };
   }
 
-  // Build adjacency for placing newly introduced nodes near existing neighbors.
-  const neighbors = new Map<string, string[]>();
-  const addNeighbor = (a: string, b: string) => {
-    const list = neighbors.get(a);
-    if (list) list.push(b);
-    else neighbors.set(a, [b]);
-  };
-  for (const edge of edges) {
-    addNeighbor(edge.from, edge.to);
-    addNeighbor(edge.to, edge.from);
-  }
-  for (const sim of similarityEdges) {
-    addNeighbor(sim.source, sim.target);
-    addNeighbor(sim.target, sim.source);
-  }
-
+  const neighbors = buildNeighborMap(edges, similarityEdges);
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
   let preservedCount = 0;
   const simNodes: SimNode[] = nodes.map((node, index) => {
@@ -290,26 +396,13 @@ export function computeGraphLayout(
       preservedCount++;
       return { id: node.id, radius, x: pos.x, y: pos.y, fx: pos.x, fy: pos.y };
     }
-    if (previousPositions?.size) {
-      let sumX = 0;
-      let sumY = 0;
-      let count = 0;
-      for (const other of neighbors.get(node.id) ?? []) {
-        const otherPos = previousPositions.get(other);
-        if (otherPos) {
-          sumX += otherPos.x;
-          sumY += otherPos.y;
-          count++;
-        }
-      }
-      if (count > 0) {
-        const jitterAngle = index * goldenAngle;
-        pos = {
-          x: sumX / count + Math.cos(jitterAngle) * 28,
-          y: sumY / count + Math.sin(jitterAngle) * 28,
-        };
-      }
-    }
+    pos = seedNearNeighbors(
+      node.id,
+      neighbors,
+      previousPositions,
+      index * goldenAngle,
+      28,
+    );
     if (!pos) {
       const r = 24 + Math.sqrt(index + 1) * 34;
       const theta = index * goldenAngle;
@@ -343,41 +436,24 @@ function settleNewNodes(
   similarityEdges: VisualSimilarityEdge[],
   ticks: number,
 ) {
-  // Combine similarity & direct citation links for force positioning.
-  const orderedPair = (left: string, right: string): [string, string] =>
-    left < right ? [left, right] : [right, left];
-  const linkMap = new Map<string, SimLink>();
-  for (const sim of similarityEdges) {
-    const [a, b] = orderedPair(sim.source, sim.target);
-    linkMap.set(`${a}\0${b}`, {
-      source: a,
-      target: b,
-      strength: 0.12 + sim.weight * 0.4,
-      distance: 165 - sim.weight * 50,
-    });
-  }
-  for (const edge of edges) {
-    const [a, b] = orderedPair(edge.from, edge.to);
-    const key = `${a}\0${b}`;
-    const existing = linkMap.get(key);
-    if (existing) {
-      existing.strength = Math.min(0.7, existing.strength + 0.16);
-      existing.distance = Math.max(105, existing.distance - 18);
-    } else {
-      linkMap.set(key, {
-        source: a,
-        target: b,
-        strength: 0.22,
-        distance: 135,
-      });
-    }
-  }
+  const links = buildForceLinks<SimNode>(edges, similarityEdges, {
+    simStrengthBase: 0.12,
+    simStrengthScale: 0.4,
+    simDistanceBase: 165,
+    simDistanceScale: 50,
+    edgeBoostStrength: 0.16,
+    edgeMaxStrength: 0.7,
+    edgeMinDistance: 105,
+    edgeDistanceDelta: 18,
+    edgeOnlyStrength: 0.22,
+    edgeOnlyDistance: 135,
+  });
 
   const simulation = forceSimulation<SimNode>(simNodes)
     .stop()
     .force(
       'link',
-      forceLink<SimNode, SimLink>([...linkMap.values()])
+      forceLink<SimNode, SimLink>(links)
         .id((d) => d.id)
         .distance((d) => d.distance)
         .strength((d) => d.strength),
@@ -433,6 +509,325 @@ export function fitCameraToLayout(
   return {
     x: width / 2 - cx * scale,
     y: height / 2 - cy * scale,
+    scale,
+  };
+}
+
+function paperNodeRadius(
+  node: VisualCitationNode,
+  isCenter: boolean,
+  similarity: number,
+  degree: number,
+  sizeMode: PaperGraphSizeMode,
+): number {
+  if (isCenter) {
+    if (sizeMode === 'citations' && node.globalCitedByCount !== undefined) {
+      return Math.max(
+        15,
+        Math.min(24, 11 + Math.log10(node.globalCitedByCount + 1) * 3.2),
+      );
+    }
+    return 16;
+  }
+  if (sizeMode === 'citations' && node.globalCitedByCount !== undefined) {
+    return Math.min(23, 7 + Math.log10(node.globalCitedByCount + 1) * 3.6);
+  }
+  return Math.min(20, 7 + similarity * 9.5 + Math.log2(1 + degree) * 1.2);
+}
+
+interface CenteredSimNode extends SimNode {
+  targetRadius: number;
+}
+
+export function computePaperGraphLayout(
+  graph: PaperCitationGraph,
+  options: {
+    roleFilter: PaperGraphRoleFilter;
+    sizeMode: PaperGraphSizeMode;
+  },
+  previousPositions?: ReadonlyMap<string, { x: number; y: number }>,
+): PaperGraphLayoutResult {
+  const { centerNodeId } = graph;
+  const priorSet = new Set<string>();
+  const derivativeSet = new Set<string>();
+  for (const edge of graph.edges) {
+    if (edge.from === centerNodeId) priorSet.add(edge.to);
+    if (edge.to === centerNodeId) derivativeSet.add(edge.from);
+  }
+
+  const relationOf = (id: string): PaperNodeRelation => {
+    if (id === centerNodeId) return 'center';
+    const prior = priorSet.has(id);
+    const derivative = derivativeSet.has(id);
+    if (prior && derivative) return 'both';
+    if (prior) return 'prior';
+    if (derivative) return 'derivative';
+    return 'related';
+  };
+
+  const keepRelation = (relation: PaperNodeRelation): boolean => {
+    if (relation === 'center' || options.roleFilter === 'all') return true;
+    if (options.roleFilter === 'prior')
+      return relation === 'prior' || relation === 'both';
+    if (options.roleFilter === 'derivative')
+      return relation === 'derivative' || relation === 'both';
+    return relation === 'related';
+  };
+
+  const nodes = graph.nodes.filter((n) => keepRelation(relationOf(n.id)));
+  const keptIds = new Set(nodes.map((n) => n.id));
+  const edges = graph.edges.filter(
+    ({ from, to }) => keptIds.has(from) && keptIds.has(to),
+  );
+  const similarityEdges = graph.similarityEdges.filter(
+    ({ source, target }) => keptIds.has(source) && keptIds.has(target),
+  );
+
+  if (!nodes.length) {
+    return {
+      centerNodeId,
+      nodes: [],
+      nodeById: new Map(),
+      edges: [],
+      similarityEdges: [],
+      yearRange: null,
+    };
+  }
+
+  const degreeById = new Map<string, number>();
+  for (const edge of edges) {
+    degreeById.set(edge.from, (degreeById.get(edge.from) ?? 0) + 1);
+    degreeById.set(edge.to, (degreeById.get(edge.to) ?? 0) + 1);
+  }
+
+  const neighbors = buildNeighborMap(edges, similarityEdges);
+
+  // Deterministic angular seeding so the net unfolds cleanly without tangling.
+  const relationOrder: Record<PaperNodeRelation, number> = {
+    center: 0,
+    prior: 1,
+    both: 2,
+    related: 3,
+    derivative: 4,
+  };
+  const nonCenterOrdered = nodes
+    .filter((n) => n.id !== centerNodeId)
+    .sort((a, b) => {
+      const ra = relationOrder[relationOf(a.id)];
+      const rb = relationOrder[relationOf(b.id)];
+      if (ra !== rb) return ra - rb;
+      const ya = Number(a.year) || 0;
+      const yb = Number(b.year) || 0;
+      if (ya !== yb) return ya - yb;
+      return a.id < b.id ? -1 : 1;
+    });
+  const seedAngleById = new Map<string, number>();
+  const nonCenterCount = Math.max(1, nonCenterOrdered.length);
+  for (let i = 0; i < nonCenterOrdered.length; i++) {
+    seedAngleById.set(
+      nonCenterOrdered[i].id,
+      -Math.PI + (i / nonCenterCount) * Math.PI * 2,
+    );
+  }
+
+  let preservedCount = 0;
+  const simNodes: CenteredSimNode[] = nodes.map((node, index) => {
+    const isCenter = node.id === centerNodeId;
+    const similarity = isCenter
+      ? 1
+      : (graph.similarityToCenter[node.id] ?? 0.2);
+    const degree = degreeById.get(node.id) ?? 0;
+    const radius = paperNodeRadius(
+      node,
+      isCenter,
+      similarity,
+      degree,
+      options.sizeMode,
+    );
+    if (isCenter) {
+      preservedCount++;
+      return { id: node.id, radius, targetRadius: 0, x: 0, y: 0, fx: 0, fy: 0 };
+    }
+
+    const targetRadius = 100 + (1 - similarity) * 205;
+    const prev = previousPositions?.get(node.id);
+    if (prev) {
+      preservedCount++;
+      return {
+        id: node.id,
+        radius,
+        targetRadius,
+        x: prev.x,
+        y: prev.y,
+        fx: prev.x,
+        fy: prev.y,
+      };
+    }
+
+    const theta = seedAngleById.get(node.id) ?? index * 2.399;
+    const pos = seedNearNeighbors(
+      node.id,
+      neighbors,
+      previousPositions,
+      theta + 0.3,
+      36,
+    ) ?? {
+      x: Math.cos(theta) * targetRadius,
+      y: Math.sin(theta) * targetRadius,
+    };
+    return {
+      id: node.id,
+      radius,
+      targetRadius,
+      x: pos.x,
+      y: pos.y,
+    };
+  });
+
+  if (preservedCount < simNodes.length) {
+    const ticks = preservedCount >= simNodes.length * 0.5 ? 60 : 180;
+    settleCenteredNet(simNodes, edges, similarityEdges, ticks);
+  }
+
+  let minYear = Infinity;
+  let maxYear = -Infinity;
+  const layoutNodes: PaperLayoutNode[] = nodes.map((node, index) => {
+    const isCenter = node.id === centerNodeId;
+    const yearNum = Number(node.year);
+    if (Number.isFinite(yearNum) && yearNum >= 1500 && yearNum <= 2999) {
+      minYear = Math.min(minYear, yearNum);
+      maxYear = Math.max(maxYear, yearNum);
+    }
+    const similarity = isCenter
+      ? 1
+      : (graph.similarityToCenter[node.id] ?? 0.2);
+    return {
+      id: node.id,
+      node,
+      x: isCenter
+        ? 0
+        : Number.isFinite(simNodes[index].x)
+          ? simNodes[index].x
+          : 0,
+      y: isCenter
+        ? 0
+        : Number.isFinite(simNodes[index].y)
+          ? simNodes[index].y
+          : 0,
+      radius: simNodes[index].radius,
+      scopedDegree: degreeById.get(node.id) ?? 0,
+      shortLabel: formatShortLabel(node),
+      isCenter,
+      similarity,
+      relation: relationOf(node.id),
+    };
+  });
+
+  const nodeById = new Map(layoutNodes.map((entry) => [entry.id, entry]));
+  const yearRange: [number, number] | null =
+    Number.isFinite(minYear) && Number.isFinite(maxYear)
+      ? [minYear, maxYear]
+      : null;
+
+  return {
+    centerNodeId,
+    nodes: layoutNodes,
+    nodeById,
+    edges,
+    similarityEdges,
+    yearRange,
+  };
+}
+
+function settleCenteredNet(
+  simNodes: CenteredSimNode[],
+  edges: VisualCitationEdge[],
+  similarityEdges: VisualSimilarityEdge[],
+  ticks: number,
+) {
+  const links = buildForceLinks<CenteredSimNode>(edges, similarityEdges, {
+    simStrengthBase: 0.16,
+    simStrengthScale: 0.5,
+    simDistanceBase: 200,
+    simDistanceScale: 115,
+    edgeBoostStrength: 0.14,
+    edgeMaxStrength: 0.75,
+    edgeMinDistance: 85,
+    edgeDistanceDelta: 15,
+    edgeOnlyStrength: 0.2,
+    edgeOnlyDistance: 130,
+  });
+
+  const simulation = forceSimulation<CenteredSimNode>(simNodes)
+    .stop()
+    .force(
+      'link',
+      forceLink<CenteredSimNode, SimLink<CenteredSimNode>>(links)
+        .id((d) => d.id)
+        .distance((d) => d.distance)
+        .strength((d) => d.strength),
+    )
+    .force(
+      'radial',
+      forceRadial<CenteredSimNode>((d) => d.targetRadius, 0, 0).strength((d) =>
+        d.targetRadius === 0 ? 0 : 0.14,
+      ),
+    )
+    .force(
+      'charge',
+      forceManyBody<CenteredSimNode>().strength(-340).distanceMax(520),
+    )
+    .force(
+      'collide',
+      forceCollide<CenteredSimNode>()
+        .radius((d) => d.radius + 26)
+        .iterations(3),
+    );
+
+  simulation.tick(ticks);
+}
+
+export function connectedPaperNetNeighbors(
+  layout: PaperGraphLayoutResult,
+  id: string,
+): Set<string> {
+  const connected = new Set<string>([id]);
+  for (const { from, to } of layout.edges) {
+    if (from === id) connected.add(to);
+    if (to === id) connected.add(from);
+  }
+  for (const { source, target } of layout.similarityEdges) {
+    if (source === id) connected.add(target);
+    if (target === id) connected.add(source);
+  }
+  return connected;
+}
+
+export function fitCameraToCenteredLayout(
+  nodes: readonly LayoutNode[],
+  width: number,
+  height: number,
+  padding = 56,
+): CameraTransform {
+  if (!nodes.length || width <= 0 || height <= 0) {
+    return { x: width / 2, y: height / 2, scale: 1 };
+  }
+  let maxExtentX = 80;
+  let maxExtentY = 80;
+  for (const node of nodes) {
+    maxExtentX = Math.max(maxExtentX, Math.abs(node.x) + node.radius);
+    maxExtentY = Math.max(maxExtentY, Math.abs(node.y) + node.radius);
+  }
+  const availHalfW = Math.max(width / 4, width / 2 - padding);
+  const availHalfH = Math.max(height / 4, height / 2 - padding);
+  const scale = Math.min(
+    1.25,
+    availHalfW / maxExtentX,
+    availHalfH / maxExtentY,
+  );
+  return {
+    x: width / 2,
+    y: height / 2,
     scale,
   };
 }
