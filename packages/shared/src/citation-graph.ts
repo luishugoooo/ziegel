@@ -1179,7 +1179,7 @@ export function buildPaperCitationGraph(
     const doc = index.document;
     const refs = doc.references ?? [];
     if (!refs.length) continue;
-    const mentionsByBib = countCalloutMentions(doc);
+    let mentionsByBib: Map<NoscoBibItem, number> | undefined;
     for (const bib of refs) {
       const payload = bibItemToImportPayload(bib);
       const matched = matchCandidateToWorkspaceSource(
@@ -1188,6 +1188,7 @@ export function buildPaperCitationGraph(
         lookup,
       );
       if (matched?.id === centerSource.id) {
+        mentionsByBib ??= countCalloutMentions(doc);
         candidateWorkspaceIds.add(source.id);
         centerDerivativeIds.add(source.id);
         edgeAcc.add(
@@ -1520,28 +1521,29 @@ export function buildPaperCitationGraph(
     }
   };
 
-  // Prioritize direct workspace links first, then balanced prior/derivative/related.
+  // Prioritize direct workspace links first, then balanced prior/derivative/related
+  // (8 + 12 + 12 + 9 = 41 = MAX_PAPER_NET_NODES - 1 so no role can starve another).
   admit(
     scored
       .filter((c) => c.isWorkspace && c.relation !== 'related')
       .sort(compareCandidates),
-    12,
+    8,
   );
   admit(
     scored
       .filter((c) => c.relation === 'both' || c.relation === 'prior')
       .sort(compareCandidates),
-    14,
+    12,
   );
   admit(
     scored
       .filter((c) => c.relation === 'both' || c.relation === 'derivative')
       .sort(compareCandidates),
-    14,
+    12,
   );
   admit(
     scored.filter((c) => c.relation === 'related').sort(compareCandidates),
-    12,
+    9,
   );
   // Fill any remaining slots with the strongest remaining candidates overall.
   admit([...scored].sort(compareCandidates), maxNeighbors);
@@ -1759,11 +1761,7 @@ export function buildPaperCitationGraph(
     similarityEdges,
     similarityToCenter,
     netBuilt: Boolean(paperNet),
-    ...(paperNet?.fetchedAt
-      ? { enrichedAt: paperNet.fetchedAt }
-      : enrichment?.lastEnrichedAt
-        ? { enrichedAt: enrichment.lastEnrichedAt }
-        : {}),
+    ...(paperNet?.fetchedAt ? { enrichedAt: paperNet.fetchedAt } : {}),
     ...(paperNet?.truncated ? { enrichmentTruncated: true } : {}),
   };
 }

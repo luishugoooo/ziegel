@@ -155,6 +155,7 @@ export class CitationEnrichmentService {
       const resolutions = this.activeWorkspace?.cache?.sourceResolutions;
       for (const id of event.deletedSourceIds ?? []) {
         if (resolutions) delete resolutions[id];
+        this.cancelPaperJob(id);
         this.activeJob?.changedSources.set(id, undefined);
         for (const job of this.paperJobs.values()) {
           job.changedSources.set(id, undefined);
@@ -188,16 +189,26 @@ export class CitationEnrichmentService {
     }
   }
 
+  private paperNetFetchedAt(
+    sourceId: string,
+    cache = this.activeWorkspace?.cache,
+  ): string | undefined {
+    const oaId = cache?.sourceResolutions[sourceId]?.openAlexId;
+    if (!oaId) return undefined;
+    return cache.paperNets?.[oaId]?.fetchedAt;
+  }
+
   private cancelPaperJob(sourceId: string): void {
     const job = this.paperJobs.get(sourceId);
     if (!job) return;
     this.paperJobs.delete(sourceId);
     job.controller.abort();
+    const enrichedAt = this.paperNetFetchedAt(sourceId);
     this.options.onStatusUpdated?.({
       workspaceId: job.workspaceId,
       sourceId,
       state: 'idle',
-      enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+      ...(enrichedAt ? { enrichedAt } : {}),
     });
   }
 
@@ -881,13 +892,23 @@ export class CitationEnrichmentService {
         working,
       );
 
-      if (!isCurrent()) {
+      const idleEvent = (
+        cache: CitationEnrichmentCache | undefined,
+      ): CitationEnrichmentStatusEvent => {
+        const fetchedAt =
+          (centerOaId
+            ? cache?.paperNets?.[centerOaId]?.fetchedAt
+            : undefined) ?? this.paperNetFetchedAt(sourceId, cache);
         return {
           workspaceId: workspace.workspaceId,
           sourceId,
           state: 'idle',
-          enrichedAt: existingCache.lastEnrichedAt,
+          ...(fetchedAt ? { enrichedAt: fetchedAt } : {}),
         };
+      };
+
+      if (!isCurrent()) {
+        return idleEvent(existingCache);
       }
 
       // Step 2: Opportunistically enrich any local Nosco references with DOIs.
@@ -897,12 +918,7 @@ export class CitationEnrichmentService {
         workspace.workspaceId,
       );
       if (!isCurrent()) {
-        return {
-          workspaceId: workspace.workspaceId,
-          sourceId,
-          state: 'idle',
-          enrichedAt: existingCache.lastEnrichedAt,
-        };
+        return idleEvent(existingCache);
       }
       if (baseGraph) {
         const extWithDoi: Array<{ bibKeys: string[]; doi: string }> = [];
@@ -936,6 +952,13 @@ export class CitationEnrichmentService {
               for (const key of bibKeys) {
                 working.bibResolutions[key] = {
                   openAlexId: fact.openAlexId,
+                  resolvedAt: now,
+                };
+              }
+            } else {
+              for (const key of bibKeys) {
+                working.bibResolutions[key] = {
+                  openAlexId: null,
                   resolvedAt: now,
                 };
               }
@@ -973,12 +996,7 @@ export class CitationEnrichmentService {
         }
 
         if (!isCurrent()) {
-          return {
-            workspaceId: workspace.workspaceId,
-            sourceId,
-            state: 'idle',
-            enrichedAt: existingCache.lastEnrichedAt,
-          };
+          return idleEvent(existingCache);
         }
 
         emit({
@@ -1030,12 +1048,7 @@ export class CitationEnrichmentService {
         }
 
         if (!isCurrent()) {
-          return {
-            workspaceId: workspace.workspaceId,
-            sourceId,
-            state: 'idle',
-            enrichedAt: existingCache.lastEnrichedAt,
-          };
+          return idleEvent(existingCache);
         }
 
         // Bibliographic coupling: discover sibling works sharing references with center.
@@ -1121,12 +1134,7 @@ export class CitationEnrichmentService {
       }
 
       if (!isCurrent()) {
-        return {
-          workspaceId: workspace.workspaceId,
-          sourceId,
-          state: 'idle',
-          enrichedAt: existingCache.lastEnrichedAt,
-        };
+        return idleEvent(existingCache);
       }
 
       await this.persistMergedCache(
@@ -1138,22 +1146,21 @@ export class CitationEnrichmentService {
       );
 
       if (!isCurrent()) {
-        return {
-          workspaceId: workspace.workspaceId,
-          sourceId,
-          state: 'idle',
-          enrichedAt: existingCache.lastEnrichedAt,
-        };
+        return idleEvent(existingCache);
       }
 
       this.paperJobs.delete(sourceId);
+      const netFetchedAt = centerOaId
+        ? working.paperNets[centerOaId]?.fetchedAt
+        : undefined;
       return emit({
         workspaceId: workspace.workspaceId,
         sourceId,
         state: 'idle',
-        enrichedAt: now,
+        ...(netFetchedAt ? { enrichedAt: netFetchedAt } : {}),
       });
     } catch (error) {
+      const cachedFetchedAt = this.paperNetFetchedAt(sourceId);
       if (
         signal.aborted ||
         this.paperJobs.get(sourceId)?.generation !== generation
@@ -1162,7 +1169,7 @@ export class CitationEnrichmentService {
           workspaceId: workspace.workspaceId,
           sourceId,
           state: 'idle',
-          enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+          ...(cachedFetchedAt ? { enrichedAt: cachedFetchedAt } : {}),
         };
       }
       this.paperJobs.delete(sourceId);
@@ -1172,7 +1179,7 @@ export class CitationEnrichmentService {
         sourceId,
         state: 'error',
         error: message,
-        enrichedAt: this.activeWorkspace?.cache?.lastEnrichedAt,
+        ...(cachedFetchedAt ? { enrichedAt: cachedFetchedAt } : {}),
       });
     }
   }

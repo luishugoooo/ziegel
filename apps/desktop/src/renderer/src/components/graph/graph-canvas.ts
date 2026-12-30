@@ -370,9 +370,9 @@ export function paperYearFill(
   yearRange: [number, number] | null,
   dark: boolean,
 ): string {
-  const num = Number(year);
+  const num = year?.trim() ? Number(year) : NaN;
   let t = 0.5;
-  if (yearRange && Number.isFinite(num)) {
+  if (yearRange && Number.isFinite(num) && num >= 1500 && num <= 2999) {
     const span = yearRange[1] - yearRange[0];
     t = span > 0 ? Math.max(0, Math.min(1, (num - yearRange[0]) / span)) : 0.65;
   }

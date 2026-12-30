@@ -257,14 +257,41 @@ export class SemanticStore {
     }
   }
 
+  isPaperGraphOpen(sourceId: string) {
+    return this.layout.allTabs.some(
+      (tab) => tab.kind === 'paper-graph' && tab.sourceId === sourceId,
+    );
+  }
+
   async refreshOpenPaperGraphs() {
     if (!this.workspace.snapshot) return;
-    const ids = new Set<string>(Object.keys(this.paperGraphs));
+    const openIds = new Set<string>();
     for (const tab of this.layout.allTabs) {
-      if (tab.kind === 'paper-graph') ids.add(tab.sourceId);
+      if (tab.kind === 'paper-graph') openIds.add(tab.sourceId);
     }
-    if (!ids.size) return;
-    await Promise.all([...ids].map((id) => this.refreshPaperCitationGraph(id)));
+    const existingKeys = Object.keys(this.paperGraphs);
+    if (existingKeys.some((id) => !openIds.has(id))) {
+      const next: Record<string, PaperCitationGraph | null> = {};
+      for (const id of existingKeys) {
+        if (openIds.has(id)) next[id] = this.paperGraphs[id];
+        else this.paperGraphRequests.delete(id);
+      }
+      this.paperGraphs = next;
+    }
+    const statusKeys = Object.keys(this.paperEnrichmentStatus);
+    if (statusKeys.some((id) => !this.workspace.sourcesById.has(id))) {
+      const nextStatus: Record<string, CitationEnrichmentStatusEvent> = {};
+      for (const id of statusKeys) {
+        if (this.workspace.sourcesById.has(id)) {
+          nextStatus[id] = this.paperEnrichmentStatus[id];
+        }
+      }
+      this.paperEnrichmentStatus = nextStatus;
+    }
+    if (!openIds.size) return;
+    await Promise.all(
+      [...openIds].map((id) => this.refreshPaperCitationGraph(id)),
+    );
   }
 
   async enrichPaperCitationGraph(

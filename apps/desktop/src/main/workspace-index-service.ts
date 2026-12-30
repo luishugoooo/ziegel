@@ -982,6 +982,12 @@ export class WorkspaceIndexService {
         );
         if (canReuse) {
           active.paperGraphs ??= new Map();
+          active.paperGraphs.delete(sourceId);
+          while (active.paperGraphs.size >= 24) {
+            const oldest = active.paperGraphs.keys().next().value;
+            if (oldest === undefined) break;
+            active.paperGraphs.delete(oldest);
+          }
           active.paperGraphs.set(sourceId, {
             enrichment: enrichmentCache,
             graph,
