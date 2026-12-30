@@ -8,6 +8,7 @@ import {
   extractPmid,
   normalizeOpenAlexId,
 } from './identifiers.js';
+import { publicationDate } from './metadata-fields.js';
 import type { SourceItem } from './types.js';
 
 export const masterThesisPattern =
@@ -71,6 +72,8 @@ export function normalizeImportedReference<T extends Partial<SourceItem>>(
   raw: T,
 ): T {
   const source = { ...raw };
+  if (raw.date) source.date = publicationDate(raw.date);
+  if (raw.year) source.year = publicationDate(raw.year);
   const doi = raw.doi && extractDoi(raw.doi);
   const isbn = raw.isbn && extractIsbn(raw.isbn);
   const pmid = raw.pmid && extractPmid(raw.pmid);

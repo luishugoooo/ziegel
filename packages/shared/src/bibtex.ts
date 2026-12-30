@@ -5,6 +5,7 @@ import {
   normalizeImportedReference,
   parseExtraKeyValues,
 } from './import-normalize.js';
+import { publicationDate } from './metadata-fields.js';
 import { normalizeImportFilePath } from './paths.js';
 import type {
   ImportedReferenceEntry,
@@ -109,7 +110,7 @@ export function generateBibtex(sources: SourceItem[]): string {
           ? source.type
           : undefined,
       ],
-      ['date', source.date],
+      ['date', publicationDate(source.date)],
       ['urldate', source.accessed],
       ['edition', source.edition],
       ['address', source.place],
@@ -117,7 +118,7 @@ export function generateBibtex(sources: SourceItem[]): string {
       ['language', source.language],
       ['issn', source.issn],
       ['version', source.version],
-      ['year', source.year],
+      ['year', publicationDate(source.year)],
       [venue ?? 'howpublished', source.venue],
       ['volume', source.volume],
       [
