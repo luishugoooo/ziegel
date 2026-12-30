@@ -64,6 +64,26 @@ test('bibliography formats preserve types, secondary creators, publication detai
     }
   }
 });
+test('Typst bibliography retains the known precision of zero-filled dates', () => {
+  for (const [date, expected] of [
+    ['2016.00.00', '2016'],
+    ['2016-00-00', '2016'],
+    ['2016-05-00', '2016-05'],
+    ['2016-05-03', '2016-05-03'],
+    ['2016/2017', '2016/2017'],
+  ]) {
+    const bib = generateBibtex([{ ...source, year: '2016', date }]);
+    expect(bib).toContain(`date = {${expected}}`);
+  }
+  expect(
+    parseBibtex('@book{tilly, title={Social Movements}, date={2016.00.00}}')[0]
+      .source,
+  ).toMatchObject({ year: '2016', date: '2016' });
+  expect(
+    generateBibtex([{ ...source, year: '2016.00.00', date: undefined }]),
+  ).toContain('year = {2016}');
+});
+
 test('filters match individual tags and creators, numeric years and current reader status', () => {
   const rules: FilterRule[] = [
     { field: 'tag', operator: 'is', value: 'work' },

@@ -48,6 +48,17 @@ export function dateFromParts(parts: unknown[], includeYear = false) {
     : month;
 }
 
+// Typst prefers BibLaTeX date over year, even when a zero month or day
+// makes the date unusable. Keep only the precision the record supplies.
+export function publicationDate(value?: string) {
+  const match = value
+    ?.trim()
+    .match(/^(\d{4})[-./](\d{1,2})(?:[-./](\d{1,2}))?$/);
+  if (!match || (Number(match[2]) !== 0 && Number(match[3]) !== 0))
+    return value;
+  return dateFromParts(match.slice(1), true);
+}
+
 export function isAuthor(
   author: SourceAuthor | undefined,
 ): author is SourceAuthor {
@@ -68,6 +79,7 @@ export function result(
   resolvedFrom: MetadataLookupResult['resolvedFrom'],
   pdfUrl?: string,
 ): MetadataLookupResult {
+  if (source.date) source.date = publicationDate(source.date);
   if (source.authors && resolvedFrom !== 'bibtex')
     source.authors = source.authors.map(normalizeMetadataAuthor);
   return {
