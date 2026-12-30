@@ -376,7 +376,7 @@ export class WorkspaceSearchIndex {
     return this.vocab;
   }
 
-  private prefixVariants(prefix: string, maxVariants = 48): string[] {
+  private prefixVariants(prefix: string, maxVariants = 96): string[] {
     const vocab = this.sortedVocab();
     let lo = 0;
     let hi = vocab.length;
@@ -386,12 +386,19 @@ export class WorkspaceSearchIndex {
       else hi = mid;
     }
     const variants: string[] = [];
-    for (let i = lo; i < vocab.length && variants.length < maxVariants; i++) {
+    for (let i = lo; i < vocab.length; i++) {
       const word = vocab[i];
       if (!word.startsWith(prefix)) break;
       if (word !== prefix) variants.push(word);
     }
-    return variants;
+    if (variants.length <= maxVariants) return variants;
+    variants.sort(
+      (a, b) =>
+        (this.postings.get(b)?.size ?? 0) - (this.postings.get(a)?.size ?? 0) ||
+        a.length - b.length ||
+        (a < b ? -1 : 1),
+    );
+    return variants.slice(0, maxVariants);
   }
 
   private sourceChunks(sourceId: string): SourceChunks {

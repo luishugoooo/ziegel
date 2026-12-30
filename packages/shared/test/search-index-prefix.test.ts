@@ -117,3 +117,27 @@ test('sourceIds option scopes search to target sources and supplemental PDFs whi
 
   expect(index.search('scaled dot', { sourceIds: [] })).toEqual([]);
 });
+
+test('prefix expansion prefers frequent variants when more than 96 words share a prefix', () => {
+  const index = new WorkspaceSearchIndex();
+  const rareTokens = Array.from(
+    { length: 110 },
+    (_, i) => `traa${String(i).padStart(3, '0')}`,
+  );
+  index.setSource(
+    source('noise', { title: 'Noise' }),
+    makePdf([{ text: rareTokens.join(' '), page: 1 }]),
+  );
+  for (let i = 0; i < 3; i++) {
+    index.setSource(
+      source(`t${i}`, { title: `Transformer ${i}` }),
+      makePdf([{ text: `Transformer architecture paper ${i}`, page: 1 }]),
+    );
+  }
+
+  const hits = index.search('tra');
+  const sourceIds = new Set(hits.map((h) => h.sourceId));
+  expect(sourceIds.has('t0')).toBe(true);
+  expect(sourceIds.has('t1')).toBe(true);
+  expect(sourceIds.has('t2')).toBe(true);
+});

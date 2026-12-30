@@ -88,6 +88,18 @@ describe('parsePaletteQuery', () => {
       passageQuery: 'scaled dot',
     });
 
+    const atScopedWithZone = parsePaletteQuery('@vaswani2017 hl: scaled dot');
+    expect(atScopedWithZone.mode).toBe('sources');
+    expect(atScopedWithZone.zones).toEqual(['hl']);
+    expect(atScopedWithZone.atScope).toEqual({
+      sourceQuery: 'vaswani2017',
+      passageQuery: 'scaled dot',
+    });
+
+    const atSourceTrailingZone = parsePaletteQuery('@vaswani2017 hl:');
+    expect(atSourceTrailingZone.zones).toEqual(['hl']);
+    expect(atSourceTrailingZone.atScope).toBeUndefined();
+
     const zonesAnywhere = parsePaletteQuery('travel time cap: hl:');
     expect(zonesAnywhere.zones).toEqual(['cap', 'hl']);
     expect(zonesAnywhere.primaryZone).toBeUndefined();
@@ -105,7 +117,17 @@ describe('parsePaletteQuery', () => {
       kind: 'doi',
       value: '10.1145/3292500.3330701',
     });
+    expect(detectQueryIdentifier('doi: 10.1145/3292500.3330701')).toMatchObject(
+      {
+        kind: 'doi',
+        value: '10.1145/3292500.3330701',
+      },
+    );
     expect(detectQueryIdentifier('arXiv:1706.03762v5')).toMatchObject({
+      kind: 'arxiv',
+      value: '1706.03762',
+    });
+    expect(detectQueryIdentifier('arXiv: 1706.03762')).toMatchObject({
       kind: 'arxiv',
       value: '1706.03762',
     });
@@ -113,11 +135,11 @@ describe('parsePaletteQuery', () => {
       kind: 'arxiv',
       value: '1706.03762',
     });
-    expect(detectQueryIdentifier('978-0-262-03384-8')).toMatchObject({
+    expect(detectQueryIdentifier('ISBN 978-0-262-03384-8')).toMatchObject({
       kind: 'isbn',
       value: '9780262033848',
     });
-    expect(detectQueryIdentifier('PMID:12345678')).toMatchObject({
+    expect(detectQueryIdentifier('PMID: 12345678')).toMatchObject({
       kind: 'pmid',
       value: '12345678',
     });
@@ -129,6 +151,28 @@ describe('parsePaletteQuery', () => {
       kind: 'url',
       label: 'example.org',
     });
+    expect(
+      detectQueryIdentifier('10.1145/3292500.3330701 attention'),
+    ).toBeUndefined();
+
+    const arxivOnly = makeSource({
+      id: 'src-arxiv-only',
+      title: 'Arxiv Only',
+      arxivId: '1706.03762',
+    });
+    const doiOnly = makeSource({
+      id: 'src-doi-only',
+      title: 'Arxiv DOI Only',
+      doi: '10.48550/arXiv.1706.03762',
+    });
+    const arxivDoiId = detectQueryIdentifier('10.48550/arXiv.1706.03762');
+    const bareArxivId = detectQueryIdentifier('1706.03762');
+    expect(
+      arxivDoiId ? sourceMatchesIdentifier(arxivOnly, arxivDoiId) : false,
+    ).toBe(true);
+    expect(
+      bareArxivId ? sourceMatchesIdentifier(doiOnly, bareArxivId) : false,
+    ).toBe(true);
 
     const parsed = parsePaletteQuery('1706.03762');
     expect(parsed.identifier?.kind).toBe('arxiv');
