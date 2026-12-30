@@ -34,6 +34,7 @@ export interface OpenAlexWork extends Omit<BibliographicFields, 'title'> {
   locations: Array<{ pdfUrl?: string; landingUrl?: string; version?: string }>;
   citedByCount?: number;
   referencedWorkIds: string[];
+  relatedWorkIds?: string[];
 }
 
 export interface OpenAlexRequestOptions {
@@ -113,6 +114,13 @@ export function parseOpenAlexWork(raw: unknown): OpenAlexWork | undefined {
         .filter((id): id is string => id !== undefined),
     ),
   ];
+  const relatedWorkIds = [
+    ...new Set(
+      list(work.related_works)
+        .map((item) => normalizeOpenAlexId(clean(item)))
+        .filter((id): id is string => id !== undefined),
+    ),
+  ];
 
   const yearNum = Number(work.publication_year);
   const year =
@@ -179,6 +187,7 @@ export function parseOpenAlexWork(raw: unknown): OpenAlexWork | undefined {
       ? { citedByCount: Math.trunc(citedBy) }
       : {}),
     referencedWorkIds,
+    ...(relatedWorkIds.length ? { relatedWorkIds } : {}),
   };
 }
 
@@ -194,6 +203,7 @@ export function openAlexMetadata(
     pdfUrls,
     locations: _,
     referencedWorkIds: _refs,
+    relatedWorkIds: _related,
     citedByCount: _count,
     ...fields
   } = parsed;

@@ -248,6 +248,7 @@
         })),
         { separator: true },
         ...options,
+        { label: 'Citation graph', action: () => workbench.layout.openTab({ kind: 'paper-graph', sourceId: source.id }, { target: 'sibling' }) },
         { label: 'Open externally', action: () => void workbench.workspace.run(() => window.ziegel.sources.openAttachmentExternal(source.id,attachmentSha)) },
         { label: 'Reveal in folder', action: () => void workbench.workspace.run(() => window.ziegel.sources.revealAttachment(source.id,attachmentSha)) },
         { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },

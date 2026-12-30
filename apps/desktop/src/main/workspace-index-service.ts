@@ -4,12 +4,14 @@ import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   buildCitationGraph,
+  buildPaperCitationGraph,
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
   collectVisualCitationContexts,
   decodeNoscoDocument,
   NoscoContractError,
   type NoscoDocument,
+  type PaperCitationGraph,
   paragraphs,
   rootSections,
   type SearchHit,
@@ -76,6 +78,13 @@ interface ActiveIndex {
     enrichment: CitationEnrichmentCache | null;
     graph: VisualCitationGraph;
   };
+  paperGraphs?: Map<
+    string,
+    {
+      enrichment: CitationEnrichmentCache | null;
+      graph: PaperCitationGraph | null;
+    }
+  >;
   graphRevision: number;
   searchRevision: number;
   search: WorkspaceSearchIndex | null;
@@ -351,6 +360,7 @@ export class WorkspaceIndexService {
   private invalidateGraph(active: ActiveIndex) {
     active.graph = null;
     active.visualGraph = undefined;
+    active.paperGraphs = undefined;
     active.graphRevision++;
   }
 
@@ -936,13 +946,67 @@ export class WorkspaceIndexService {
     return this.getVisualCitationGraph(enrichment, expectedWorkspaceId);
   }
 
+  async getPaperCitationGraph(
+    sourceId: string,
+    enrichment?: CitationEnrichmentCache | null,
+    expectedWorkspaceId?: string,
+  ): Promise<PaperCitationGraph | null> {
+    const active = await this.currentIndex();
+    if (!active) return null;
+    if (expectedWorkspaceId && active.workspaceId !== expectedWorkspaceId) {
+      return null;
+    }
+    const canReuse = expectedWorkspaceId === undefined;
+    const enrichmentCache = enrichment ?? null;
+    while (this.active === active) {
+      const cached = canReuse ? active.paperGraphs?.get(sourceId) : undefined;
+      if (cached && cached.enrichment === enrichmentCache) {
+        return cached.graph;
+      }
+      const revision = active.graphRevision;
+      const sources = [...active.sources.values()];
+      const entries = await mapWithConcurrency(sources, 8, async (source) => {
+        const index = await this.sourceIndex(active, source);
+        return index?.engine === 'nosco' ? [[source.id, index] as const] : [];
+      });
+      if (this.active === active && revision === active.graphRevision) {
+        const latest = canReuse ? active.paperGraphs?.get(sourceId) : undefined;
+        if (latest && latest.enrichment === enrichmentCache) {
+          return latest.graph;
+        }
+        const graph = buildPaperCitationGraph(
+          sourceId,
+          sources,
+          Object.fromEntries(entries.flat()),
+          enrichment,
+        );
+        if (canReuse) {
+          active.paperGraphs ??= new Map();
+          active.paperGraphs.set(sourceId, {
+            enrichment: enrichmentCache,
+            graph,
+          });
+        }
+        return graph;
+      }
+    }
+    return this.getPaperCitationGraph(
+      sourceId,
+      enrichment,
+      expectedWorkspaceId,
+    );
+  }
+
   async getCitationContexts(
     fromSourceIds: string[],
     targetNodeId: string,
     enrichment?: CitationEnrichmentCache | null,
+    paperSourceId?: string,
   ): Promise<Record<string, VisualCitationContext[]>> {
     if (!fromSourceIds.length) return {};
-    const graph = await this.getVisualCitationGraph(enrichment);
+    const graph = paperSourceId
+      ? await this.getPaperCitationGraph(paperSourceId, enrichment)
+      : await this.getVisualCitationGraph(enrichment);
     if (!graph) return {};
     const active = await this.currentIndex();
     if (!active) return {};

@@ -52,6 +52,7 @@
     'typst-asset': Image,
     library: Library,
     graph: Share2,
+    'paper-graph': Share2,
     source: Pencil,
   };
 
@@ -72,9 +73,11 @@
   function labelParts(tab: OpenTab): { dir: string; text: string } {
     if ('sourceId' in tab) {
       const source = workbench.workspace.sourcesById.get(tab.sourceId);
-      const file = source && sourceAttachment(source, tab.attachmentSha256);
-      const name = source && file && secondaryAttachmentName(source, file);
-      if (tab.kind === 'reader' && name) return { dir: '', text: name };
+      if (tab.kind === 'reader') {
+        const file = source && sourceAttachment(source, tab.attachmentSha256);
+        const name = source && file && secondaryAttachmentName(source, file);
+        if (name) return { dir: '', text: name };
+      }
       return {
         dir: '',
         text:
@@ -120,6 +123,7 @@
         : tab.filePath;
       return tab.kind === 'typst-preview' ? `${relative} — Preview` : relative;
     }
+    if (tab.kind === 'paper-graph') return `${label(tab)} — Citation Graph`;
     return label(tab);
   }
 

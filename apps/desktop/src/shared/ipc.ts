@@ -6,6 +6,7 @@ import type {
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
+  PaperCitationGraph,
   SearchHit,
   SemanticPdfIndex,
   SmartCollection,
@@ -518,6 +519,7 @@ export interface ImportAttachmentOptions {
 
 export interface CitationEnrichmentStatusEvent {
   workspaceId: string;
+  sourceId?: string;
   state: 'idle' | 'enriching' | 'error';
   message?: string;
   enrichedAt?: string;
@@ -812,14 +814,20 @@ export interface ZiegelApi {
     reindex(sourceId: string): Promise<SemanticPdfIndex | null>;
     getCitationGraph(): Promise<WorkspaceCitationGraph>;
     getVisualCitationGraph(): Promise<VisualCitationGraph | null>;
+    getPaperCitationGraph(sourceId: string): Promise<PaperCitationGraph | null>;
     getCitationContexts(
       fromSourceIds: string[],
       targetNodeId: string,
+      paperSourceId?: string,
     ): Promise<Record<string, VisualCitationContext[]>>;
     enrichCitationGraph(options?: {
       force?: boolean;
       focusSourceId?: string;
     }): Promise<CitationEnrichmentStatusEvent>;
+    enrichPaperCitationGraph(
+      sourceId: string,
+      options?: { force?: boolean },
+    ): Promise<CitationEnrichmentStatusEvent>;
     cancelCitationEnrichment(): Promise<void>;
     promoteGraphNode(
       input: PromoteGraphNodeInput,

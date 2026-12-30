@@ -31,6 +31,7 @@ const OPENALEX_SELECT = [
   'best_oa_location',
   'biblio',
   'referenced_works',
+  'related_works',
 ].join(',');
 const OPENALEX_BATCH_SIZE = 50;
 function parseOpenAlexWorkFact(

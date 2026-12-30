@@ -17,7 +17,10 @@ import {
 } from '../src/renderer/src/components/graph/graph-canvas';
 import {
   computeGraphLayout,
+  computePaperGraphLayout,
   connectedPaperIds,
+  connectedPaperNetNeighbors,
+  fitCameraToCenteredLayout,
   fitCameraToLayout,
   scopeGraph,
 } from '../src/renderer/src/components/graph/graph-layout';
@@ -617,4 +620,241 @@ test('fit keeps distant papers visible and overlapping hit areas favor the neare
   expect(
     hitTestLayoutNode(layout.nodes, point.x, point.y, camera.scale)?.id,
   ).toBe('a');
+});
+
+test('standalone single-paper citation net builds without full Nosco, pins center at origin, and restores tab', async () => {
+  const nosco = new MockNosco();
+  nosco.availability = {
+    available: true,
+    binaryFound: true,
+    modelsFound: true,
+    source: 'external',
+    modelMode: 'header',
+    version: '0.4.0',
+  };
+
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes('filter=doi:')) {
+        return Response.json({
+          results: [
+            {
+              id: 'https://openalex.org/W100',
+              doi: 'https://doi.org/10.1000/seed',
+              title: 'Seed Paper',
+              publication_year: 2022,
+              cited_by_count: 42,
+              authorships: [{ author: { display_name: 'Ada Smith' } }],
+              referenced_works: [
+                'https://openalex.org/W200',
+                'https://openalex.org/W201',
+              ],
+              related_works: ['https://openalex.org/W400'],
+            },
+          ],
+        });
+      }
+      if (url.includes('filter=cites:W100')) {
+        return Response.json({
+          meta: { count: 1 },
+          results: [
+            {
+              id: 'https://openalex.org/W300',
+              title: 'Citing Derivative Paper',
+              publication_year: 2025,
+              cited_by_count: 18,
+              authorships: [{ author: { display_name: 'Grace Hopper' } }],
+              referenced_works: [
+                'https://openalex.org/W100',
+                'https://openalex.org/W200',
+                'https://openalex.org/W400',
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('filter=ids.openalex:')) {
+        return Response.json({
+          results: [
+            {
+              id: 'https://openalex.org/W200',
+              doi: 'https://doi.org/10.1000/prior1',
+              title: 'Foundational Prior Paper',
+              publication_year: 2018,
+              cited_by_count: 400,
+              authorships: [{ author: { display_name: 'Alan Turing' } }],
+              referenced_works: ['https://openalex.org/W201'],
+            },
+            {
+              id: 'https://openalex.org/W201',
+              title: 'Earlier Classic',
+              publication_year: 2015,
+              cited_by_count: 1000,
+              authorships: [{ author: { display_name: 'Donald Knuth' } }],
+              referenced_works: [],
+            },
+            {
+              id: 'https://openalex.org/W400',
+              title: 'Co-Cited Sibling Work',
+              publication_year: 2022,
+              cited_by_count: 95,
+              authorships: [{ author: { display_name: 'Barbara Liskov' } }],
+              referenced_works: [
+                'https://openalex.org/W200',
+                'https://openalex.org/W201',
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('filter=cites:')) {
+        return Response.json({
+          meta: { count: 1 },
+          results: [
+            {
+              id: 'https://openalex.org/W500',
+              title: 'Coupled Contemporary Paper',
+              publication_year: 2023,
+              cited_by_count: 25,
+              authorships: [{ author: { display_name: 'Edsger Dijkstra' } }],
+              referenced_works: [
+                'https://openalex.org/W200',
+                'https://openalex.org/W201',
+              ],
+            },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const workspaces = new WorkspaceManager({
+    nosco,
+    registryDir: join(dir, 'registry'),
+    fetchImpl,
+  });
+  const snapshot = await workspaces.createWorkspace(
+    join(dir, 'ws-paper-net'),
+    'Single Paper Net',
+  );
+  const source = await workspaces.addSource({
+    title: 'Seed Paper',
+    doi: '10.1000/seed',
+    year: '2022',
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
+  });
+  const workspaceIndex = new WorkspaceIndexService(workspaces, nosco);
+  const enrichment = new CitationEnrichmentService({
+    workspaces,
+    nosco,
+    workspaceIndex,
+    fetchImpl,
+  });
+
+  // Works even when full Nosco models are unavailable.
+  const status = await enrichment.enrichPaperNet(source.id);
+  expect(status.state).toBe('idle');
+  expect(status.sourceId).toBe(source.id);
+
+  const cache = await enrichment.readActiveCache();
+  expect(cache?.paperNets?.W100).toBeDefined();
+  const paperGraph = await workspaceIndex.getPaperCitationGraph(
+    source.id,
+    cache,
+  );
+  if (!paperGraph) throw new Error('expected paper citation graph');
+  expect(paperGraph.centerNodeId).toBe(source.id);
+  expect(paperGraph.netBuilt).toBe(true);
+  expect(paperGraph.nodes.length).toBeGreaterThanOrEqual(5);
+  expect(
+    paperGraph.nodes.some(
+      (n) => n.kind === 'external' && n.openAlexId === 'W500',
+    ),
+  ).toBe(true);
+
+  // Centered layout strictly pins the origin paper at (0, 0) and centers camera on it.
+  const layout = computePaperGraphLayout(paperGraph, {
+    roleFilter: 'all',
+    sizeMode: 'citations',
+  });
+  const center = layout.nodeById.get(source.id);
+  expect(center).toMatchObject({ isCenter: true, x: 0, y: 0 });
+  expect(layout.yearRange).toEqual([2015, 2025]);
+  expect(connectedPaperNetNeighbors(layout, source.id).size).toBeGreaterThan(1);
+
+  const cam = fitCameraToCenteredLayout(layout.nodes, 800, 600);
+  expect(cam.x).toBe(400);
+  expect(cam.y).toBe(300);
+
+  // Role filter keeps the pinned center paper intact.
+  const relatedOnly = computePaperGraphLayout(paperGraph, {
+    roleFilter: 'related',
+    sizeMode: 'similarity',
+  });
+  expect(relatedOnly.nodeById.get(source.id)).toMatchObject({
+    isCenter: true,
+    x: 0,
+    y: 0,
+  });
+  expect(
+    relatedOnly.nodes.every((n) => n.isCenter || n.relation === 'related'),
+  ).toBe(true);
+
+  // Single-paper graph tab restores even when includeGraph is false.
+  const latestSnapshot = await workspaces.getActiveWorkspace();
+  if (!latestSnapshot) throw new Error('expected workspace snapshot');
+  const storage = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    },
+  });
+  try {
+    saveWorkspaceLayout(
+      latestSnapshot.workspace.meta.id,
+      [
+        {
+          id: 'pane-1',
+          tabs: [
+            {
+              kind: 'paper-graph',
+              sourceId: source.id,
+              id: `paper-graph:${source.id}`,
+              instanceId: 'inst-1',
+              preview: false,
+              dirty: false,
+            },
+          ],
+          activeId: `paper-graph:${source.id}`,
+          weight: 1,
+        },
+      ],
+      'pane-1',
+    );
+    expect(
+      loadWorkspaceLayout(latestSnapshot, { includeGraph: false })?.panes[0]
+        .tabs[0],
+    ).toMatchObject({ kind: 'paper-graph', sourceId: source.id });
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: prevStorage,
+    });
+  }
+
+  expect(ipcDescriptor.requests.nosco).toMatchObject({
+    getPaperCitationGraph: 'ziegel:nosco:getPaperCitationGraph',
+    enrichPaperCitationGraph: 'ziegel:nosco:enrichPaperCitationGraph',
+  });
+
+  void snapshot;
+  enrichment.dispose();
+  await workspaces.closeWorkspace();
 });

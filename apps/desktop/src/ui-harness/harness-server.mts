@@ -141,6 +141,8 @@ async function createWorkspace(
       getCitationGraph: workspaceIndex.getCitationGraph.bind(workspaceIndex),
       getVisualCitationGraph:
         workspaceIndex.getVisualCitationGraph.bind(workspaceIndex),
+      getPaperCitationGraph:
+        workspaceIndex.getPaperCitationGraph.bind(workspaceIndex),
       getCitationContexts:
         workspaceIndex.getCitationContexts.bind(workspaceIndex),
       isFullNoscoAvailable:

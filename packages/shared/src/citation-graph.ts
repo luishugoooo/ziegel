@@ -31,7 +31,7 @@ import {
 import { createDocumentBibResolver } from './workspace-citation-graph.js';
 
 export type CitationOrigin = 'local' | 'openalex';
-export type ExternalPaperRole = 'prior' | 'derivative' | 'both';
+export type ExternalPaperRole = 'prior' | 'derivative' | 'both' | 'related';
 
 export interface WorkspaceGraphNode {
   kind: 'workspace';
@@ -94,6 +94,12 @@ export interface VisualCitationGraph {
   enrichmentTruncated?: boolean;
 }
 
+export interface PaperCitationGraph extends VisualCitationGraph {
+  centerNodeId: string;
+  similarityToCenter: Record<string, number>;
+  netBuilt?: boolean;
+}
+
 export interface VisualCitationContext {
   fromSourceId: string;
   section?: string;
@@ -109,6 +115,15 @@ export interface EnrichedWorkFact extends BibliographicFields {
   oaPdfUrl?: string;
   citedByCount?: number;
   referencedWorkIds: string[];
+  relatedWorkIds?: string[];
+  fetchedAt: string;
+}
+
+export interface PaperNetRecord {
+  seedOpenAlexId: string;
+  citingIds: string[];
+  relatedIds: string[];
+  truncated: boolean;
   fetchedAt: string;
 }
 
@@ -132,6 +147,7 @@ export interface CitationEnrichmentCache {
     { openAlexId: string | null; resolvedAt: string }
   >;
   discoveries: Record<string, CitationDiscoveryRecord>;
+  paperNets?: Record<string, PaperNetRecord>;
   lastEnrichedAt?: string;
 }
 
@@ -142,6 +158,7 @@ export function createEmptyEnrichmentCache(): CitationEnrichmentCache {
     sourceResolutions: {},
     bibResolutions: {},
     discoveries: {},
+    paperNets: {},
   };
 }
 
@@ -316,6 +333,7 @@ function workFactToImportPayload(
     oaPdfUrl,
     citedByCount: _count,
     referencedWorkIds: _refs,
+    relatedWorkIds: _related,
     fetchedAt: _date,
     ...fields
   } = fact;
@@ -529,13 +547,190 @@ function computeSimilarityEdges(
     pushToMap(perNode, b, { other: a, weight });
   }
 
+  return sortSimilarityEdges(
+    selectTopSimilarityEdges(
+      perNode,
+      () => MAX_SIMILARITY_NEIGHBORS_PER_NODE,
+    ).values(),
+  );
+}
+
+interface EdgeAccumulator {
+  add: (
+    from: string,
+    to: string,
+    origin: CitationOrigin,
+    mentions?: number,
+  ) => void;
+  values: () => IterableIterator<{
+    from: string;
+    to: string;
+    origins: Set<CitationOrigin>;
+    localMentionCount: number;
+  }>;
+  toEdges: (allowedIds?: ReadonlySet<string>) => VisualCitationEdge[];
+}
+
+function createEdgeAccumulator(): EdgeAccumulator {
+  const edgeMap = new Map<
+    string,
+    {
+      from: string;
+      to: string;
+      origins: Set<CitationOrigin>;
+      localMentionCount: number;
+    }
+  >();
+  return {
+    add(from, to, origin, mentions = 0) {
+      if (from === to) return;
+      const key = `${from}\0${to}`;
+      let acc = edgeMap.get(key);
+      if (!acc) {
+        acc = { from, to, origins: new Set(), localMentionCount: 0 };
+        edgeMap.set(key, acc);
+      }
+      acc.origins.add(origin);
+      acc.localMentionCount += mentions;
+    },
+    values: () => edgeMap.values(),
+    toEdges(allowedIds) {
+      return [...edgeMap.values()]
+        .filter(
+          (acc) =>
+            !allowedIds || (allowedIds.has(acc.from) && allowedIds.has(acc.to)),
+        )
+        .map((acc) => ({
+          from: acc.from,
+          to: acc.to,
+          origins: [...acc.origins].sort() as CitationOrigin[],
+          localMentionCount: acc.localMentionCount,
+        }))
+        .sort((a, b) =>
+          a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1,
+        );
+    },
+  };
+}
+
+function countCalloutMentions(
+  doc: SemanticPdfIndex['document'],
+): Map<NoscoBibItem, number> {
+  const resolve = createDocumentBibResolver(doc, { confirmedOnly: true });
+  const mentionsByBib = new Map<NoscoBibItem, number>();
+  for (const { paragraph } of paragraphs(rootSections(doc))) {
+    for (const callout of paragraph.callouts ?? []) {
+      if (callout.kind !== 'Bibr') continue;
+      for (const bib of resolve(callout)) {
+        mentionsByBib.set(bib, (mentionsByBib.get(bib) ?? 0) + 1);
+      }
+    }
+  }
+  return mentionsByBib;
+}
+
+function reconcileExternalClusters(
+  works: ExternalWork[],
+  lookup: WorkMatcherIndex<SourceItem>,
+) {
+  const { root, clusters } = clusterExternalWorks(works);
+  const clusterToId = new Map<ExternalWork, string>();
+  const clusterByFinalId = new Map<string, ExternalWork>();
+  const matchedWorkspaceIds = new Set<string>();
+  for (const cluster of clusters) {
+    const workspaceSource = matchCandidateToWorkspaceSource(
+      cluster.fields,
+      cluster.ids.openAlex,
+      lookup,
+    );
+    if (workspaceSource) {
+      clusterToId.set(cluster, workspaceSource.id);
+      matchedWorkspaceIds.add(workspaceSource.id);
+      continue;
+    }
+    const baseId = clusterCanonicalId(cluster);
+    let id = baseId;
+    for (let suffix = 2; clusterByFinalId.has(id); suffix++) {
+      id = `${baseId}:${suffix}`;
+    }
+    clusterByFinalId.set(id, cluster);
+    clusterToId.set(cluster, id);
+  }
+  for (const work of works) {
+    const id = clusterToId.get(root(work));
+    if (id) clusterToId.set(work, id);
+  }
+  return { clusterToId, clusterByFinalId, matchedWorkspaceIds };
+}
+
+function computeWorkspaceCitationCounts(
+  edges: readonly VisualCitationEdge[],
+  workspaceIds: ReadonlySet<string>,
+) {
+  const citedByCount = new Map<string, number>();
+  const refCount = new Map<string, number>();
+  for (const edge of edges) {
+    if (workspaceIds.has(edge.from)) {
+      refCount.set(edge.from, (refCount.get(edge.from) ?? 0) + 1);
+      if (workspaceIds.has(edge.to)) {
+        citedByCount.set(edge.to, (citedByCount.get(edge.to) ?? 0) + 1);
+      }
+    }
+  }
+  return { citedByCount, refCount };
+}
+
+function buildExternalNode(
+  id: string,
+  cluster: ExternalWork,
+  roleOverride?: ExternalPaperRole,
+): ExternalGraphNode {
+  const citedBy = [...cluster.citedByWorkspaceIds].sort();
+  const cites = [...cluster.citesWorkspaceIds].sort();
+  const role: ExternalPaperRole =
+    roleOverride ??
+    (citedBy.length && cites.length
+      ? 'both'
+      : cites.length
+        ? 'derivative'
+        : 'prior');
+  return {
+    kind: 'external',
+    id,
+    title: cluster.fields.title,
+    authors: cluster.fields.authors ?? [],
+    year: cluster.fields.year,
+    venue: cluster.fields.venue,
+    doi: cluster.fields.doi,
+    arxivId: cluster.fields.arxivId,
+    pmid: cluster.fields.pmid,
+    pmcid: cluster.fields.pmcid,
+    isbn: cluster.fields.isbn,
+    url: cluster.fields.url,
+    ...(cluster.ids.openAlex ? { openAlexId: cluster.ids.openAlex } : {}),
+    ...(cluster.oaPdfUrl ? { oaPdfUrl: cluster.oaPdfUrl } : {}),
+    role,
+    citedByWorkspaceIds: citedBy,
+    citesWorkspaceIds: cites,
+    ...(cluster.globalCitedByCount !== undefined
+      ? { globalCitedByCount: cluster.globalCitedByCount }
+      : {}),
+    importPayload: cluster.fields,
+    aliases: [...cluster.aliases].sort(),
+    bibKeys: [...cluster.bibKeys].sort(),
+  };
+}
+
+function selectTopSimilarityEdges(
+  perNode: Map<string, Array<{ other: string; weight: number }>>,
+  capForNode: (id: string) => number,
+): Map<string, VisualSimilarityEdge> {
+  const orderedPair = (left: string, right: string): [string, string] =>
+    left < right ? [left, right] : [right, left];
   const kept = new Map<string, VisualSimilarityEdge>();
   for (const [id, list] of perNode) {
     list.sort((x, y) => y.weight - x.weight || (x.other < y.other ? -1 : 1));
-    for (const { other, weight } of list.slice(
-      0,
-      MAX_SIMILARITY_NEIGHBORS_PER_NODE,
-    )) {
+    for (const { other, weight } of list.slice(0, capForNode(id))) {
       const [a, b] = orderedPair(id, other);
       const key = `${a}\0${b}`;
       const existing = kept.get(key);
@@ -544,7 +739,13 @@ function computeSimilarityEdges(
       }
     }
   }
-  return [...kept.values()].sort(
+  return kept;
+}
+
+function sortSimilarityEdges(
+  edges: Iterable<VisualSimilarityEdge>,
+): VisualSimilarityEdge[] {
+  return [...edges].sort(
     (a, b) =>
       b.weight - a.weight ||
       (a.source !== b.source
@@ -567,32 +768,7 @@ export function buildVisualCitationGraph(
   const sourceOpenAlexIds = resolvedWorkspaceOpenAlexIds(sources, enrichment);
   const lookup = buildSourceLookup(sources, sourceOpenAlexIds);
   const works: ExternalWork[] = [];
-
-  // Track raw edges keyed by `from -> to` so repeated mentions or overlapping
-  // local+OpenAlex evidence stay deduplicated.
-  interface EdgeAcc {
-    from: string;
-    to: string;
-    origins: Set<CitationOrigin>;
-    localMentionCount: number;
-  }
-  const edgeMap = new Map<string, EdgeAcc>();
-  const addEdge = (
-    from: string,
-    to: string,
-    origin: CitationOrigin,
-    mentions = 0,
-  ) => {
-    if (from === to) return;
-    const key = `${from}\0${to}`;
-    let acc = edgeMap.get(key);
-    if (!acc) {
-      acc = { from, to, origins: new Set(), localMentionCount: 0 };
-      edgeMap.set(key, acc);
-    }
-    acc.origins.add(origin);
-    acc.localMentionCount += mentions;
-  };
+  const edgeAcc = createEdgeAccumulator();
 
   // Track cluster references per workspace source before canonical IDs are finalized.
   const pendingLocalExternalEdges: Array<{
@@ -616,20 +792,9 @@ export function buildVisualCitationGraph(
     const refs = doc.references ?? [];
     if (!refs.length) continue;
 
-    // Count callouts per BibItem in a single pass per document.
-    const resolve = createDocumentBibResolver(doc, { confirmedOnly: true });
-    const mentionsByBib = new Map<NoscoBibItem, number>();
-    for (const { paragraph } of paragraphs(rootSections(doc))) {
-      for (const callout of paragraph.callouts ?? []) {
-        if (callout.kind !== 'Bibr') continue;
-        for (const bib of resolve(callout)) {
-          mentionsByBib.set(bib, (mentionsByBib.get(bib) ?? 0) + 1);
-        }
-      }
-    }
+    const mentionsByBib = countCalloutMentions(doc);
 
-    for (let refIndex = 0; refIndex < refs.length; refIndex++) {
-      const bib = refs[refIndex];
+    for (const bib of refs) {
       const payload = bibItemToImportPayload(bib);
       const matched = matchCandidateToWorkspaceSource(
         payload,
@@ -639,7 +804,7 @@ export function buildVisualCitationGraph(
       const mentions = mentionsByBib.get(bib) ?? 0;
       if (matched) {
         if (matched.id !== source.id) {
-          addEdge(source.id, matched.id, 'local', mentions);
+          edgeAcc.add(source.id, matched.id, 'local', mentions);
         }
         continue;
       }
@@ -692,7 +857,7 @@ export function buildVisualCitationGraph(
         const targetWorkspaceId = workspaceIdByOpenAlex.get(refOaId);
         if (targetWorkspaceId) {
           if (targetWorkspaceId !== source.id) {
-            addEdge(source.id, targetWorkspaceId, 'openalex', 0);
+            edgeAcc.add(source.id, targetWorkspaceId, 'openalex', 0);
           }
           continue;
         }
@@ -706,7 +871,7 @@ export function buildVisualCitationGraph(
         );
         if (matchedWorkspace) {
           if (matchedWorkspace.id !== source.id) {
-            addEdge(source.id, matchedWorkspace.id, 'openalex', 0);
+            edgeAcc.add(source.id, matchedWorkspace.id, 'openalex', 0);
           }
           continue;
         }
@@ -778,36 +943,16 @@ export function buildVisualCitationGraph(
     }
   }
 
-  const { root, clusters } = clusterExternalWorks(works);
-  const clusterToId = new Map<ExternalWork, string>();
-  const clusterByFinalId = new Map<string, ExternalWork>();
-  for (const cluster of clusters) {
-    const workspaceSource = matchCandidateToWorkspaceSource(
-      cluster.fields,
-      cluster.ids.openAlex,
-      lookup,
-    );
-    if (workspaceSource) {
-      clusterToId.set(cluster, workspaceSource.id);
-      continue;
-    }
-    const baseId = clusterCanonicalId(cluster);
-    let id = baseId;
-    for (let suffix = 2; clusterByFinalId.has(id); suffix++)
-      id = `${baseId}:${suffix}`;
-    clusterByFinalId.set(id, cluster);
-    clusterToId.set(cluster, id);
-  }
-  for (const work of works) {
-    const id = clusterToId.get(root(work));
-    if (id) clusterToId.set(work, id);
-  }
+  const { clusterToId, clusterByFinalId } = reconcileExternalClusters(
+    works,
+    lookup,
+  );
 
   // Finalize pending local & OpenAlex edges involving external nodes.
   for (const entry of pendingLocalExternalEdges) {
     const targetId = clusterToId.get(entry.cluster);
     if (targetId)
-      addEdge(entry.fromSourceId, targetId, 'local', entry.mentions);
+      edgeAcc.add(entry.fromSourceId, targetId, 'local', entry.mentions);
   }
   for (const entry of pendingOpenAlexEdges) {
     const fromId =
@@ -818,7 +963,7 @@ export function buildVisualCitationGraph(
       entry.to.kind === 'workspace'
         ? entry.to.id
         : clusterToId.get(entry.to.cluster);
-    if (fromId && toId) addEdge(fromId, toId, 'openalex', 0);
+    if (fromId && toId) edgeAcc.add(fromId, toId, 'openalex', 0);
   }
 
   // Pass 5: Inter-external edges ONLY between admitted external nodes.
@@ -838,108 +983,31 @@ export function buildVisualCitationGraph(
         const refOa = normalizeOpenAlexId(rawRef);
         const toExtId = refOa ? externalIdByOpenAlex.get(refOa) : undefined;
         if (toExtId && toExtId !== fromExtId) {
-          addEdge(fromExtId, toExtId, 'openalex', 0);
+          edgeAcc.add(fromExtId, toExtId, 'openalex', 0);
         }
       }
     }
   }
 
-  const edges: VisualCitationEdge[] = [...edgeMap.values()]
-    .map((acc) => ({
-      from: acc.from,
-      to: acc.to,
-      origins: [...acc.origins].sort() as CitationOrigin[],
-      localMentionCount: acc.localMentionCount,
-    }))
-    .sort((a, b) =>
-      a.from !== b.from ? (a.from < b.from ? -1 : 1) : a.to < b.to ? -1 : 1,
-    );
-
-  // Compute distinct in-workspace citation counts for workspace nodes.
+  const edges = edgeAcc.toEdges();
   const workspaceIds = new Set(sortedSources.map((s) => s.id));
-  const workspaceCitedByCount = new Map<string, number>();
-  const workspaceRefCount = new Map<string, number>();
-  for (const edge of edges) {
-    if (workspaceIds.has(edge.from)) {
-      workspaceRefCount.set(
-        edge.from,
-        (workspaceRefCount.get(edge.from) ?? 0) + 1,
-      );
-      if (workspaceIds.has(edge.to)) {
-        workspaceCitedByCount.set(
-          edge.to,
-          (workspaceCitedByCount.get(edge.to) ?? 0) + 1,
-        );
-      }
-    }
-  }
+  const { citedByCount: workspaceCitedByCount, refCount: workspaceRefCount } =
+    computeWorkspaceCitationCounts(edges, workspaceIds);
 
   const workspaceNodes: WorkspaceGraphNode[] = sortedSources.map((source) => {
     const oaId = sourceOpenAlexIds.get(source.id);
-    const fact = oaId ? enrichment?.works[oaId] : undefined;
-    return {
-      kind: 'workspace',
-      id: source.id,
-      sourceId: source.id,
-      citekey: source.citekey,
-      title: source.title,
-      authors: source.authors,
-      year: source.year,
-      venue: source.venue,
-      doi: source.doi,
-      arxivId: source.arxivId,
-      pmid: source.pmid,
-      pmcid: source.pmcid,
-      isbn: source.isbn,
-      type: source.type,
-      collectionIds: source.collectionIds,
-      hasPdf: source.attachments.some((file) => file.kind === 'pdf'),
-      hasNoscoIndex: Boolean(hasNoscoBySource.get(source.id)),
-      inWorkspaceCitedByCount: workspaceCitedByCount.get(source.id) ?? 0,
-      inWorkspaceRefCount: workspaceRefCount.get(source.id) ?? 0,
-      ...(oaId ? { openAlexId: oaId } : {}),
-      ...(fact?.citedByCount !== undefined
-        ? { globalCitedByCount: fact.citedByCount }
-        : {}),
-    };
+    return buildWorkspaceNode(
+      source,
+      Boolean(hasNoscoBySource.get(source.id)),
+      oaId,
+      oaId ? enrichment?.works[oaId] : undefined,
+      workspaceCitedByCount.get(source.id) ?? 0,
+      workspaceRefCount.get(source.id) ?? 0,
+    );
   });
 
   const externalNodes: ExternalGraphNode[] = [...clusterByFinalId.entries()]
-    .map(([id, cluster]): ExternalGraphNode => {
-      const citedBy = [...cluster.citedByWorkspaceIds].sort();
-      const cites = [...cluster.citesWorkspaceIds].sort();
-      const role: ExternalPaperRole =
-        citedBy.length && cites.length
-          ? 'both'
-          : cites.length
-            ? 'derivative'
-            : 'prior';
-      return {
-        kind: 'external',
-        id,
-        title: cluster.fields.title,
-        authors: cluster.fields.authors ?? [],
-        year: cluster.fields.year,
-        venue: cluster.fields.venue,
-        doi: cluster.fields.doi,
-        arxivId: cluster.fields.arxivId,
-        pmid: cluster.fields.pmid,
-        pmcid: cluster.fields.pmcid,
-        isbn: cluster.fields.isbn,
-        url: cluster.fields.url,
-        ...(cluster.ids.openAlex ? { openAlexId: cluster.ids.openAlex } : {}),
-        ...(cluster.oaPdfUrl ? { oaPdfUrl: cluster.oaPdfUrl } : {}),
-        role,
-        citedByWorkspaceIds: citedBy,
-        citesWorkspaceIds: cites,
-        ...(cluster.globalCitedByCount !== undefined
-          ? { globalCitedByCount: cluster.globalCitedByCount }
-          : {}),
-        importPayload: cluster.fields,
-        aliases: [...cluster.aliases].sort(),
-        bibKeys: [...cluster.bibKeys].sort(),
-      };
-    })
+    .map(([id, cluster]) => buildExternalNode(id, cluster))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const nodes: VisualCitationNode[] = [...workspaceNodes, ...externalNodes];
@@ -954,6 +1022,749 @@ export function buildVisualCitationGraph(
       ? { enrichedAt: enrichment.lastEnrichedAt }
       : {}),
     ...(enrichmentTruncated ? { enrichmentTruncated: true } : {}),
+  };
+}
+
+const MAX_PAPER_NET_NODES = 42;
+const MAX_PAPER_NET_SIMILARITY_NEIGHBORS = 5;
+const MIN_PAPER_NET_SIMILARITY = 0.08;
+
+function buildWorkspaceNode(
+  source: SourceItem,
+  hasNoscoIndex: boolean,
+  openAlexId: string | undefined,
+  fact: EnrichedWorkFact | undefined,
+  inWorkspaceCitedByCount: number,
+  inWorkspaceRefCount: number,
+): WorkspaceGraphNode {
+  return {
+    kind: 'workspace',
+    id: source.id,
+    sourceId: source.id,
+    citekey: source.citekey,
+    title: source.title,
+    authors: source.authors,
+    year: source.year,
+    venue: source.venue,
+    doi: source.doi,
+    arxivId: source.arxivId,
+    pmid: source.pmid,
+    pmcid: source.pmcid,
+    isbn: source.isbn,
+    type: source.type,
+    collectionIds: source.collectionIds,
+    hasPdf: source.attachments.some((file) => file.kind === 'pdf'),
+    hasNoscoIndex,
+    inWorkspaceCitedByCount,
+    inWorkspaceRefCount,
+    ...(openAlexId ? { openAlexId } : {}),
+    ...(fact?.citedByCount !== undefined
+      ? { globalCitedByCount: fact.citedByCount }
+      : {}),
+  };
+}
+
+/**
+ * Builds a standalone Connected-Papers-style citation net centered on a single
+ * workspace paper. Combines local Nosco citations (when available) with cached
+ * OpenAlex prior, derivative, co-cited, and bibliographically-coupled works.
+ */
+export function buildPaperCitationGraph(
+  centerSourceId: string,
+  sources: SourceItem[],
+  indicesBySourceId: Record<string, SemanticPdfIndex>,
+  enrichment?: CitationEnrichmentCache | null,
+): PaperCitationGraph | null {
+  const centerSource = sources.find((s) => s.id === centerSourceId);
+  if (!centerSource) return null;
+
+  const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const sourceOpenAlexIds = resolvedWorkspaceOpenAlexIds(sources, enrichment);
+  const lookup = buildSourceLookup(sources, sourceOpenAlexIds);
+  const workspaceIdByOpenAlex = new Map<string, string>();
+  for (const [sourceId, oaId] of sourceOpenAlexIds) {
+    if (!workspaceIdByOpenAlex.has(oaId)) {
+      workspaceIdByOpenAlex.set(oaId, sourceId);
+    }
+  }
+
+  const centerOaId = sourceOpenAlexIds.get(centerSource.id);
+  const centerFact = centerOaId ? enrichment?.works[centerOaId] : undefined;
+  const paperNet = centerOaId ? enrichment?.paperNets?.[centerOaId] : undefined;
+
+  const hasNoscoBySource = new Map<string, boolean>();
+  for (const source of sources) {
+    hasNoscoBySource.set(
+      source.id,
+      indicesBySourceId[source.id]?.engine === 'nosco',
+    );
+  }
+
+  const edgeAcc = createEdgeAccumulator();
+
+  const works: ExternalWork[] = [];
+  const pendingLocalEdges: Array<{
+    fromWorkspaceId: string;
+    cluster: ExternalWork;
+    mentions: number;
+  }> = [];
+  const pendingOpenAlexEdges: Array<{
+    from:
+      | { kind: 'workspace'; id: string }
+      | { kind: 'cluster'; cluster: ExternalWork };
+    to:
+      | { kind: 'workspace'; id: string }
+      | { kind: 'cluster'; cluster: ExternalWork };
+  }> = [];
+
+  const candidateWorkspaceIds = new Set<string>([centerSource.id]);
+  const centerPriorIds = new Set<string>();
+  const centerDerivativeIds = new Set<string>();
+  const centerMentionCounts = new Map<string, number>();
+
+  // Local Nosco references from the center paper.
+  const centerIndex = indicesBySourceId[centerSource.id];
+  if (centerIndex?.engine === 'nosco') {
+    const doc = centerIndex.document;
+    const refs = doc.references ?? [];
+    if (refs.length) {
+      const mentionsByBib = countCalloutMentions(doc);
+      for (const bib of refs) {
+        const payload = bibItemToImportPayload(bib);
+        const mentions = mentionsByBib.get(bib) ?? 0;
+        const matched = matchCandidateToWorkspaceSource(
+          payload,
+          undefined,
+          lookup,
+        );
+        if (matched) {
+          if (matched.id !== centerSource.id) {
+            candidateWorkspaceIds.add(matched.id);
+            centerPriorIds.add(matched.id);
+            centerMentionCounts.set(
+              matched.id,
+              (centerMentionCounts.get(matched.id) ?? 0) + mentions,
+            );
+            edgeAcc.add(centerSource.id, matched.id, 'local', mentions);
+          }
+          continue;
+        }
+        const bibKey = canonicalIdFromFields(
+          payload,
+          extractStrongIds(payload),
+        );
+        const resolvedOa = normalizeOpenAlexId(
+          enrichment?.bibResolutions[bibKey]?.openAlexId,
+        );
+        const cluster = externalWork(
+          payload,
+          resolvedOa ? enrichment?.works[resolvedOa] : undefined,
+        );
+        works.push(cluster);
+        cluster.citedByWorkspaceIds.add(centerSource.id);
+        pendingLocalEdges.push({
+          fromWorkspaceId: centerSource.id,
+          cluster,
+          mentions,
+        });
+      }
+    }
+  }
+
+  // Local Nosco workspace sources that cite the center paper (or share refs).
+  for (const source of sources) {
+    if (source.id === centerSource.id) continue;
+    const index = indicesBySourceId[source.id];
+    if (index?.engine !== 'nosco') continue;
+    const doc = index.document;
+    const refs = doc.references ?? [];
+    if (!refs.length) continue;
+    const mentionsByBib = countCalloutMentions(doc);
+    for (const bib of refs) {
+      const payload = bibItemToImportPayload(bib);
+      const matched = matchCandidateToWorkspaceSource(
+        payload,
+        undefined,
+        lookup,
+      );
+      if (matched?.id === centerSource.id) {
+        candidateWorkspaceIds.add(source.id);
+        centerDerivativeIds.add(source.id);
+        edgeAcc.add(
+          source.id,
+          centerSource.id,
+          'local',
+          mentionsByBib.get(bib) ?? 0,
+        );
+      }
+    }
+  }
+
+  // OpenAlex candidate ingestion for the center paper.
+  const openAlexRelatedSet = new Set<string>();
+  const coCitedByOpenAlex = new Map<string, number>();
+  let totalObservedCiters = 0;
+
+  if (enrichment && centerOaId) {
+    const addOpenAlexCandidate = (
+      oaId: string,
+      relation: 'prior' | 'derivative' | 'related',
+    ) => {
+      if (oaId === centerOaId) return;
+      const wsId = workspaceIdByOpenAlex.get(oaId);
+      if (wsId) {
+        if (wsId !== centerSource.id) {
+          candidateWorkspaceIds.add(wsId);
+          if (relation === 'prior') {
+            centerPriorIds.add(wsId);
+            edgeAcc.add(centerSource.id, wsId, 'openalex', 0);
+          } else if (relation === 'derivative') {
+            centerDerivativeIds.add(wsId);
+            edgeAcc.add(wsId, centerSource.id, 'openalex', 0);
+          }
+        }
+        return;
+      }
+      const fact = enrichment.works[oaId];
+      if (!fact) return;
+      const payload = workFactToImportPayload(fact);
+      const matchedWs = matchCandidateToWorkspaceSource(payload, oaId, lookup);
+      if (matchedWs) {
+        if (matchedWs.id !== centerSource.id) {
+          candidateWorkspaceIds.add(matchedWs.id);
+          if (relation === 'prior') {
+            centerPriorIds.add(matchedWs.id);
+            edgeAcc.add(centerSource.id, matchedWs.id, 'openalex', 0);
+          } else if (relation === 'derivative') {
+            centerDerivativeIds.add(matchedWs.id);
+            edgeAcc.add(matchedWs.id, centerSource.id, 'openalex', 0);
+          }
+        }
+        return;
+      }
+      const cluster = externalWork(payload, fact);
+      works.push(cluster);
+      if (relation === 'prior') {
+        cluster.citedByWorkspaceIds.add(centerSource.id);
+        pendingOpenAlexEdges.push({
+          from: { kind: 'workspace', id: centerSource.id },
+          to: { kind: 'cluster', cluster },
+        });
+      } else if (relation === 'derivative') {
+        cluster.citesWorkspaceIds.add(centerSource.id);
+        pendingOpenAlexEdges.push({
+          from: { kind: 'cluster', cluster },
+          to: { kind: 'workspace', id: centerSource.id },
+        });
+      }
+    };
+
+    // Prior works from center's OpenAlex referenced_works.
+    for (const rawRef of centerFact?.referencedWorkIds ?? []) {
+      const refOa = normalizeOpenAlexId(rawRef);
+      if (refOa) addOpenAlexCandidate(refOa, 'prior');
+    }
+
+    // Derivative works from paperNet (or fallback to any cached discovery citing center).
+    const citingOaIds = new Set<string>();
+    for (const rawId of paperNet?.citingIds ?? []) {
+      const oaId = normalizeOpenAlexId(rawId);
+      if (oaId && oaId !== centerOaId) citingOaIds.add(oaId);
+    }
+    if (!paperNet) {
+      for (const record of Object.values(enrichment.discoveries)) {
+        for (const rawId of record.candidateIds) {
+          const oaId = normalizeOpenAlexId(rawId);
+          if (!oaId || oaId === centerOaId) continue;
+          const fact = enrichment.works[oaId];
+          if (
+            fact?.referencedWorkIds.some(
+              (ref) => normalizeOpenAlexId(ref) === centerOaId,
+            )
+          ) {
+            citingOaIds.add(oaId);
+          }
+        }
+      }
+    }
+    // Also check other workspace sources whose OpenAlex refs cite center.
+    for (const [sourceId, oaId] of sourceOpenAlexIds) {
+      if (sourceId === centerSource.id) continue;
+      const fact = enrichment.works[oaId];
+      if (
+        fact?.referencedWorkIds.some(
+          (ref) => normalizeOpenAlexId(ref) === centerOaId,
+        )
+      ) {
+        citingOaIds.add(oaId);
+      }
+    }
+
+    totalObservedCiters = citingOaIds.size;
+    for (const citerOaId of citingOaIds) {
+      addOpenAlexCandidate(citerOaId, 'derivative');
+      const fact = enrichment.works[citerOaId];
+      if (!fact) continue;
+      for (const rawRef of fact.referencedWorkIds) {
+        const refOa = normalizeOpenAlexId(rawRef);
+        if (!refOa || refOa === centerOaId) continue;
+        coCitedByOpenAlex.set(refOa, (coCitedByOpenAlex.get(refOa) ?? 0) + 1);
+      }
+    }
+
+    // Related / co-cited / bibliographically-coupled sibling works.
+    for (const rawId of centerFact?.relatedWorkIds ?? []) {
+      const oaId = normalizeOpenAlexId(rawId);
+      if (oaId && oaId !== centerOaId) {
+        openAlexRelatedSet.add(oaId);
+        addOpenAlexCandidate(oaId, 'related');
+      }
+    }
+    for (const rawId of paperNet?.relatedIds ?? []) {
+      const oaId = normalizeOpenAlexId(rawId);
+      if (oaId && oaId !== centerOaId) {
+        addOpenAlexCandidate(oaId, 'related');
+      }
+    }
+
+    // Include other workspace sources that share references with center.
+    const centerRefSet = new Set(
+      (centerFact?.referencedWorkIds ?? [])
+        .map((id) => normalizeOpenAlexId(id))
+        .filter((id): id is string => Boolean(id)),
+    );
+    if (centerRefSet.size) {
+      for (const [sourceId, oaId] of sourceOpenAlexIds) {
+        if (sourceId === centerSource.id) continue;
+        const fact = enrichment.works[oaId];
+        if (!fact) continue;
+        let shared = 0;
+        for (const rawRef of fact.referencedWorkIds) {
+          const refOa = normalizeOpenAlexId(rawRef);
+          if (refOa && centerRefSet.has(refOa)) shared++;
+        }
+        if (shared >= 2) candidateWorkspaceIds.add(sourceId);
+      }
+    }
+  }
+
+  // Cluster and reconcile all external candidate works.
+  const { clusterToId, clusterByFinalId, matchedWorkspaceIds } =
+    reconcileExternalClusters(works, lookup);
+  for (const id of matchedWorkspaceIds) {
+    if (id !== centerSource.id) candidateWorkspaceIds.add(id);
+  }
+
+  for (const entry of pendingLocalEdges) {
+    const targetId = clusterToId.get(entry.cluster);
+    if (!targetId || targetId === centerSource.id) continue;
+    centerPriorIds.add(targetId);
+    centerMentionCounts.set(
+      targetId,
+      (centerMentionCounts.get(targetId) ?? 0) + entry.mentions,
+    );
+    edgeAcc.add(entry.fromWorkspaceId, targetId, 'local', entry.mentions);
+  }
+  for (const entry of pendingOpenAlexEdges) {
+    const fromId =
+      entry.from.kind === 'workspace'
+        ? entry.from.id
+        : clusterToId.get(entry.from.cluster);
+    const toId =
+      entry.to.kind === 'workspace'
+        ? entry.to.id
+        : clusterToId.get(entry.to.cluster);
+    if (!fromId || !toId || fromId === toId) continue;
+    if (fromId === centerSource.id) centerPriorIds.add(toId);
+    if (toId === centerSource.id) centerDerivativeIds.add(fromId);
+    edgeAcc.add(fromId, toId, 'openalex', 0);
+  }
+
+  // Build full reference sets per candidate node (OpenAlex + direct local refs)
+  // for authentic Connected-Papers bibliographic coupling & similarity.
+  const openAlexIdForNode = (id: string): string | undefined => {
+    const wsOa = sourceOpenAlexIds.get(id);
+    if (wsOa) return wsOa;
+    return clusterByFinalId.get(id)?.ids.openAlex;
+  };
+  const citedByCountForNode = (id: string): number | undefined => {
+    const oaId = openAlexIdForNode(id);
+    if (oaId && enrichment?.works[oaId]?.citedByCount !== undefined) {
+      return enrichment.works[oaId].citedByCount;
+    }
+    return clusterByFinalId.get(id)?.globalCitedByCount;
+  };
+
+  const fullRefsByNode = new Map<string, Set<string>>();
+  const collectFullRefs = (id: string): Set<string> => {
+    let refs = fullRefsByNode.get(id);
+    if (refs) return refs;
+    refs = new Set<string>();
+    const oaId = openAlexIdForNode(id);
+    const fact = oaId ? enrichment?.works[oaId] : undefined;
+    for (const rawRef of fact?.referencedWorkIds ?? []) {
+      const norm = normalizeOpenAlexId(rawRef);
+      if (norm) refs.add(`oa:${norm}`);
+    }
+    fullRefsByNode.set(id, refs);
+    return refs;
+  };
+
+  // Seed direct local edges into reference sets too so offline Nosco works cluster.
+  for (const edge of edgeAcc.values()) {
+    const targetOa = openAlexIdForNode(edge.to);
+    collectFullRefs(edge.from).add(
+      targetOa ? `oa:${targetOa}` : `id:${edge.to}`,
+    );
+  }
+  const centerFullRefs = collectFullRefs(centerSource.id);
+
+  // Score every candidate node's similarity to the center paper.
+  const allCandidateIds = new Set<string>();
+  for (const wsId of candidateWorkspaceIds) {
+    if (wsId !== centerSource.id) allCandidateIds.add(wsId);
+  }
+  for (const extId of clusterByFinalId.keys()) {
+    allCandidateIds.add(extId);
+  }
+
+  const similarityById = new Map<string, number>([[centerSource.id, 1]]);
+  interface ScoredCandidate {
+    id: string;
+    isWorkspace: boolean;
+    relation: 'prior' | 'derivative' | 'both' | 'related';
+    similarity: number;
+    rankScore: number;
+  }
+  const scored: ScoredCandidate[] = [];
+
+  for (const id of allCandidateIds) {
+    const isPrior = centerPriorIds.has(id);
+    const isDerivative = centerDerivativeIds.has(id);
+    const relation: ScoredCandidate['relation'] =
+      isPrior && isDerivative
+        ? 'both'
+        : isPrior
+          ? 'prior'
+          : isDerivative
+            ? 'derivative'
+            : 'related';
+
+    const refs = collectFullRefs(id);
+    let sharedRefs = 0;
+    if (centerFullRefs.size && refs.size) {
+      const [smaller, larger] =
+        refs.size <= centerFullRefs.size
+          ? [refs, centerFullRefs]
+          : [centerFullRefs, refs];
+      for (const ref of smaller) {
+        if (larger.has(ref)) sharedRefs++;
+      }
+    }
+    const bc =
+      sharedRefs > 0
+        ? sharedRefs /
+          Math.sqrt(Math.max(1, refs.size) * Math.max(1, centerFullRefs.size))
+        : 0;
+
+    const oaId = openAlexIdForNode(id);
+    const sharedCiters = oaId ? (coCitedByOpenAlex.get(oaId) ?? 0) : 0;
+    const cc =
+      sharedCiters > 0 && totalObservedCiters > 0
+        ? Math.min(
+            1,
+            sharedCiters / Math.max(1, Math.sqrt(totalObservedCiters)),
+          )
+        : 0;
+
+    const mentions = centerMentionCounts.get(id) ?? 0;
+    const direct =
+      relation === 'both'
+        ? 0.52
+        : relation === 'prior'
+          ? 0.36 + Math.min(0.18, 0.06 * Math.log2(1 + mentions))
+          : relation === 'derivative'
+            ? 0.34
+            : 0;
+    const oaRelated = oaId && openAlexRelatedSet.has(oaId) ? 0.24 : 0;
+
+    const rawSignal = direct + 0.65 * bc + 0.6 * cc + oaRelated;
+    const similarity = Math.min(
+      0.98,
+      Math.max(0.06, 1 - Math.exp(-1.55 * rawSignal)),
+    );
+    const citedByCount = citedByCountForNode(id) ?? 0;
+    const isWorkspace = sourceById.has(id);
+    const rankScore =
+      similarity +
+      0.045 * Math.log10(1 + citedByCount) +
+      (isWorkspace ? 0.12 : 0);
+
+    similarityById.set(id, similarity);
+    scored.push({ id, isWorkspace, relation, similarity, rankScore });
+  }
+
+  // Balanced Connected-Papers selection around the center paper.
+  const compareCandidates = (a: ScoredCandidate, b: ScoredCandidate) =>
+    b.rankScore - a.rankScore || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+  const admittedIds = new Set<string>([centerSource.id]);
+  const maxNeighbors = MAX_PAPER_NET_NODES - 1;
+  const admit = (list: ScoredCandidate[], quota: number) => {
+    let added = 0;
+    for (const item of list) {
+      if (admittedIds.size - 1 >= maxNeighbors || added >= quota) break;
+      if (admittedIds.has(item.id)) continue;
+      admittedIds.add(item.id);
+      added++;
+    }
+  };
+
+  // Prioritize direct workspace links first, then balanced prior/derivative/related.
+  admit(
+    scored
+      .filter((c) => c.isWorkspace && c.relation !== 'related')
+      .sort(compareCandidates),
+    12,
+  );
+  admit(
+    scored
+      .filter((c) => c.relation === 'both' || c.relation === 'prior')
+      .sort(compareCandidates),
+    14,
+  );
+  admit(
+    scored
+      .filter((c) => c.relation === 'both' || c.relation === 'derivative')
+      .sort(compareCandidates),
+    14,
+  );
+  admit(
+    scored.filter((c) => c.relation === 'related').sort(compareCandidates),
+    12,
+  );
+  // Fill any remaining slots with the strongest remaining candidates overall.
+  admit([...scored].sort(compareCandidates), maxNeighbors);
+
+  // Add inter-node citation edges between all admitted nodes (local + OpenAlex).
+  const admittedIdByOpenAlex = new Map<string, string>();
+  for (const id of admittedIds) {
+    const oaId = openAlexIdForNode(id);
+    if (oaId && !admittedIdByOpenAlex.has(oaId)) {
+      admittedIdByOpenAlex.set(oaId, id);
+    }
+  }
+
+  if (enrichment) {
+    for (const fromId of admittedIds) {
+      const fromOa = openAlexIdForNode(fromId);
+      if (!fromOa) continue;
+      const fact = enrichment.works[fromOa];
+      if (!fact) continue;
+      for (const rawRef of fact.referencedWorkIds) {
+        const refOa = normalizeOpenAlexId(rawRef);
+        const toId = refOa ? admittedIdByOpenAlex.get(refOa) : undefined;
+        if (toId && toId !== fromId) {
+          edgeAcc.add(fromId, toId, 'openalex', 0);
+        }
+      }
+    }
+  }
+
+  // Local Nosco edges between any two admitted workspace nodes.
+  for (const fromId of admittedIds) {
+    if (fromId === centerSource.id) continue;
+    const index = indicesBySourceId[fromId];
+    if (index?.engine !== 'nosco') continue;
+    const doc = index.document;
+    const refs = doc.references ?? [];
+    if (!refs.length) continue;
+    for (const bib of refs) {
+      const payload = bibItemToImportPayload(bib);
+      const matched = matchCandidateToWorkspaceSource(
+        payload,
+        undefined,
+        lookup,
+      );
+      if (matched && matched.id !== fromId && admittedIds.has(matched.id)) {
+        edgeAcc.add(fromId, matched.id, 'local', 0);
+      }
+    }
+  }
+
+  const edges = edgeAcc.toEdges(admittedIds);
+
+  // Compute pairwise Connected-Papers similarity net among admitted nodes using
+  // full reference sets (bibliographic coupling) + observed co-citation.
+  const admittedList = [...admittedIds].sort();
+  const admittedCiters = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    let citers = admittedCiters.get(edge.to);
+    if (!citers) {
+      citers = new Set();
+      admittedCiters.set(edge.to, citers);
+    }
+    citers.add(edge.from);
+  }
+  // Include the full citing pool from OpenAlex for co-citation between admitted nodes.
+  if (enrichment && paperNet) {
+    for (const rawCiterId of paperNet.citingIds) {
+      const citerOa = normalizeOpenAlexId(rawCiterId);
+      const fact = citerOa ? enrichment.works[citerOa] : undefined;
+      if (!fact) continue;
+      for (const rawRef of fact.referencedWorkIds) {
+        const refOa = normalizeOpenAlexId(rawRef);
+        const targetId = refOa ? admittedIdByOpenAlex.get(refOa) : undefined;
+        if (!targetId) continue;
+        let citers = admittedCiters.get(targetId);
+        if (!citers) {
+          citers = new Set();
+          admittedCiters.set(targetId, citers);
+        }
+        citers.add(`oa:${citerOa}`);
+      }
+    }
+  }
+
+  const perNodeSim = new Map<
+    string,
+    Array<{ other: string; weight: number }>
+  >();
+  for (let i = 0; i < admittedList.length; i++) {
+    const a = admittedList[i];
+    const refsA = collectFullRefs(a);
+    const citersA = admittedCiters.get(a);
+    for (let j = i + 1; j < admittedList.length; j++) {
+      const b = admittedList[j];
+      const refsB = collectFullRefs(b);
+      const citersB = admittedCiters.get(b);
+
+      let sharedRefs = 0;
+      if (refsA.size && refsB.size) {
+        const [small, big] =
+          refsA.size <= refsB.size ? [refsA, refsB] : [refsB, refsA];
+        for (const r of small) {
+          if (big.has(r)) sharedRefs++;
+        }
+      }
+      const bc =
+        sharedRefs > 0
+          ? sharedRefs /
+            Math.sqrt(Math.max(1, refsA.size) * Math.max(1, refsB.size))
+          : 0;
+
+      let sharedCiters = 0;
+      if (citersA?.size && citersB?.size) {
+        const [small, big] =
+          citersA.size <= citersB.size
+            ? [citersA, citersB]
+            : [citersB, citersA];
+        for (const c of small) {
+          if (big.has(c)) sharedCiters++;
+        }
+      }
+      const cc =
+        sharedCiters > 0 && citersA && citersB
+          ? sharedCiters /
+            Math.sqrt(Math.max(1, citersA.size) * Math.max(1, citersB.size))
+          : 0;
+
+      let weight = Math.min(1, bc * 0.75 + cc * 0.75);
+      // Center-to-neighbor pairs inherit a floor from similarityToCenter if related.
+      if (a === centerSource.id || b === centerSource.id) {
+        const other = a === centerSource.id ? b : a;
+        const centerSim = similarityById.get(other) ?? 0;
+        weight = Math.max(weight, centerSim * 0.5);
+      }
+      if (weight < MIN_PAPER_NET_SIMILARITY) continue;
+      pushToMap(perNodeSim, a, { other: b, weight });
+      pushToMap(perNodeSim, b, { other: a, weight });
+    }
+  }
+
+  const keptSim = selectTopSimilarityEdges(perNodeSim, (id) =>
+    id === centerSource.id
+      ? Math.min(12, MAX_PAPER_NET_NODES)
+      : MAX_PAPER_NET_SIMILARITY_NEIGHBORS,
+  );
+
+  // Ensure no admitted node floats completely disconnected from the net.
+  const hasAnyLink = new Set<string>();
+  for (const edge of edges) {
+    hasAnyLink.add(edge.from);
+    hasAnyLink.add(edge.to);
+  }
+  for (const sim of keptSim.values()) {
+    hasAnyLink.add(sim.source);
+    hasAnyLink.add(sim.target);
+  }
+  for (const id of admittedList) {
+    if (id === centerSource.id || hasAnyLink.has(id)) continue;
+    const [a, b] =
+      centerSource.id < id ? [centerSource.id, id] : [id, centerSource.id];
+    keptSim.set(`${a}\0${b}`, {
+      source: a,
+      target: b,
+      weight: Math.max(
+        MIN_PAPER_NET_SIMILARITY,
+        similarityById.get(id) ?? 0.15,
+      ),
+    });
+  }
+
+  const similarityEdges = sortSimilarityEdges(keptSim.values());
+  const { citedByCount: workspaceCitedByCount, refCount: workspaceRefCount } =
+    computeWorkspaceCitationCounts(edges, new Set(sourceById.keys()));
+
+  const workspaceNodes: WorkspaceGraphNode[] = [];
+  const externalNodes: ExternalGraphNode[] = [];
+  const similarityToCenter: Record<string, number> = {};
+
+  for (const id of admittedList) {
+    similarityToCenter[id] = Number((similarityById.get(id) ?? 0.1).toFixed(3));
+    const source = sourceById.get(id);
+    if (source) {
+      const oaId = sourceOpenAlexIds.get(source.id);
+      workspaceNodes.push(
+        buildWorkspaceNode(
+          source,
+          Boolean(hasNoscoBySource.get(source.id)),
+          oaId,
+          oaId ? enrichment?.works[oaId] : undefined,
+          workspaceCitedByCount.get(source.id) ?? 0,
+          workspaceRefCount.get(source.id) ?? 0,
+        ),
+      );
+      continue;
+    }
+    const cluster = clusterByFinalId.get(id);
+    if (!cluster) continue;
+    const isPrior = centerPriorIds.has(id);
+    const isDerivative = centerDerivativeIds.has(id);
+    const role: ExternalPaperRole =
+      isPrior && isDerivative
+        ? 'both'
+        : isPrior
+          ? 'prior'
+          : isDerivative
+            ? 'derivative'
+            : 'related';
+    externalNodes.push(buildExternalNode(id, cluster, role));
+  }
+
+  return {
+    centerNodeId: centerSource.id,
+    nodes: [...workspaceNodes, ...externalNodes],
+    edges,
+    similarityEdges,
+    similarityToCenter,
+    netBuilt: Boolean(paperNet),
+    ...(paperNet?.fetchedAt
+      ? { enrichedAt: paperNet.fetchedAt }
+      : enrichment?.lastEnrichedAt
+        ? { enrichedAt: enrichment.lastEnrichedAt }
+        : {}),
+    ...(paperNet?.truncated ? { enrichmentTruncated: true } : {}),
   };
 }
 

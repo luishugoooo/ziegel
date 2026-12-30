@@ -26,6 +26,7 @@
     renderSource,
     renderLibrary,
     renderGraph,
+    renderPaperGraph,
   }: {
     renderReader: Snippet<[string, string,string|undefined]>;
     renderNote: Snippet<[string, string]>;
@@ -35,6 +36,7 @@
     renderSource: Snippet<[string]>;
     renderLibrary: Snippet;
     renderGraph: Snippet;
+    renderPaperGraph: Snippet<[string]>;
   } = $props();
 
   let width = $state(0);
@@ -301,6 +303,9 @@
           {@render renderLibrary()}
         {:else if tab.kind === 'graph'}
           {@render renderGraph()}
+        {:else if tab.kind === 'paper-graph'}
+          {const sourceId = $derived(tab.sourceId)}
+          {@render renderPaperGraph(sourceId)}
         {/if}
       </div>
     {/if}

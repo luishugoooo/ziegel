@@ -13,7 +13,8 @@ export type Tab =
   | { kind: 'note'; notePath: string }
   | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
   | { kind: 'library' }
-  | { kind: 'graph' };
+  | { kind: 'graph' }
+  | { kind: 'paper-graph'; sourceId: string };
 
 export type OpenTab = Tab & {
   id: string;
@@ -431,6 +432,7 @@ export function loadWorkspaceLayout(
         })),
         { kind: 'reader', sourceId: source.id },
         { kind: 'source', sourceId: source.id },
+        { kind: 'paper-graph', sourceId: source.id },
       ]),
       ...snapshot.notes.map<Tab>(({ path }) => ({
         kind: 'note',

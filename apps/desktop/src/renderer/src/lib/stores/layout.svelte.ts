@@ -332,6 +332,7 @@ export class LayoutStore {
       for (const id of deletedSources ?? []) {
         removedIds.add(`reader:${id}`);
         removedIds.add(`source:${id}`);
+        removedIds.add(`paper-graph:${id}`);
       }
       for (const path of deletedNotes ?? []) {
         removedIds.add(`note:${path}`);
@@ -362,6 +363,7 @@ export class LayoutStore {
           ...snapshot.workspace.sources.flatMap(({ id }) => [
             `reader:${id}`,
             `source:${id}`,
+            `paper-graph:${id}`,
           ]),
           ...snapshot.notes.map(({ path }) => `note:${path}`),
           ...snapshot.typstFiles.flatMap(({ path }) => [

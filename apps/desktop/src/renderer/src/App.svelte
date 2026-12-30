@@ -414,6 +414,12 @@
           icon: BookOpen,
           action: () => workbench.sources.openSource(activeSource),
         }] : []),
+        ...(activeTab?.kind !== 'paper-graph' ? [{
+          label: 'Open paper citation graph',
+          keywords: 'connected papers network references citing related map',
+          icon: Share2,
+          action: () => workbench.layout.openTab({ kind: 'paper-graph', sourceId: activeSource.id }),
+        }] : []),
         ...(workbench.sources.canMarkSourceRead ? [{
           label: workbench.sources.isSourceRead(activeSource) ? 'Mark source as unread' : 'Mark source as read',
           keywords: 'reading status toggle',
@@ -729,6 +735,7 @@
             {/snippet}
             {#snippet renderLibrary()}<LibraryTable />{/snippet}
             {#snippet renderGraph()}<CitationGraphView />{/snippet}
+            {#snippet renderPaperGraph(sourceId)}<CitationGraphView {sourceId} />{/snippet}
           </SplitWorkbench>
         </main>
       {/key}
