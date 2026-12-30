@@ -1,5 +1,6 @@
 import { fuzzy } from '@ziegel/editor/citations';
 import {
+  arxivDoi,
   authorSortKey,
   type Collection,
   extractArxivId,
@@ -207,7 +208,12 @@ export function detectQueryIdentifier(
   input: string,
 ): DetectedIdentifier | undefined {
   const trimmed = input.trim();
-  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  if (!trimmed) return undefined;
+  const withoutScheme = trimmed.replace(
+    /^(?:doi|arxiv|pmid|pmcid|isbn)\s*:?\s*/i,
+    '',
+  );
+  if (!withoutScheme || /\s/.test(withoutScheme)) return undefined;
 
   const doi = extractDoi(trimmed);
   if (doi)
@@ -249,24 +255,28 @@ export function detectQueryIdentifier(
       lookupInput: `PMID:${pmid}`,
     };
 
-  const isbn = extractIsbn(trimmed);
-  if (isbn && trimmed.replace(/[^0-9xX]/g, '').length >= 10) {
-    return {
-      kind: 'isbn',
-      label: `ISBN ${isbn}`,
-      value: isbn,
-      lookupInput: isbn,
-    };
+  if (/^[\dXx–—−-]+$/.test(withoutScheme)) {
+    const isbn = extractIsbn(withoutScheme);
+    if (isbn && withoutScheme.replace(/[^0-9xX]/g, '').length >= 10) {
+      return {
+        kind: 'isbn',
+        label: `ISBN ${isbn}`,
+        value: isbn,
+        lookupInput: isbn,
+      };
+    }
   }
 
-  const url = httpUrl(trimmed);
-  if (url) {
-    return {
-      kind: 'url',
-      label: url.hostname.replace(/^www\./, ''),
-      value: url.href.toLowerCase(),
-      lookupInput: url.href,
-    };
+  if (!/\s/.test(trimmed)) {
+    const url = httpUrl(trimmed);
+    if (url) {
+      return {
+        kind: 'url',
+        label: url.hostname.replace(/^www\./, ''),
+        value: url.href.toLowerCase(),
+        lookupInput: url.href,
+      };
+    }
   }
   return undefined;
 }
@@ -277,10 +287,17 @@ export function sourceMatchesIdentifier(
 ): boolean {
   const ids = sourceIdentifiers(source);
   switch (identifier.kind) {
-    case 'doi':
-      return ids.DOI === identifier.value;
+    case 'doi': {
+      if (ids.DOI === identifier.value) return true;
+      const arxiv = extractArxivId(identifier.value)
+        ?.toLowerCase()
+        .replace(/v\d+$/, '');
+      return Boolean(arxiv && ids.arXiv === arxiv);
+    }
     case 'arxiv':
-      return ids.arXiv === identifier.value;
+      return (
+        ids.arXiv === identifier.value || ids.DOI === arxivDoi(identifier.value)
+      );
     case 'isbn':
       return ids.ISBN === identifier.value;
     case 'pmid':
@@ -324,16 +341,9 @@ export function parsePaletteQuery(raw: string): ParsedPaletteQuery {
 
   let mode: ParsedPaletteQuery['mode'] = 'all';
   let body = trimmed;
-  let atScope: ParsedPaletteQuery['atScope'];
   if (body.startsWith('@')) {
     mode = 'sources';
     body = body.slice(1).trimStart();
-    const space = body.search(/\s/);
-    if (space > 0) {
-      const sourceQuery = body.slice(0, space).trim();
-      const passageQuery = body.slice(space).trim();
-      if (sourceQuery && passageQuery) atScope = { sourceQuery, passageQuery };
-    }
   }
 
   const zones: PaletteZoneKey[] = [];
@@ -350,6 +360,11 @@ export function parsePaletteQuery(raw: string): ParsedPaletteQuery {
       free.push(token);
     }
   }
+
+  const atScope =
+    mode === 'sources' && free.length >= 2
+      ? { sourceQuery: free[0], passageQuery: free.slice(1).join(' ') }
+      : undefined;
 
   const text = free.join(' ');
   return {
@@ -635,11 +650,16 @@ export function recordPaletteRecent(key: string, workspaceId?: string): void {
   saveDebounced(MRU_STORAGE_KEY, data, 150);
 }
 
-export function loadPaletteRecents(workspaceId?: string): string[] {
+export function loadPaletteRecents(workspaceId?: string): {
+  workspace: string[];
+  global: string[];
+} {
   const data = readMru();
-  const ws =
-    workspaceId && Array.isArray(data.workspaces[workspaceId])
-      ? data.workspaces[workspaceId]
-      : [];
-  return [...ws, ...data.global];
+  return {
+    workspace:
+      workspaceId && Array.isArray(data.workspaces[workspaceId])
+        ? data.workspaces[workspaceId]
+        : [],
+    global: data.global,
+  };
 }

@@ -10,6 +10,7 @@
   } from '@ziegel/shared';
   import { Tabs } from 'bits-ui';
   import { BookDown, FileUp, FolderOpen, X } from 'lucide-svelte';
+  import { untrack } from 'svelte';
   import type {
     BulkImportDuplicatePolicy,
     ReferenceFileFormat,
@@ -158,7 +159,9 @@
       includeHighlights = true;
       includeDuplicates = false;
       if (prefilled) {
-        void perform(lookup);
+        untrack(() => {
+          void perform(lookup);
+        });
       }
     }
   });

@@ -71,7 +71,8 @@
   let pointerSelectionDisabled = $state(true);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
-  let recentKeys = $state.raw<string[]>([]);
+  let recentWorkspaceKeys = $state.raw<string[]>([]);
+  let recentGlobalKeys = $state.raw<string[]>([]);
 
   let parsed = $derived(parsePaletteQuery(search));
   let trimmed = $derived(parsed.trimmed);
@@ -178,10 +179,15 @@
     return keys;
   });
 
-  let recentRank = $derived(new Map(recentKeys.map((key, idx) => [key, idx])));
+  let workspaceRecentRank = $derived(
+    new Map(recentWorkspaceKeys.map((key, idx) => [key, idx])),
+  );
+  let globalRecentRank = $derived(
+    new Map(recentGlobalKeys.map((key, idx) => [key, idx])),
+  );
 
   function recencyBoost(key: string): number {
-    const idx = recentRank.get(key);
+    const idx = workspaceRecentRank.get(key) ?? globalRecentRank.get(key);
     return (idx !== undefined ? Math.max(1, 6 - idx * 0.5) : 0) + (openTabKeys.has(key) ? 4 : 0);
   }
 
@@ -275,7 +281,7 @@
     return {
       value,
       usageKey: value,
-      label: file.path.slice("typst/".length),
+      label: file.path.replace(/^typst\//, ""),
       icon: FileCode2,
       score,
       onSelect: (sibling) =>
@@ -312,7 +318,8 @@
 
       const recentRows: PaletteRow[] = [];
       for (const key of [
-        ...recentKeys,
+        ...recentWorkspaceKeys,
+        ...recentGlobalKeys,
         ...[...openTabKeys].filter((k) => k !== activeKey),
         ...(activeKey ? [activeKey] : []),
       ]) {
@@ -419,7 +426,7 @@
             items.length > MAX_SOURCES
               ? `Showing ${MAX_SOURCES} of ${items.length} matching sources — keep typing to narrow.`
               : undefined,
-          score: items[0].score,
+          score: parsed.atScope ? Math.min(items[0].score, 35) : items[0].score,
           order: 2,
         });
       }
@@ -487,6 +494,11 @@
     const activeHits = searchEnabled && hits?.scopeKey === searchScopeKey ? hits.items : [];
     const toHitRow = ({ hit, paletteScore }: MergedHit): PaletteRow => ({
       value: `hit:${hit.id}`,
+      usageKey: hit.notePath
+        ? `note:${hit.notePath}`
+        : hit.sourceId
+          ? `source:${hit.sourceId}`
+          : undefined,
       label: hit.title,
       meta: hitLocation(hit) || undefined,
       tabularMeta: true,
@@ -540,7 +552,9 @@
       lastPointer = null;
       const wsId = workspaceId;
       untrack(() => {
-        recentKeys = loadPaletteRecents(wsId);
+        const recents = loadPaletteRecents(wsId);
+        recentWorkspaceKeys = recents.workspace;
+        recentGlobalKeys = recents.global;
         void workbench.refreshRemoteWorkspaces();
       });
     }
@@ -634,7 +648,12 @@
   }
 
   function handleKeyDownCapture(event: KeyboardEvent) {
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === "Enter") {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === "Enter"
+    ) {
       const row = rowsByValue.get(selectedValue);
       if (row && !row.disabled) {
         event.preventDefault();
@@ -755,8 +774,12 @@
           class="flex min-h-20 flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-muted-foreground"
           role="status"
         >
-          {#if primaryZone && !parsed.text}
-            <span>Type to search in {paletteZonePrompts[primaryZone]}…</span>
+          {#if hasZoneFilter && !parsed.text}
+            <span
+              >Type to search in {primaryZone
+                ? paletteZonePrompts[primaryZone]
+                : activeZones.map((key) => paletteZonePrompts[key]).join(" & ")}…</span
+            >
           {:else if emptyQuery}
             <span>{showNoMatches ? "No matches" : "Searching…"}</span>
             {#if hasZoneFilter}
