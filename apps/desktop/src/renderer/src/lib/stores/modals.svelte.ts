@@ -78,6 +78,7 @@ class Modals {
   request = $state.raw<Prompt>();
   addMode = $state<AddMode>('identifier');
   sourceCollection = $state('');
+  initialIdentifier = $state('');
   zoteroDefaultMode = $state<ZoteroImportMode>();
   typstTemplateFolder = $state('');
 
@@ -263,9 +264,10 @@ export function mergeSource(target: SourceItem, duplicate: SourceItem) {
   );
 }
 
-export function openAddSource(mode: AddMode, collection = '') {
+export function openAddSource(mode: AddMode, collection = '', identifier = '') {
   modals.addMode = mode;
   modals.sourceCollection = collection;
+  modals.initialIdentifier = identifier;
   modals.show('source');
 }
 
