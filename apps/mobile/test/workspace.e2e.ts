@@ -1,8 +1,58 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import { chromium } from 'playwright-core';
+import { pdfIndex } from '../../../packages/shared/test/fixtures';
+
+// Existing PDF links must not produce popups until an index arrives.
+function samplePdfWithReferences() {
+  const page1Stream = [
+    'BT /F1 16 Tf 60 720 Td (Introduction and related work [1] see Figure 1.) Tj ET',
+    'BT /F1 14 Tf 60 660 Td (Additional evidence [1, 2] and Smith \\(2021\\) confirm this.) Tj ET',
+  ].join('\n');
+  const page2Stream = [
+    'BT /F1 14 Tf 60 700 Td (Figure 1: Architecture overview diagram) Tj ET',
+    '0.85 0.35 0.25 rg 60 600 220 80 re f 0 0 0 rg',
+    'BT /F1 16 Tf 60 520 Td (References) Tj ET',
+    'BT /F1 12 Tf 60 480 Td ([1] Vaswani, A., & Shazeer, N. \\(2017\\). Attention is all you need.) Tj ET',
+    'BT /F1 12 Tf 75 462 Td (Advances in Neural Information Processing Systems. arXiv:1706.03762) Tj ET',
+    'BT /F1 12 Tf 60 430 Td ([2] Smith, J. \\(2021\\). Embodied reading workflows.) Tj ET',
+    'BT /F1 12 Tf 75 412 Td (CHI Conference. https://doi.org/10.1145/3411764.3445001) Tj ET',
+  ].join('\n');
+
+  const objects = [
+    // 1: Catalog with named destinations
+    '<< /Type /Catalog /Pages 2 0 R /Dests << /cite.vaswani [4 0 R /XYZ 60 492 null] /fig.arch [4 0 R /XYZ 60 715 null] >> >>',
+    // 2: Pages
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    // 3: Page 1 (with two internal Link annotations covering `[1]` and `Figure 1`)
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R /Annots [8 0 R 9 0 R] >>',
+    // 4: Page 2
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>',
+    // 5: Page 1 contents
+    `<< /Length ${page1Stream.length} >>\nstream\n${page1Stream}\nendstream`,
+    // 6: Page 2 contents
+    `<< /Length ${page2Stream.length} >>\nstream\n${page2Stream}\nendstream`,
+    // 7: Font
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    // 8: Link annotation for `[1]` on page 1 -> /cite.vaswani
+    '<< /Type /Annot /Subtype /Link /Rect [285 715 312 738] /Border [0 0 0] /Dest /cite.vaswani >>',
+    // 9: Link annotation for `Figure 1` on page 1 -> /fig.arch
+    '<< /Type /Annot /Subtype /Link /Rect [342 715 415 738] /Border [0 0 0] /Dest /fig.arch >>',
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  let table = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const [i, obj] of objects.entries()) {
+    table += `${pdf.length.toString().padStart(10, '0')} 00000 n \n`;
+    pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  }
+  return Buffer.from(
+    `${pdf}${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF`,
+  );
+}
 
 // A valid two-page PDF with selectable text and no external assets.
 function samplePdf() {
@@ -918,6 +968,403 @@ try {
   );
 
   await pdfContext.close();
+
+  // 3. Receive the Nosco index after opening a PDF, without reloading it.
+  const refPdfBytes = samplePdfWithReferences();
+  const refContext = await browser.newContext({
+    viewport: { width: 820, height: 760 },
+    deviceScaleFactor: 2,
+  });
+  const refPage = await refContext.newPage();
+  const refErrors: string[] = [];
+  refPage.on('pageerror', (err) => refErrors.push(err.message));
+
+  const refHostEvents: Record<string, unknown>[] = [];
+  const refSource: SourceItem = {
+    id: 'src-ref-test',
+    title: 'Paper with References',
+    type: 'article',
+    citekey: 'reftest2026',
+    authors: [],
+    tags: [],
+    collectionIds: [],
+    highlights: [],
+    attachments: [
+      {
+        kind: 'pdf',
+        path: 'sources/ref-test.pdf',
+        name: 'ref-test.pdf',
+        sha256: 'c'.repeat(64),
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const paragraph =
+    'Introduction and related work [1] see Figure 1. Additional evidence [1, 2] and Smith (2021) confirm this.';
+  const callout = (marker: string, ...ids: string[]) => ({
+    kind: marker === 'Figure 1' ? ('Figure' as const) : ('Bibr' as const),
+    text: marker,
+    start: paragraph.indexOf(marker),
+    end: paragraph.indexOf(marker) + marker.length,
+    target_ids: ids,
+    target_groups: ids.map((id) => [id]),
+    target_match: ids.length > 1 ? ('multiple' as const) : ('single' as const),
+  });
+  const index = pdfIndex(refSource.attachments[0].sha256, 2, {
+    body: [
+      {
+        elements: [
+          {
+            Paragraph: {
+              text: paragraph,
+              bboxes: [{ page: 1, x: 50, y: 40, width: 500, height: 110 }],
+              callouts: [
+                callout('[1]', 'a'),
+                callout('Figure 1', 'fig'),
+                callout('[1, 2]', 'a', 'b'),
+                callout('Smith (2021)', 'b'),
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    references: [
+      {
+        schema_version: 2,
+        id: 'a',
+        title: 'Attention is all you need',
+        arxiv_id: '1706.03762',
+        bboxes: [{ page: 2, x: 60, y: 300, width: 440, height: 32 }],
+      },
+      {
+        schema_version: 2,
+        id: 'b',
+        title: 'Embodied reading workflows',
+        doi: '10.1145/3411764.3445001',
+      },
+    ],
+    figures: [
+      {
+        id: 'fig',
+        caption: 'Architecture overview',
+        bboxes: [{ page: 2, x: 60, y: 112, width: 220, height: 80 }],
+      },
+    ],
+  });
+  const indexBytes = gzipSync(JSON.stringify(index));
+  const indexBlob = 'd'.repeat(64);
+
+  await refPage.exposeFunction('hostPost', (raw: string) => {
+    const msg = JSON.parse(raw) as Record<string, unknown>;
+    refHostEvents.push(msg);
+    if (msg.type === 'rpc' && typeof msg.id === 'number') {
+      const id = msg.id;
+      const args = Array.isArray(msg.args) ? msg.args : [];
+      const bytes = args[2] === 'nosco' ? indexBytes : refPdfBytes;
+      let result: unknown;
+      if (msg.method === 'ensure') {
+        result = bytes.length;
+      } else if (msg.method === 'chunk') {
+        const offset = Number(args[1]);
+        const length = Number(args[3] ?? 256 * 1024);
+        result = bytes.subarray(offset, offset + length).toString('base64');
+      } else if (msg.method === 'matchReferences') {
+        const candidates = Array.isArray(args[0])
+          ? (args[0] as Array<{ arxiv_id?: string; doi?: string }>)
+          : [];
+        result = candidates.map((c) =>
+          c.arxiv_id === '1706.03762'
+            ? {
+                sourceId: 'ws-vaswani',
+                title: 'Attention is all you need',
+                hasPdf: true,
+                attachmentLabel: 'PDF',
+              }
+            : null,
+        );
+      }
+      void refPage.evaluate(
+        (payload) => {
+          (
+            window as unknown as { __ziegelReceive(m: unknown): void }
+          ).__ziegelReceive(payload);
+        },
+        { type: 'rpc-result', id, result },
+      );
+    }
+  });
+
+  await refPage.addInitScript(() => {
+    (
+      window as unknown as {
+        ReactNativeWebView: { postMessage(msg: string): void };
+      }
+    ).ReactNativeWebView = {
+      postMessage(msg: string) {
+        void (
+          window as unknown as { hostPost(msg: string): Promise<void> }
+        ).hostPost(msg);
+      },
+    };
+  });
+
+  await refPage.goto('about:blank');
+  await refPage.setContent(pdfHtml);
+  await refPage.evaluate(
+    (payload) => {
+      (
+        window as unknown as { __ziegelReceive(msg: unknown): void }
+      ).__ziegelReceive(payload);
+    },
+    {
+      type: 'init',
+      workspaceId: 'ws-1',
+      writable: true,
+      source: refSource,
+      attachment: refSource.attachments[0],
+    },
+  );
+
+  await refPage.locator('.textLayer span').first().waitFor({ timeout: 5000 });
+
+  const tapPageNormalized = async (
+    nx: number,
+    ny: number,
+    pointerType = 'touch',
+  ) => {
+    await refPage.evaluate(
+      ({ xFrac, yFrac, pType }) => {
+        const surface = document.querySelector<HTMLElement>(
+          '.paper[data-page="1"] .surface',
+        );
+        if (!surface) throw new Error('Missing page 1 surface');
+        const box = surface.getBoundingClientRect();
+        const clientX = box.left + box.width * xFrac;
+        const clientY = box.top + box.height * yFrac;
+        const fire = (type: string, buttons: number) =>
+          surface.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 41,
+              pointerType: pType,
+              isPrimary: true,
+              button: 0,
+              buttons,
+              clientX,
+              clientY,
+            }),
+          );
+        fire('pointerdown', 1);
+        fire('pointerup', 0);
+      },
+      { xFrac: nx, yFrac: ny, pType: pointerType },
+    );
+  };
+
+  const markerHit = async (label: string) =>
+    refPage.evaluate((marker) => {
+      const spans = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '.paper[data-page="1"] .textLayer span',
+        ),
+      );
+      const targetSpan = spans.find((s) => s.textContent?.includes(marker));
+      const node = targetSpan?.firstChild;
+      if (!targetSpan || !(node instanceof Text)) return null;
+      const idx = node.data.indexOf(marker);
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + marker.length);
+      const rect = range.getBoundingClientRect();
+      const surface = document
+        .querySelector<HTMLElement>('.paper[data-page="1"] .surface')
+        ?.getBoundingClientRect();
+      if (!surface) return null;
+      return {
+        nx: (rect.left + rect.width / 2 - surface.left) / surface.width,
+        ny: (rect.top + rect.height / 2 - surface.top) / surface.height,
+      };
+    }, label);
+
+  const citeHit = await markerHit('[1]');
+  assert.ok(citeHit);
+  await tapPageNormalized(citeHit.nx, citeHit.ny);
+  assert.equal(await refPage.locator('.ref-popup').count(), 0);
+  const setIndex = (indexBlob?: string) =>
+    refPage.evaluate(
+      (payload) => {
+        (
+          window as unknown as { __ziegelReceive(msg: unknown): void }
+        ).__ziegelReceive(payload);
+      },
+      { type: 'set-source', source: refSource, indexBlob },
+    );
+  await setIndex(indexBlob);
+  await refPage.waitForFunction(
+    () => document.querySelector('.surface[data-callouts="4"]'),
+    undefined,
+    { timeout: 3000 },
+  );
+  assert.equal(refHostEvents.filter((e) => e.method === 'ensure').length, 2);
+  await tapPageNormalized(citeHit.nx, citeHit.ny);
+  await refPage.locator('.ref-popup').waitFor({ timeout: 3000 });
+  const citeText = await refPage.locator('.ref-popup').textContent();
+  assert.ok(
+    citeText?.includes('Attention is all you need'),
+    `Expected citation popup to show title, got: "${citeText}"`,
+  );
+  assert.ok(
+    (await refPage.locator('.ref-active-rect').count()) >= 1,
+    'Tapped reference should show active highlight underline while popup is open',
+  );
+
+  // Workspace match button (`Open PDF`) and external `arXiv` button should appear and emit host events.
+  await refPage.locator('.ref-popup .ref-open-btn').waitFor({ timeout: 2000 });
+  await refPage
+    .locator('.ref-popup .ref-link-btn', { hasText: 'arXiv' })
+    .click();
+  assert.ok(
+    refHostEvents.some(
+      (e) =>
+        e.type === 'open-external' &&
+        e.url === 'https://arxiv.org/abs/1706.03762',
+    ),
+    'Tapping arXiv should ask host to open external URL',
+  );
+
+  await refPage.locator('.ref-popup .ref-open-btn').click();
+  assert.ok(
+    refHostEvents.some(
+      (e) => e.type === 'open-source' && e.sourceId === 'ws-vaswani',
+    ),
+    'Tapping Open PDF should ask host to open matched workspace source',
+  );
+  assert.equal(
+    await refPage.locator('.ref-popup').count(),
+    0,
+    'Opening matched source should close the reference popup',
+  );
+
+  const figureHit = await markerHit('Figure 1');
+  assert.ok(figureHit);
+  await tapPageNormalized(figureHit.nx, figureHit.ny);
+  await refPage.locator('.ref-popup .ref-crop-img').waitFor({ timeout: 4000 });
+  const cropSrc = await refPage
+    .locator('.ref-popup .ref-crop-img')
+    .getAttribute('src');
+  assert.ok(
+    cropSrc?.startsWith('data:image/png;base64,'),
+    'Figure popup should render a PNG preview crop from target page',
+  );
+
+  // Jump to p. 2 from popup, verify scroll moves and Jump Back returns to page 1.
+  const scrollBeforeJump = await refPage.evaluate(
+    () => (document.querySelector('.pages') as HTMLElement).scrollTop,
+  );
+  await refPage
+    .locator('.ref-popup .ref-link-btn', { hasText: 'Jump to p. 2' })
+    .click();
+  assert.equal(await refPage.locator('.ref-popup').count(), 0);
+  const scrollAfterJump = await refPage.evaluate(
+    () => (document.querySelector('.pages') as HTMLElement).scrollTop,
+  );
+  assert.ok(
+    scrollAfterJump > scrollBeforeJump + 200,
+    `Jumping to p. 2 should scroll down (before=${scrollBeforeJump}, after=${scrollAfterJump})`,
+  );
+  await refPage
+    .locator('[aria-label="Jump back to p. 1"]')
+    .waitFor({ timeout: 2000 });
+  await refPage.locator('[aria-label="Jump back to p. 1"]').click();
+  const scrollAfterBack = await refPage.evaluate(
+    () => (document.querySelector('.pages') as HTMLElement).scrollTop,
+  );
+  assert.ok(
+    Math.abs(scrollAfterBack - scrollBeforeJump) <= 2,
+    `Jump back should restore original scroll position (expected ${scrollBeforeJump}, got ${scrollAfterBack})`,
+  );
+
+  // A single callout can resolve to several bibliography entries.
+  const compoundHit = await markerHit('[1, 2]');
+  assert.ok(compoundHit, 'Should find [1, 2] span in text layer');
+  await tapPageNormalized(compoundHit.nx, compoundHit.ny, 'touch');
+  await refPage.locator('.ref-popup').waitFor({ timeout: 3000 });
+  assert.equal(
+    await refPage.locator('.ref-popup .ref-card').count(),
+    2,
+    'Compound citation [1, 2] should show two reference cards in popup',
+  );
+  const compoundText = await refPage.locator('.ref-popup').textContent();
+  assert.ok(
+    compoundText?.includes('Attention is all you need') &&
+      compoundText?.includes('Embodied reading workflows'),
+    `Expected both references in compound popup, got: "${compoundText}"`,
+  );
+
+  // Tapping the same citation again toggles the popup closed.
+  await tapPageNormalized(compoundHit.nx, compoundHit.ny, 'touch');
+  assert.equal(
+    await refPage.locator('.ref-popup').count(),
+    0,
+    'Re-tapping the same reference should toggle the popup closed',
+  );
+
+  // 3c-2. Stationary Apple Pencil tap in default text-highlight mode on narrative
+  //       author-year citation `Smith (2021)` opens reference popup with DOI link.
+  const authorYearHit = await markerHit('Smith (2021)');
+  assert.ok(authorYearHit, 'Should find Smith (2021) span in text layer');
+  await tapPageNormalized(authorYearHit.nx, authorYearHit.ny, 'pen');
+  await refPage.locator('.ref-popup').waitFor({ timeout: 3000 });
+  const smithText = await refPage.locator('.ref-popup').textContent();
+  assert.ok(
+    smithText?.includes('Embodied reading workflows'),
+    `Expected author-year popup to show Smith (2021) title, got: "${smithText}"`,
+  );
+  await refPage.locator('.ref-popup .ref-link-btn', { hasText: 'DOI' }).click();
+  assert.ok(
+    refHostEvents.some(
+      (e) =>
+        e.type === 'open-external' &&
+        e.url === 'https://doi.org/10.1145/3411764.3445001',
+    ),
+    'Tapping DOI should ask host to open DOI URL externally',
+  );
+  await refPage.locator('.ref-popup .ref-close').click();
+  assert.equal(await refPage.locator('.ref-popup').count(), 0);
+
+  // 3d. Finger tap still opens reference popup when Apple Pencil is in Pen mode (finger draw off).
+  await refPage.locator('[aria-label="Pen"]').click();
+  await tapPageNormalized(compoundHit.nx, compoundHit.ny, 'touch');
+  await refPage.locator('.ref-popup').waitFor({ timeout: 2000 });
+  await tapPageNormalized(0.9, 0.3);
+  assert.equal(await refPage.locator('.ref-popup').count(), 0);
+  await tapPageNormalized(compoundHit.nx, compoundHit.ny);
+  await refPage.locator('.ref-popup').waitFor({ timeout: 2000 });
+  await refPage.keyboard.press('Escape');
+  assert.equal(
+    await refPage.locator('.ref-popup').count(),
+    0,
+    'Escape should close the reference popup',
+  );
+
+  await setIndex();
+  await refPage
+    .locator('.surface[data-callouts]')
+    .waitFor({ state: 'detached', timeout: 3000 });
+  await tapPageNormalized(compoundHit.nx, compoundHit.ny);
+  assert.equal(await refPage.locator('.ref-popup').count(), 0);
+
+  assert.deepEqual(
+    refErrors,
+    [],
+    `Unexpected page errors in Reference PDF WebView: ${refErrors.join('; ')}`,
+  );
+
+  await refContext.close();
 } finally {
   await browser.close();
 }

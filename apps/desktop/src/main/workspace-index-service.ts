@@ -175,7 +175,7 @@ async function cachePath(root: string, sha256: string) {
   return workspacePath(root, `.ziegel/cache/${sha256}.json`, 'cache');
 }
 
-async function readIndex(
+export async function readIndex(
   root: string,
   sha256: string,
 ): Promise<SemanticPdfIndex | null> {

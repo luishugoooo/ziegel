@@ -18,7 +18,7 @@
   import { clampOverlay, type ReaderAnchor } from '../reader/highlights.svelte';
   import PdfCitationCard from './PdfCitationCard.svelte';
   import type { PdfReferences } from './pdf-references.svelte';
-  import { type CalloutTarget, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
+  import { type CalloutTarget, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from '@ziegel/shared/semantic-overlay';
 
   const action = 'flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs hover:bg-accent disabled:opacity-40';
   const tableAction = 'flex items-center gap-1 rounded-sm bg-muted px-2 py-1 text-2xs font-medium hover:bg-accent';

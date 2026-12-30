@@ -222,6 +222,10 @@ export function WorkspaceScreen({
     setDialog('from-source');
   }, []);
 
+  const handleInspectSource = useCallback((id: string) => {
+    setDialog(`source:${id}`);
+  }, []);
+
   const handleAnnotate = useCallback((mark: SourceHighlight) => {
     setAnnotation({ mark });
   }, []);
@@ -321,6 +325,8 @@ export function WorkspaceScreen({
                   onToggleLibrary={handleToggleLibrary}
                   onCreateNoteFromSource={handleCreateNoteFromSource}
                   onAnnotate={handleAnnotate}
+                  onOpenSource={openSource}
+                  onInspectSource={handleInspectSource}
                 />
               </View>
             ) : null}

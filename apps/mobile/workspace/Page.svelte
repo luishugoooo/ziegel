@@ -9,9 +9,13 @@
     HighlightColor,
     HighlightRect,
     PdfHighlightAnchor,
+    SemanticPdfIndex,
     SourceHighlight,
   } from '@ziegel/shared';
-  import { type PDFPageProxy, TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs';
+  import {
+    type PDFPageProxy,
+    TextLayer,
+  } from 'pdfjs-dist/legacy/build/pdf.mjs';
   import {
     appendInkPoint,
     clamp,
@@ -26,6 +30,8 @@
     strokeSvgPath,
     turnRect,
   } from './geometry';
+  import { buildResolvedCalloutTargets, type CalloutTarget } from '@ziegel/shared/semantic-overlay';
+  import { referenceAtPoint } from './pdf-index';
   import { isPdfRenderCancelled, schedulePdfRender } from './pdf-render-queue';
 
   interface Props {
@@ -44,6 +50,11 @@
     draw: (anchor: PdfHighlightAnchor) => void;
     select: (h: SourceHighlight, erase: boolean) => void;
     focus?: string;
+    referenceIndex?: SemanticPdfIndex | null;
+    activeReferenceId?: string;
+    targetPulse?: { rect: HighlightRect; nonce: number };
+    onTapReference?: (target: CalloutTarget, anchor: DOMRect) => void;
+    onTargetsChange?: (page: number, targets: CalloutTarget[]) => void;
   }
 
   const BASE_MAX_PIXELS = 6_000_000;
@@ -67,6 +78,11 @@
     select,
     query,
     focus,
+    referenceIndex = null,
+    activeReferenceId,
+    targetPulse,
+    onTapReference,
+    onTargetsChange,
   }: Props = $props();
 
   let surfaceEl = $state.raw<HTMLDivElement | null>(null);
@@ -90,7 +106,18 @@
   let draftPathEl = $state.raw<SVGPathElement | null>(null);
   let erasingPointer: number | null = null;
   let erasedIds = new Set<string>();
-  let tapStart: { id: number; x: number; y: number } | null = null;
+  let tapStart: {
+    id: number;
+    x: number;
+    y: number;
+    at: number;
+  } | null = null;
+  let referenceTargets = $state.raw<CalloutTarget[]>([]);
+  const activeReference = $derived(
+    activeReferenceId
+      ? referenceTargets.find((t) => t.id === activeReferenceId)
+      : undefined,
+  );
 
   const n = $derived(page.pageNumber);
   const rotation = $derived(page.rotate);
@@ -210,6 +237,16 @@
     for (const span of layer.querySelectorAll('span')) {
       span.classList.toggle('match', Boolean(term && span.textContent?.toLowerCase().includes(term)));
     }
+  });
+
+  $effect(() => {
+    const pageNumber = page.pageNumber;
+    const targets = referenceIndex && textReady && layer
+      ? buildResolvedCalloutTargets(referenceIndex, pageNumber, page.view, page.rotate, layer)
+      : [];
+    referenceTargets = targets;
+    onTargetsChange?.(pageNumber, targets);
+    return () => onTargetsChange?.(pageNumber, []);
   });
 
   // 2. Double-buffered base PDF canvas render at settled renderWidth.
@@ -432,15 +469,13 @@
   }
 
   function onPointerDown(e: PointerEvent) {
-    if (mode === 'select' || mode === 'text-highlight') {
-      // Track stationary taps (touch or select-mode clicks) to open existing highlights.
+    // The reader handles Pencil selection in text-highlight mode.
+    if (mode === 'select' || mode === 'text-highlight' || !canFreehandPointer(e)) {
       if (e.isPrimary && (e.pointerType === 'touch' || mode === 'select')) {
-        tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now() };
       }
       return;
     }
-
-    if (!canFreehandPointer(e)) return;
 
     if (mode === 'eraser' || e.button === 5) {
       e.preventDefault();
@@ -514,9 +549,17 @@
       tapStart = null;
       if (
         !cancel &&
-        Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 6 &&
+        Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 8 &&
+        performance.now() - start.at < 450 &&
         window.getSelection()?.isCollapsed !== false
       ) {
+        const refHit = surfaceEl && referenceTargets.length
+          ? referenceAtPoint(e, surfaceEl.getBoundingClientRect(), referenceTargets)
+          : undefined;
+        if (refHit) {
+          onTapReference?.(refHit.target, refHit.anchor);
+          return;
+        }
         const mark = findHitMark(e, false);
         if (mark) select(mark, false);
       }
@@ -572,6 +615,7 @@
     ? 'none'
     : undefined}
   data-rotation={rotation}
+  data-callouts={referenceTargets.length || undefined}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={(e) => finishStroke(e, false)}
@@ -643,7 +687,20 @@
         {/if}
       </svg>
     {/if}
+    {#if targetPulse}
+      {#key targetPulse.nonce}
+        <span class="target-pulse" style={rectStyle(targetPulse.rect)}></span>
+      {/key}
+    {/if}
   </div>
+
+  {#if activeReference}
+    <div class="ref-highlight-layer">
+      {#each activeReference.rects as rect, idx (idx)}
+        <span class="ref-active-rect" style={rectStyle(rect)}></span>
+      {/each}
+    </div>
+  {/if}
 
   <div class="textLayer" bind:this={layer}></div>
 

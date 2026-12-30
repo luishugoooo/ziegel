@@ -1,17 +1,24 @@
+import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import {
   type MetaCrdtDoc,
+  type PdfIndexPointer,
   projectMetadata,
   type WorkspaceProjection,
 } from '@ziegel/sync-core';
 import { computeFileSha256, fileInfo, sibling } from '../workspace-files';
+import { readIndex } from '../workspace-index-service';
 import type { HttpBlobTransferAdapter } from './http-client';
 import { syncFileKind } from './projector';
 import type { DiskSyncStorage } from './storage';
+
+const compress = promisify(gzip);
 
 export function manifestBlobs(source: MetaCrdtDoc | WorkspaceProjection) {
   const projection = 'entries' in source ? source : projectMetadata(source);
@@ -30,6 +37,34 @@ export class WorkspaceBlobs {
     private readonly transfer: HttpBlobTransferAdapter,
     private readonly signal: AbortSignal,
   ) {}
+
+  // An optional index must never hold up the workspace outbox. Upload it
+  // before making the pointer a dependency of any subsequent CRDT changes.
+  async uploadPdfIndex(
+    hash: string,
+    previous?: string,
+  ): Promise<PdfIndexPointer | undefined> {
+    const index = await readIndex(this.storage.root, hash);
+    if (index?.engine !== 'nosco' || index.extractionStatus === 'failed')
+      return;
+    this.signal.throwIfAborted();
+    const bytes = await compress(JSON.stringify(index));
+    const blobId = createHash('sha256').update(bytes).digest('hex');
+    if (blobId === previous) return;
+    if (!(await this.transfer.head(this.remoteId, blobId, this.signal))) {
+      await this.transfer.upload(
+        this.remoteId,
+        { blobId, sizeBytes: bytes.length },
+        new Blob([bytes]).stream(),
+        this.signal,
+      );
+    }
+    return {
+      blobId,
+      schemaVersion: index.version,
+      ...(index.noscoVersion ? { noscoVersion: index.noscoVersion } : {}),
+    };
+  }
 
   async upload(
     blobIds: readonly string[],

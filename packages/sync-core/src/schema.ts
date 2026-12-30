@@ -110,6 +110,12 @@ export function readMemberships(parent: LoroMap, field: string): string[] {
   }
 }
 
+export interface PdfIndexPointer {
+  blobId: string;
+  schemaVersion: 2;
+  noscoVersion?: string;
+}
+
 export class MetaCrdtDoc extends SyncDocument {
   readonly meta = this.loro.getMap('meta');
   readonly collections = this.loro.getTree('collections');
@@ -119,6 +125,7 @@ export class MetaCrdtDoc extends SyncDocument {
   readonly sources = this.loro.getMap('sources');
   readonly sourceReadBy = this.loro.getMap('sourceReadBy');
   readonly highlights = this.loro.getMap('highlights');
+  readonly pdfIndexes = this.loro.getMap('pdfIndexes');
   readonly peers = this.loro.getMap('peers');
 
   constructor() {
@@ -135,6 +142,7 @@ export class MetaCrdtDoc extends SyncDocument {
       this.smartCollections,
       this.sourceReadBy,
       this.highlights,
+      this.pdfIndexes,
       this.peers,
     ]) {
       try {
@@ -144,6 +152,16 @@ export class MetaCrdtDoc extends SyncDocument {
       }
     }
     super.free();
+  }
+
+  pdfIndexBlob(sha256: string): string | undefined {
+    const value = this.pdfIndexes.get(sha256) as PdfIndexPointer | undefined;
+    if (
+      value?.schemaVersion === 2 &&
+      typeof value.blobId === 'string' &&
+      /^[a-f0-9]{64}$/.test(value.blobId)
+    )
+      return value.blobId;
   }
 
   get appSchemaVersion(): unknown {

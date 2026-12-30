@@ -14,7 +14,8 @@
     "./ziegel-links": "./src/ziegel-links.ts",
     "./page-metadata": "./src/page-metadata.ts",
     "./html-metadata": "./src/html-metadata.ts",
-    "./site-rules": "./src/site-rules.ts"
+    "./site-rules": "./src/site-rules.ts",
+    "./semantic-overlay": "./src/semantic-overlay.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -23,5 +24,8 @@
   "dependencies": {
     "fast-xml-parser": "catalog:",
     "parse5": "catalog:"
+  },
+  "devDependencies": {
+    "pdfjs-dist": "6.5.438"
   }
 }

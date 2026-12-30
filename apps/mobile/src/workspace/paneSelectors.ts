@@ -57,6 +57,7 @@ export function workspaceScreenStateEqual(
 }
 
 export interface PdfPaneState {
+  indexBlob?: string;
   source: SourceItem | undefined;
   files: SourceAttachment[];
   attachment: SourceAttachment | undefined;
@@ -77,6 +78,7 @@ export function selectPdfPaneState(
     source,
     files,
     attachment,
+    indexBlob: attachment && workspace.pdfIndexBlob(attachment.sha256),
     writable: workspace.writable,
   };
 }
@@ -84,6 +86,7 @@ export function selectPdfPaneState(
 export function pdfPaneStateEqual(a: PdfPaneState, b: PdfPaneState): boolean {
   if (
     a.writable !== b.writable ||
+    a.indexBlob !== b.indexBlob ||
     a.attachment?.sha256 !== b.attachment?.sha256 ||
     a.files.length !== b.files.length
   ) {

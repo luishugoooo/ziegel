@@ -1,3 +1,9 @@
+export {
+  normalizedRects,
+  pdfHighlightRects,
+  rotateRect,
+} from '@ziegel/shared/semantic-overlay';
+
 import { pdfPageLabel } from '@ziegel/shared';
 import {
   MAX_ZOOM,
@@ -64,27 +70,6 @@ export function zoomFromWheel(percent: number, deltaY: number, deltaMode = 0) {
   return clampZoom(percent * wheelZoomFactor(deltaY, deltaMode));
 }
 
-export function normalizedRects(
-  rects: DOMRectList,
-  page: DOMRect,
-): HighlightRect[] {
-  return Array.from(rects).flatMap((rect) => {
-    const left = Math.max(page.left, rect.left);
-    const top = Math.max(page.top, rect.top);
-    const right = Math.min(page.right, rect.right);
-    const bottom = Math.min(page.bottom, rect.bottom);
-    if (right - left < 0.5 || bottom - top < 0.5) return [];
-    return [
-      {
-        x: (left - page.left) / page.width,
-        y: (top - page.top) / page.height,
-        width: (right - left) / page.width,
-        height: (bottom - top) / page.height,
-      },
-    ];
-  });
-}
-
 export function highlightLineRects(
   rects: HighlightRect[],
   pageHeightToWidth: number,
@@ -116,38 +101,6 @@ export function highlightLineRects(
   return lines
     .sort((a, b) => a.firstIndex - b.firstIndex)
     .map(({ bounds }) => bounds);
-}
-
-export function rotateRect(
-  rect: HighlightRect,
-  rotation: number,
-): HighlightRect {
-  const { x, y, width, height } = rect;
-  switch ((rotation + 360) % 360) {
-    case 90:
-      return {
-        x: Math.max(0, 1 - (y + height)),
-        y: x,
-        width: height,
-        height: width,
-      };
-    case 180:
-      return {
-        x: Math.max(0, 1 - (x + width)),
-        y: Math.max(0, 1 - (y + height)),
-        width,
-        height,
-      };
-    case 270:
-      return {
-        x: y,
-        y: Math.max(0, 1 - (x + width)),
-        width: height,
-        height: width,
-      };
-    default:
-      return rect;
-  }
 }
 
 function clamp01(value: number) {
@@ -351,12 +304,6 @@ export function strokeSvgPath(
 export type PdfAnchoredHighlight = SourceHighlight & {
   anchor: PdfHighlightAnchor;
 };
-
-export function pdfHighlightRects(anchor: PdfHighlightAnchor, page: number) {
-  return anchor.page === page
-    ? anchor.rects
-    : (anchor.continuations?.find((part) => part.page === page)?.rects ?? []);
-}
 
 export function hitTestFreehandHighlight(
   x: number,

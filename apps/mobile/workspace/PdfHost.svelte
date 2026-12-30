@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { SourceAttachment, SourceHighlight, SourceItem } from '@ziegel/shared';
+  import type { NoscoBibItem, SourceAttachment, SourceHighlight, SourceItem } from '@ziegel/shared';
   import Reader, { type Jump } from './Reader.svelte';
-  import { onHostMessage, sendToHost } from './webview-rpc';
+  import type { WorkspaceReferenceMatch } from '../src/workspace/referenceMatch';
+  import { callHostRpc, onHostMessage, sendToHost } from './webview-rpc';
 
   type InitialPosition = { page: number; at: number; fraction?: number };
   type User = { id: string; name?: string };
@@ -12,6 +13,7 @@
   let workspaceId = $state.raw('');
   let source = $state.raw<SourceItem | null>(null);
   let attachment = $state.raw<SourceAttachment | null>(null);
+  let indexBlob = $state.raw<string>();
   let writable = $state.raw(false);
   let initialPosition = $state.raw<InitialPosition | undefined>(undefined);
   let user = $state.raw<User | undefined>(undefined);
@@ -29,6 +31,21 @@
   function handleHighlight(highlight: SourceHighlight, remove?: boolean) {
     sendToHost({ type: 'highlight', highlight, remove: Boolean(remove) });
   }
+  function handleOpenSource(sourceId: string) {
+    sendToHost({ type: 'open-source', sourceId });
+  }
+  function handleOpenExternal(url: string) {
+    sendToHost({ type: 'open-external', url });
+  }
+  function handleMatchReferences(
+    candidates: NoscoBibItem[],
+  ): Promise<(WorkspaceReferenceMatch | null)[]> {
+    return callHostRpc<(WorkspaceReferenceMatch | null)[]>(
+      'matchReferences',
+      undefined,
+      candidates,
+    );
+  }
   function handleFail(error: unknown) {
     sendToHost({
       type: 'fail',
@@ -43,6 +60,7 @@
       if (msg.type === 'init') {
         workspaceId = String(msg.workspaceId ?? '');
         source = msg.source as SourceItem;
+        indexBlob = typeof msg.indexBlob === 'string' ? msg.indexBlob : undefined;
         attachment = msg.attachment as SourceAttachment;
         writable = Boolean(msg.writable);
         initialPosition = msg.initialPosition as InitialPosition | undefined;
@@ -50,6 +68,7 @@
         jump = msg.jump as Jump | undefined;
       } else if (msg.type === 'set-source' && source) {
         source = msg.source as SourceItem;
+        indexBlob = typeof msg.indexBlob === 'string' ? msg.indexBlob : undefined;
         if (typeof msg.writable === 'boolean') writable = msg.writable;
       } else if (msg.type === 'jump') {
         jump = msg.jump as Jump | undefined;
@@ -74,6 +93,7 @@
       {workspaceId}
       {source}
       {attachment}
+      {indexBlob}
       {writable}
       {initialPosition}
       {user}
@@ -82,6 +102,9 @@
       onPosition={handlePosition}
       onPageLabels={handlePageLabels}
       onHighlight={handleHighlight}
+      onOpenSource={handleOpenSource}
+      onOpenExternal={handleOpenExternal}
+      onMatchReferences={handleMatchReferences}
       onFail={handleFail}
     />
   {/key}

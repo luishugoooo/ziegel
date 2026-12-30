@@ -3,6 +3,7 @@ import { expect, mock, test } from 'bun:test';
 let location: string;
 const attempts: string[] = [];
 class FakeFile {
+  readonly size = 3;
   constructor(readonly folder: string) {}
   get exists() {
     return location === this.folder;
@@ -28,7 +29,12 @@ mock.module('expo-file-system', () => ({
   Paths: { document: 'document', cache: 'cache' },
 }));
 mock.module('expo-sqlite', () => ({
-  openDatabaseSync: () => ({ execSync() {} }),
+  openDatabaseSync: () => ({
+    execSync() {},
+    getFirstSync() {
+      return null;
+    },
+  }),
 }));
 mock.module('expo/fetch', () => ({ fetch }));
 mock.module('expo-crypto', () => ({ randomUUID: crypto.randomUUID }));
@@ -49,6 +55,13 @@ for (const start of ['document', 'cache']) {
     ]);
   });
 }
+test('a cached Nosco index can be opened offline without authentication', async () => {
+  location = 'cache';
+  attempts.length = 0;
+  expect(await device.ensure('workspace', hash, 'nosco')).toBe(3);
+  expect(await device.chunk(hash, 0, 'nosco', 3)).toBe('AQID');
+});
+
 test('chunk rejects invalid offsets before opening the file', async () => {
   attempts.length = 0;
   for (const offset of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])

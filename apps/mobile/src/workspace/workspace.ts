@@ -456,6 +456,10 @@ export class Workspace {
       this.entryTitle(a).localeCompare(this.entryTitle(b)),
     );
   }
+  pdfIndexBlob(hash: string) {
+    return this.closed ? undefined : this.meta.pdfIndexBlob(hash);
+  }
+
   isCanvas(docId: string) {
     return this.canvasIds.has(docId);
   }

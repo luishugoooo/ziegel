@@ -5,7 +5,7 @@
   import Input from '../ui/Input.svelte';
   import { pdfPageLabel } from './pdf-model';
   import { paperDetails, type PdfReferences } from './pdf-references.svelte';
-  import { calloutParagraphs, type CalloutTarget, resolveBibItems } from './semantic-overlay';
+  import { calloutParagraphs, type CalloutTarget, resolveBibItems } from '@ziegel/shared/semantic-overlay';
 
   let { source, sources, citationGraph, index: activeIndex, references: actions, pageCallouts, openSource, onGoTo, labelForPage }: {
     source: SourceItem;

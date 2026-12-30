@@ -18,6 +18,7 @@ import {
 } from '../../../packages/sync-core/test/data';
 import type { Device, Row } from '../src/api';
 import { EditorBridge } from '../src/workspace/editorBridge';
+import { selectPdfPaneState } from '../src/workspace/paneSelectors';
 import { pinnedSources, Workspace } from '../src/workspace/workspace';
 import {
   appendInkPoint,
@@ -186,6 +187,12 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
       },
     ],
   );
+  const indexBlob = 'b'.repeat(64);
+  desktop.pdfIndexes.set(file.hash, {
+    schemaVersion: 2,
+    blobId: indexBlob,
+    noscoVersion: 'v1',
+  });
   const text = new TextCrdtDoc('note');
   text.text.insert(0, '# Desktop\n');
   const replica = new Workspace(ref, session, device, () => {});
@@ -196,6 +203,8 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
       snapshot: doc.exportSnapshot(),
     });
   await replica.open();
+  expect(selectPdfPaneState(replica, 'a').indexBlob).toBe(indexBlob);
+  expect(replica.pdfIndexBlob('c'.repeat(64))).toBeUndefined();
   await replica.openNote('note');
   const paper = replica.projection?.workspace.sources[0];
   if (!paper) throw new Error('Missing paper');
@@ -285,6 +294,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   const unwatch = restored.watchNote('note', (value) => received.push(value));
   try {
     await restored.open();
+    expect(selectPdfPaneState(restored, 'a').indexBlob).toBe(indexBlob);
     await restored.openNote('note');
     await until(
       () => restored.role === 'viewer' && restored.storage.pending.size === 0,

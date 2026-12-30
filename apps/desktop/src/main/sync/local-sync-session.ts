@@ -24,6 +24,7 @@ import {
   listTextRevisions,
   MetaCrdtDoc,
   type OutboxEntry,
+  type PdfIndexPointer,
   type ProjectionWarning,
   projectMetadata,
   type ReplicaCommit,
@@ -583,6 +584,42 @@ export class LocalSyncSession {
 
   getProjection(): WorkspaceProjection {
     return this.metaCacheEntry().projection;
+  }
+
+  pdfHashes() {
+    return new Set(
+      this.getProjection().workspace.sources.flatMap((source) =>
+        sourceAttachments(source)
+          .filter((file) => file.kind === 'pdf')
+          .map((file) => file.sha256),
+      ),
+    );
+  }
+
+  // Called on the workspace queue after the server has the compressed blobs.
+  async publishPdfIndexes(indexes: Map<string, PdfIndexPointer>) {
+    if (!indexes.size || !this.canPush || (await this.checkGitHead())) return;
+    const before = this.getProjection();
+    const hashes = this.pdfHashes();
+    const version = this.meta.versionVector();
+    try {
+      for (const [hash, pointer] of indexes) {
+        if (
+          !hashes.has(hash) ||
+          this.meta.pdfIndexBlob(hash) === pointer.blobId
+        )
+          continue;
+        this.meta.pdfIndexes.set(hash, { ...pointer });
+      }
+      await this.persist(
+        new Map([[this.meta, version]]),
+        undefined,
+        false,
+        before,
+      );
+    } finally {
+      version.free();
+    }
   }
 
   private createManifestEditor(): ManifestEditor {

@@ -1,10 +1,13 @@
+import type { PDFPageProxy } from 'pdfjs-dist';
 import {
+  createDocumentBibResolver,
   type HighlightRect,
   type NoscoBBox,
   type NoscoBibItem,
   type NoscoCallout,
   type NoscoDocument,
   type NoscoParagraph,
+  type PdfHighlightAnchor,
   paragraphs,
   reconcileSelectionText,
   resolveBibItems,
@@ -13,9 +16,66 @@ import {
   rootSections,
   type SemanticPdfIndex,
   type SourceHighlight,
-} from '@ziegel/shared';
-import type { PDFPageProxy } from 'pdfjs-dist';
-import { normalizedRects, pdfHighlightRects, rotateRect } from './pdf-model';
+} from './index.js';
+
+export function normalizedRects(
+  rects: DOMRectList,
+  page: DOMRect,
+): HighlightRect[] {
+  return Array.from(rects).flatMap((rect) => {
+    const left = Math.max(page.left, rect.left);
+    const top = Math.max(page.top, rect.top);
+    const right = Math.min(page.right, rect.right);
+    const bottom = Math.min(page.bottom, rect.bottom);
+    if (right - left < 0.5 || bottom - top < 0.5) return [];
+    return [
+      {
+        x: (left - page.left) / page.width,
+        y: (top - page.top) / page.height,
+        width: (right - left) / page.width,
+        height: (bottom - top) / page.height,
+      },
+    ];
+  });
+}
+
+export function rotateRect(
+  rect: HighlightRect,
+  rotation: number,
+): HighlightRect {
+  const { x, y, width, height } = rect;
+  switch ((rotation + 360) % 360) {
+    case 90:
+      return {
+        x: Math.max(0, 1 - (y + height)),
+        y: x,
+        width: height,
+        height: width,
+      };
+    case 180:
+      return {
+        x: Math.max(0, 1 - (x + width)),
+        y: Math.max(0, 1 - (y + height)),
+        width,
+        height,
+      };
+    case 270:
+      return {
+        x: y,
+        y: Math.max(0, 1 - (x + width)),
+        width: height,
+        height: width,
+      };
+    default:
+      return rect;
+  }
+}
+
+export function pdfHighlightRects(anchor: PdfHighlightAnchor, page: number) {
+  return anchor.page === page
+    ? anchor.rects
+    : (anchor.continuations?.find((part) => part.page === page)?.rects ?? []);
+}
 
 export { resolveBibItems, resolveFootnote };
 
@@ -314,6 +374,33 @@ export function buildPageCalloutTargets(
     }
   }
   return targets;
+}
+
+export function buildResolvedCalloutTargets(
+  index: SemanticPdfIndex,
+  page: number,
+  view: readonly number[],
+  pageRotate: number,
+  layer: HTMLElement,
+  rotation = 0,
+) {
+  const [x0, y0, x1, y1] = view;
+  const targets = buildPageCalloutTargets(
+    index,
+    page,
+    [x0, y0, x1, y1],
+    pageRotate,
+    layer,
+    rotation,
+  );
+  if (!targets.length) return targets;
+  const resolve = createDocumentBibResolver(index.document);
+  return targets.filter(
+    ({ callout }) =>
+      resolve(callout).length ||
+      resolveFigureOrTable(callout, index.document) ||
+      resolveFootnote(callout, index.document),
+  );
 }
 
 function findSnippetSpan(

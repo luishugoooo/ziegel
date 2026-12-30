@@ -190,6 +190,9 @@
         "fast-xml-parser": "catalog:",
         "parse5": "catalog:",
       },
+      "devDependencies": {
+        "pdfjs-dist": "6.5.438",
+      },
     },
     "packages/sync-core": {
       "name": "@ziegel/sync-core",

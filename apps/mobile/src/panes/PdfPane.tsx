@@ -1,5 +1,6 @@
 import {
   attachmentMenuLabel,
+  type NoscoBibItem,
   type SourceHighlight,
   type SourceItem,
 } from '@ziegel/shared';
@@ -25,14 +26,16 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { Jump } from '../api';
 import { Icon } from '../components/Icon';
 import { IconButton, WorkspaceStatusText } from '../components/Ui';
+import { device } from '../device';
 import { useTheme } from '../theme';
 import {
   pdfPaneStateEqual,
   selectPdfPaneState,
 } from '../workspace/paneSelectors';
+import { matchReferenceCandidates } from '../workspace/referenceMatch';
 import { PANE_HEADER_HEIGHT } from '../workspace/splitLayout';
 import { useWorkspaceSelector } from '../workspace/useWorkspace';
-import type { Workspace } from '../workspace/workspace';
+import { pdfFiles, type Workspace } from '../workspace/workspace';
 import { loadWebViewHtml } from './webviewAssets';
 import { readAttachment } from './webviewBridge';
 
@@ -103,6 +106,8 @@ export const PdfPane = memo(function PdfPane({
   onToggleLibrary,
   onCreateNoteFromSource,
   onAnnotate,
+  onOpenSource,
+  onInspectSource,
 }: {
   workspace: Workspace;
   sourceId: string;
@@ -113,12 +118,15 @@ export const PdfPane = memo(function PdfPane({
   onToggleLibrary: () => void;
   onCreateNoteFromSource: () => void;
   onAnnotate: (highlight: SourceHighlight) => void;
+  onOpenSource?: (source: SourceItem) => void;
+  onInspectSource?: (sourceId: string) => void;
 }) {
-  const { source, files, attachment, writable } = useWorkspaceSelector(
-    workspace,
-    (ws) => selectPdfPaneState(ws, sourceId, fileHash),
-    pdfPaneStateEqual,
-  );
+  const { source, files, attachment, indexBlob, writable } =
+    useWorkspaceSelector(
+      workspace,
+      (ws) => selectPdfPaneState(ws, sourceId, fileHash),
+      pdfPaneStateEqual,
+    );
   const theme = useTheme();
   const webRef = useRef<WebView | null>(null);
   const [html, setHtml] = useState<string | null>(null);
@@ -128,6 +136,7 @@ export const PdfPane = memo(function PdfPane({
   const initializedKeyRef = useRef('');
   const lastSentRef = useRef<{
     docKey: string;
+    indexBlob?: string;
     source: SourceItem;
     writable: boolean;
   } | null>(null);
@@ -174,10 +183,11 @@ export const PdfPane = memo(function PdfPane({
     if (!webReady || !source || !attachment || !docKey) return;
     if (initializedKeyRef.current !== docKey) {
       initializedKeyRef.current = docKey;
-      lastSentRef.current = { docKey, source, writable };
+      lastSentRef.current = { docKey, source, writable, indexBlob };
       lastJumpRef.current = jumpRef.current;
       send({
         type: 'init',
+        indexBlob,
         workspaceId: workspace.ref.id,
         source,
         attachment,
@@ -193,17 +203,28 @@ export const PdfPane = memo(function PdfPane({
       last &&
       last.docKey === docKey &&
       last.source === source &&
+      last.indexBlob === indexBlob &&
       last.writable === writable
     ) {
       return;
     }
-    lastSentRef.current = { docKey, source, writable };
+    lastSentRef.current = { docKey, source, writable, indexBlob };
     send({
       type: 'set-source',
+      indexBlob,
       source,
       writable,
     });
-  }, [webReady, docKey, source, attachment, writable, workspace, send]);
+  }, [
+    webReady,
+    docKey,
+    source,
+    attachment,
+    writable,
+    indexBlob,
+    workspace,
+    send,
+  ]);
 
   useEffect(() => {
     if (
@@ -265,6 +286,19 @@ export const PdfPane = memo(function PdfPane({
       }
     } else if (msg.type === 'annotate' && msg.highlight) {
       onAnnotate(msg.highlight as SourceHighlight);
+    } else if (msg.type === 'open-external' && typeof msg.url === 'string') {
+      void device.openExternal(msg.url).catch((error) => workspace.fail(error));
+    } else if (msg.type === 'open-source' && typeof msg.sourceId === 'string') {
+      const target = workspace.projection?.workspace.sources.find(
+        (s) => s.id === msg.sourceId,
+      );
+      if (target) {
+        if (pdfFiles(target).length > 0 && onOpenSource) {
+          onOpenSource(target);
+        } else {
+          onInspectSource?.(target.id);
+        }
+      }
     } else if (msg.type === 'fail' && typeof msg.message === 'string') {
       workspace.fail(msg.message);
     } else if (msg.type === 'rpc' && typeof msg.id === 'number') {
@@ -272,13 +306,25 @@ export const PdfPane = memo(function PdfPane({
       const page = generation.current;
       const method = String(msg.method ?? '');
       const args = Array.isArray(msg.args) ? msg.args : [];
-      const attachmentHash = attachment.sha256;
+      if (method === 'matchReferences') {
+        const candidates = Array.isArray(args[0])
+          ? (args[0] as NoscoBibItem[])
+          : [];
+        const result = matchReferenceCandidates(
+          candidates,
+          workspace.projection?.workspace.sources ?? [],
+          source.id,
+        );
+        send({ type: 'rpc-result', id, result });
+        return;
+      }
+      const kind = args[2] === 'nosco' ? 'nosco' : 'pdf';
       void readAttachment(
         method,
         args,
         workspace.ref.id,
-        'pdf',
-        (hash) => hash === attachmentHash,
+        kind,
+        (hash) => hash === (kind === 'nosco' ? indexBlob : attachment.sha256),
       )
         .then((result) => {
           if (generation.current === page) {

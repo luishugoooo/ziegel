@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { MetaCrdtDoc, projectMetadata } from '@ziegel/sync-core';
 import {
   decodeFrame,
   encodeFrame,
@@ -19,6 +21,7 @@ import {
 } from '../src/main/sync/http-client';
 import { DiskSyncStorage } from '../src/main/sync/storage';
 import type { SyncStatus } from '../src/shared/ipc';
+import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
 
 import { createSyncHarness } from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
@@ -26,10 +29,13 @@ import { trackTempDirs } from './helpers/temp-dir';
 const { makeTempDir, removeTempDirs } = trackTempDirs();
 const cleanups: Array<() => Promise<void> | void> = [];
 
-async function until(predicate: () => boolean, timeoutMs = 5000) {
+async function until(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5000,
+) {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
-  expect(predicate()).toBe(true);
+  while (!(await predicate()) && Date.now() < deadline) await Bun.sleep(10);
+  expect(await predicate()).toBe(true);
 }
 
 afterEach(async () => {
@@ -337,8 +343,12 @@ describe('desktop signed-URL 302 blob downloads', () => {
   });
 });
 
-describe('sync progress ring reset on policy switch, reconnect, and upload failure', () => {
-  async function beginDownload(failUploadOnce = false) {
+describe('sync blob transfers', () => {
+  async function setupTransfers(failUploadOnce = false) {
+    const remote = new MetaCrdtDoc();
+    cleanups.push(() => remote.free());
+    const rejected = new Set<string>();
+    const missingAtPublish: string[] = [];
     const root = await makeTempDir('ziegel-progress-reset-');
     const registryDir = join(root, 'registry');
     const workspacesDir = join(root, 'workspaces');
@@ -353,6 +363,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     const blobContents = new Map<string, Uint8Array>();
     const requestedGets: string[] = [];
     const uploadErrorSeen = Promise.withResolvers<void>();
+    let rejectIndexes = false;
     let holdFirstGet = false;
     const firstGetStarted = Promise.withResolvers<void>();
     const releaseFirstGet = Promise.withResolvers<void>();
@@ -408,6 +419,10 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
               );
             }
             const body = new Uint8Array(await request.arrayBuffer());
+            if (body[0] === 31 && body[1] === 139 && rejectIndexes) {
+              rejected.add(blobId);
+              return new Response('Quota exceeded', { status: 413 });
+            }
             blobContents.set(blobId, body);
             return Response.json({ blobId, sizeBytes: body.byteLength });
           }
@@ -459,6 +474,13 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
               highWaterSeq: docSeq.get(frame.docId) ?? 0,
             });
           } else if (frame.type === 'update') {
+            if (frame.docId === META_DOC_ID) {
+              remote.import(frame.payload);
+              for (const hash of remote.pdfIndexes.keys()) {
+                const id = remote.pdfIndexBlob(hash);
+                if (id && !blobContents.has(id)) missingAtPublish.push(id);
+              }
+            }
             const seq = (docSeq.get(frame.docId) ?? 0) + 1;
             docSeq.set(frame.docId, seq);
             sendFrame(ws, {
@@ -521,7 +543,107 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
       blobPolicy: 'offline-all',
     });
     await manager.closeWorkspace();
+    const { workspace } = await manager.openWorkspace(workspaceDir);
+    return {
+      sync,
+      manager,
+      workspaceDir,
+      workspaceId: workspace.meta.id,
+      sha1,
+      sha2,
+      storage,
+      uploadErrorSeen,
+      remote,
+      blobContents,
+      rejected,
+      missingAtPublish,
+      rejectIndexes: () => {
+        rejectIndexes = true;
+      },
+      hold: () => {
+        holdFirstGet = true;
+      },
+      requestedGets,
+      firstGetStarted,
+      releaseFirstGet,
+      activeSockets,
+      statuses,
+      helloCount: () => helloCount,
+    };
+  }
+
+  test('backfills Nosco before publishing, replaces an index, and keeps edits syncing if a later upload fails', async () => {
+    const {
+      sync,
+      manager,
+      storage,
+      workspaceDir,
+      workspaceId,
+      sha1,
+      remote,
+      blobContents,
+      rejected,
+      missingAtPublish,
+      rejectIndexes,
+    } = await setupTransfers();
+    const cache = join(workspaceDir, '.ziegel/cache');
+    await mkdir(cache, { recursive: true });
+    const save = async (noscoVersion: string) => {
+      const index = { ...noscoIndex(sha1, noscoDocument(1)), noscoVersion };
+      await writeFile(join(cache, `${sha1}.json`), JSON.stringify(index));
+      return index;
+    };
+    const first = await save('v1');
+    await sync.setOnline(true);
+    await until(() => !!remote.pdfIndexBlob(sha1));
+    const firstId = remote.pdfIndexBlob(sha1);
+    const bytes = firstId && blobContents.get(firstId);
+    if (!bytes) throw new Error('Missing published index');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(firstId);
+    expect(JSON.parse(gunzipSync(bytes).toString())).toEqual(first);
+    // The test server echoes updates live but doesn't replay them on reconnect.
+    await until(async () => !(await storage.listOutbox(workspaceId)).length);
+    await sync.setOnline(false);
+    await save('v2');
+    sync.pdfIndexed(workspaceId, sha1);
+    await manager.closeWorkspace();
     await manager.openWorkspace(workspaceDir);
+    await sync.setOnline(true);
+    await until(() => remote.pdfIndexBlob(sha1) !== firstId);
+    const secondId = remote.pdfIndexBlob(sha1);
+    expect(remote.pdfIndexes.get(sha1)).toEqual({
+      blobId: secondId,
+      schemaVersion: 2,
+      noscoVersion: 'v2',
+    });
+    expect(missingAtPublish).toEqual([]);
+    rejectIndexes();
+    await save('v3');
+    sync.pdfIndexed(workspaceId, sha1);
+    await until(() => rejected.size > 0);
+    const added = await manager.addSource({ title: 'After failure' });
+    await until(() =>
+      projectMetadata(remote).workspace.sources.some((s) => s.id === added.id),
+    );
+    expect(remote.pdfIndexBlob(sha1)).toBe(secondId);
+    expect(sync.getStatus().state).toBe('ready');
+  });
+
+  async function beginDownload(failUploadOnce = false) {
+    const {
+      sync,
+      storage,
+      sha1,
+      sha2,
+      uploadErrorSeen,
+      hold,
+      requestedGets,
+      firstGetStarted,
+      releaseFirstGet,
+      activeSockets,
+      statuses,
+      helloCount,
+    } = await setupTransfers(failUploadOnce);
 
     // 1. First upload throws HTTP 500 inside prepareSend -> pendingUploads must reset
     // and never stay stuck after retry succeeds.
@@ -544,9 +666,9 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
     await sync.setOnline(false);
     await rm(await storage.blobPath(sha1), { force: true });
     await rm(await storage.blobPath(sha2), { force: true });
-    holdFirstGet = true;
+    hold();
     requestedGets.length = 0;
-    const hellosBefore = helloCount;
+    const hellosBefore = helloCount();
 
     await sync.setOnline(true);
     await firstGetStarted.promise;
@@ -559,7 +681,7 @@ describe('sync progress ring reset on policy switch, reconnect, and upload failu
       activeSockets,
       transport,
       hellosBefore,
-      helloCount: () => helloCount,
+      helloCount,
     };
   }
 

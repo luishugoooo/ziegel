@@ -3,7 +3,7 @@ import type { Account, HostedWorkspace } from '@ziegel-app/sync-protocol';
 export type Session = { origin: string; user: Account };
 export type Row = [key: string, value: string | null];
 export type Imported = { name: string; hash: string; size: number };
-export type BlobKind = 'pdf' | 'png';
+export type BlobKind = 'pdf' | 'png' | 'nosco';
 export interface Jump {
   page: number;
   highlight?: string;
@@ -20,7 +20,7 @@ export interface Device {
   workspaces(): Promise<HostedWorkspace[]>;
   socket(workspace: string): Promise<string>;
   openExternal(url: string): Promise<void>;
-  pick(kind?: BlobKind): Promise<Imported | null>;
+  pick(kind?: 'pdf' | 'png'): Promise<Imported | null>;
   setPins(scope: string, hashes: string[]): Promise<void>;
   ensure(workspace: string, hash: string, kind?: BlobKind): Promise<number>;
   chunk(
