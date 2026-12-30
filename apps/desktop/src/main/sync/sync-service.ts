@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { LOCAL_READ_KEY } from '@ziegel/shared';
 import {
   MetaCrdtDoc,
+  type PdfIndexPointer,
   projectMetadata,
   SyncClient,
   type SyncState,
@@ -82,6 +83,7 @@ interface ActiveLink {
   session: LocalSyncSession;
   config: DiskSyncConfig;
   openDocs: Map<string, number>;
+  pendingIndexes: Set<string>;
   transport?: Transport;
   stopping?: Promise<void>;
   state: SyncStatus['state'];
@@ -89,6 +91,7 @@ interface ActiveLink {
 }
 
 interface Transport {
+  publishingIndexes?: boolean;
   client: SyncClient;
   blobs: WorkspaceBlobs;
   abort: AbortController;
@@ -1344,12 +1347,92 @@ export class SyncService {
       session,
       config: session.syncConfig,
       openDocs: new Map(),
+      pendingIndexes: new Set(session.syncConfig.pendingReindexes),
       state: 'offline',
     };
     this.active = link;
     this.ensureBillingPoll(link);
     // Activation runs on the manager queue. Connection and projection follow asynchronously.
     void this.connect(link).catch((error) => this.problem(link, error));
+  }
+
+  pdfIndexed(workspaceId: string, hash: string) {
+    const link = this.active;
+    if (
+      !link ||
+      link.session.workspaceId !== workspaceId ||
+      link.config.role === 'viewer'
+    )
+      return;
+    link.pendingIndexes.add(hash);
+    // Missing pointers are discovered on connect. Remember replacements too,
+    // even if the workspace is closed while offline or during an upload.
+    if (
+      link.session.meta.pdfIndexBlob(hash) &&
+      !link.config.pendingReindexes?.includes(hash)
+    ) {
+      link.config.pendingReindexes = [
+        ...(link.config.pendingReindexes ?? []),
+        hash,
+      ];
+      this.persistConfig(link);
+    }
+    if (link.transport)
+      void this.publishIndexes(link, link.transport).catch(console.warn);
+  }
+
+  // Keep cache reads and compression off the manager queue. Batch metadata writes
+  // so linking a large library doesn't create one full CRDT snapshot per PDF.
+  private async publishIndexes(link: ActiveLink, transport: Transport) {
+    const ready = () =>
+      this.active === link &&
+      link.transport === transport &&
+      link.state === 'ready' &&
+      link.session.canPush;
+    if (transport.publishingIndexes || !ready()) return;
+    transport.publishingIndexes = true;
+    const retry = new Set<string>();
+    try {
+      while (ready() && link.pendingIndexes.size) {
+        const batch = new Map<string, PdfIndexPointer>();
+        const hashes = link.session.pdfHashes();
+        const pending = Array.from(link.pendingIndexes).slice(0, 32);
+        for (const hash of pending) {
+          if (!ready()) break;
+          link.pendingIndexes.delete(hash);
+          if (!hashes.has(hash)) continue;
+          try {
+            const pointer = await transport.blobs.uploadPdfIndex(
+              hash,
+              link.session.meta.pdfIndexBlob(hash),
+            );
+            if (pointer) batch.set(hash, pointer);
+          } catch (error) {
+            retry.add(hash);
+            if (!transport.abort.signal.aborted)
+              console.warn('PDF index sync:', error);
+          }
+        }
+        if (!batch.size) continue;
+        for (const hash of batch.keys()) retry.add(hash);
+        await this.onWorkspace(link, async () => {
+          if (ready()) {
+            await link.session.publishPdfIndexes(batch);
+            for (const hash of batch.keys()) retry.delete(hash);
+          }
+          return undefined;
+        });
+      }
+    } finally {
+      for (const hash of retry) link.pendingIndexes.add(hash);
+      transport.publishingIndexes = false;
+      if (ready() && link.config.pendingReindexes?.length) {
+        link.config.pendingReindexes = link.config.pendingReindexes.filter(
+          (hash) => link.pendingIndexes.has(hash),
+        );
+        this.persistConfig(link);
+      }
+    }
   }
 
   private ensureBillingPoll(link: ActiveLink) {
@@ -1613,6 +1696,13 @@ export class SyncService {
       }
       this.status(link, 'ready');
       this.downloadAttachments(link, transport);
+      if (link.session.canPush) {
+        for (const hash of link.session.pdfHashes()) {
+          if (link.session.meta.pdfIndexes.get(hash) == null)
+            link.pendingIndexes.add(hash);
+        }
+        void this.publishIndexes(link, transport).catch(console.warn);
+      }
     } else if (state.status === 'fenced-update-required') {
       const wasFenced = link.config.updateRequired;
       link.config.updateRequired = true;

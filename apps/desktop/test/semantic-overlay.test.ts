@@ -11,7 +11,7 @@ import {
   resolveBibItems,
   resolveFootnote,
   type TextSpan,
-} from '../src/renderer/src/components/pdf/semantic-overlay';
+} from '@ziegel/shared/semantic-overlay';
 
 import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
 

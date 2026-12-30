@@ -10,13 +10,21 @@
   import { flushSync, onMount, untrack } from 'svelte';
   import {
     type HighlightColor,
+    type HighlightRect,
+    type NoscoBBox,
+    type NoscoBibItem,
     highlightsInReadingOrder,
     type PdfHighlightAnchor,
+    pdfPageLabel,
+    resolveBibItems,
+    resolveFootnote,
+    type SemanticPdfIndex,
     type SourceAttachment,
     type SourceHighlight,
     type SourceItem,
   } from '@ziegel/shared';
   import {
+    ArrowLeft,
     ChevronDown,
     ChevronUp,
     Copy,
@@ -49,6 +57,11 @@
     rotate,
   } from './geometry';
   import { pdfSource } from './pdf-ranges';
+  import { type CalloutTarget, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveFigureOrTable } from '@ziegel/shared/semantic-overlay';
+  import type { WorkspaceReferenceMatch } from '../src/workspace/referenceMatch';
+  import { decodePdfIndex, referenceAtPoint } from './pdf-index';
+  import { readHostBlob } from './webview-rpc';
+
   import {
     extractDomSelection,
     extractRangeSelection,
@@ -61,6 +74,10 @@
   import FreehandHighlighterIcon from './FreehandHighlighterIcon.svelte';
   import type { Mode } from './Page.svelte';
   import Page from './Page.svelte';
+  import ReferencePopup, {
+    type ActiveReferencePopup,
+    type ReferenceAnchor,
+  } from './ReferencePopup.svelte';
   import Swatches from './Swatches.svelte';
   import TextHighlightIcon from './TextHighlightIcon.svelte';
   import Tool from './Tool.svelte';
@@ -69,6 +86,7 @@
     workspaceId: string;
     source: SourceItem;
     attachment: SourceAttachment;
+    indexBlob?: string;
     writable: boolean;
     initialPosition?: { page: number; at: number; fraction?: number };
     user?: { id: string; name?: string };
@@ -77,6 +95,11 @@
     onPosition: (hash: string, page: number, fraction?: number) => void;
     onPageLabels: (hash: string, labels: string[] | null) => void;
     onHighlight: (h: SourceHighlight, remove?: boolean) => void;
+    onOpenSource?: (sourceId: string) => void;
+    onOpenExternal?: (url: string) => void;
+    onMatchReferences?: (
+      candidates: NoscoBibItem[],
+    ) => Promise<(WorkspaceReferenceMatch | null)[]>;
     onFail: (error: unknown) => void;
   }
 
@@ -98,6 +121,7 @@
     workspaceId,
     source,
     attachment,
+    indexBlob,
     writable,
     initialPosition,
     user,
@@ -106,6 +130,9 @@
     onPosition,
     onPageLabels,
     onHighlight,
+    onOpenSource,
+    onOpenExternal,
+    onMatchReferences,
     onFail,
   }: Props = $props();
 
@@ -132,6 +159,27 @@
   let hits = $state.raw<number[]>([]);
   let searching = $state.raw(false);
   let outline = $state.raw<{ title: string; page: number }[]>([]);
+  let pageLabels = $state.raw<string[] | null>(null);
+  let referenceIndex = $state.raw<SemanticPdfIndex | null>(null);
+  let activePopup = $state.raw<ActiveReferencePopup | null>(null);
+  let targetPulse = $state.raw<{
+    page: number;
+    rect: HighlightRect;
+    nonce: number;
+  } | null>(null);
+  let jumpHistory = $state.raw<
+    Array<{ page: number; scrollTop: number; scrollLeft: number }>
+  >([]);
+  let readerEl = $state.raw<HTMLElement | null>(null);
+  let readerWidth = $state(0);
+  let readerHeight = $state(0);
+  const pageReferenceTargets = new Map<number, CalloutTarget[]>();
+  let popupSeq = 0;
+  let pulseSeq = 0;
+  let pulseTimer: ReturnType<typeof setTimeout> | undefined;
+  let popupOpenedScrollTop = 0;
+  let popupOpenedScrollLeft = 0;
+  let closedOnDownTargetId: string | null = null;
 
   // Native DOM text selection (finger long-press / select mode).
   let quote = $state.raw<SelectionExtract | undefined>(undefined);
@@ -231,6 +279,164 @@
     return () => window.removeEventListener('ziegel-highlight-failed', onHighlightFailed);
   });
 
+  const labelForPage = (n: number) =>
+    pdfPageLabel(n, pageLabels ?? attachment.pageLabels);
+
+  function closeReferencePopup() {
+    popupSeq++;
+    activePopup = null;
+  }
+
+  function onPointerDownOutside() {
+    // Only suppress reopening on the same gesture that dismissed the popup.
+    closedOnDownTargetId = activePopup?.target.id ?? null;
+    if (activePopup) closeReferencePopup();
+  }
+
+  $effect(() => {
+    const blob = indexBlob;
+    const doc = pdf;
+    referenceIndex = null;
+    closeReferencePopup();
+    if (!doc || !blob) return;
+    const abort = new AbortController();
+    const pdfHash = hash;
+    void readHostBlob(wsId, blob, abort.signal, 'nosco')
+      .then((bytes) => decodePdfIndex(bytes, pdfHash, abort.signal))
+      .then((index) => {
+        if (!abort.signal.aborted && index.document.physical_page_count === doc.numPages)
+          referenceIndex = index;
+      })
+      .catch(() => {
+        // The PDF remains usable offline or when the index is incompatible.
+      });
+    return () => abort.abort();
+  });
+
+  function toReaderAnchor(domRect: DOMRect): ReferenceAnchor {
+    const bounds = readerEl?.getBoundingClientRect();
+    const ox = bounds?.left ?? 0;
+    const oy = bounds?.top ?? 0;
+    return {
+      left: domRect.left - ox,
+      right: domRect.right - ox,
+      top: domRect.top - oy,
+      bottom: domRect.bottom - oy,
+    };
+  }
+
+  function openReferencePopup(
+    target: CalloutTarget,
+    anchorDomRect: DOMRect,
+  ) {
+    const doc = referenceIndex?.document;
+    if (!doc || !pdf || pinching) return;
+    if (closedOnDownTargetId === target.id) {
+      closedOnDownTargetId = null;
+      return;
+    }
+    closedOnDownTargetId = null;
+    clearQuoteNow();
+    panel = '';
+    const seq = ++popupSeq;
+    const anchor = toReaderAnchor(anchorDomRect);
+    popupOpenedScrollTop = scroll?.scrollTop ?? 0;
+    popupOpenedScrollLeft = scroll?.scrollLeft ?? 0;
+
+    const references = resolveBibItems(target.callout, doc);
+    const visual = resolveFigureOrTable(target.callout, doc)?.item;
+    const footnote = resolveFootnote(target.callout, doc);
+    const bbox = visual?.bboxes?.[0];
+    activePopup = {
+      target,
+      anchor,
+      references,
+      matches: [],
+      snippet: footnote?.text || visual?.caption || visual?.content || undefined,
+      destination: bbox ?? (footnote?.page ? { page: footnote.page } : undefined),
+      crop: bbox
+        ? pdf.getPage(bbox.page).then((page) => renderBBoxCropToPng(page, bbox, 'paper'))
+        : undefined,
+    };
+    if (references.length && onMatchReferences) {
+      void onMatchReferences(references).then((matches) => {
+        if (seq === popupSeq && activePopup) activePopup = { ...activePopup, matches };
+      }).catch(() => {});
+    }
+  }
+
+  function recordJumpOrigin() {
+    if (!scroll) return;
+    const next = {
+      page: current,
+      scrollTop: scroll.scrollTop,
+      scrollLeft: scroll.scrollLeft,
+    };
+    const prev = jumpHistory.at(-1);
+    if (
+      prev &&
+      prev.page === next.page &&
+      Math.abs(prev.scrollTop - next.scrollTop) < 16
+    ) {
+      return;
+    }
+    jumpHistory = [...jumpHistory.slice(-19), next];
+  }
+
+  async function jumpToDestination(destination: NoscoBBox | { page: number }) {
+    if (!pdf) return;
+    const seq = popupSeq;
+    const page = await pdf.getPage(destination.page).catch(() => undefined);
+    if (!page || seq !== popupSeq) return;
+    const [x0, y0, x1, y1] = page.view;
+    const pulseRect = 'x' in destination
+      ? noscoBBoxToNormalizedRect(destination, [x0, y0, x1, y1], page.rotate)
+      : undefined;
+    const dest = { page: destination.page, ...pulseRect };
+    recordJumpOrigin();
+    closeReferencePopup();
+    const clampedPage = clamp(dest.page, 1, pdf?.numPages ?? 1);
+    const node = stack?.children[clampedPage - 1] as HTMLElement | undefined;
+    if (node && scroll) {
+      const yFrac = clamp(dest.y ?? 0);
+      const offset = Math.max(
+        0,
+        node.offsetTop + node.offsetHeight * yFrac - scroll.clientHeight * 0.25,
+      );
+      scroll.scrollTop = offset;
+      if (dest.x !== undefined && scroll.scrollWidth > scroll.clientWidth) {
+        scroll.scrollLeft = Math.max(
+          0,
+          node.offsetLeft + node.offsetWidth * dest.x - scroll.clientWidth * 0.25,
+        );
+      }
+    }
+    const nonce = ++pulseSeq;
+    targetPulse = {
+      page: clampedPage,
+      rect: pulseRect ?? {
+        x: 0.04,
+        y: clamp((dest.y ?? 0.08) - 0.008),
+        width: 0.92,
+        height: 0.045,
+      },
+      nonce,
+    };
+    clearTimeout(pulseTimer);
+    pulseTimer = setTimeout(() => {
+      if (targetPulse?.nonce === nonce) targetPulse = null;
+    }, 1850);
+  }
+
+  function jumpBack() {
+    const entry = jumpHistory.at(-1);
+    if (!entry || !scroll) return;
+    closeReferencePopup();
+    jumpHistory = jumpHistory.slice(0, -1);
+    scroll.scrollTop = entry.scrollTop;
+    scroll.scrollLeft = entry.scrollLeft;
+  }
+
   const go = (page: number, fraction = 0) => {
     const clampedPage = clamp(page, 1, pdf?.numPages ?? 1);
     const node = stack?.children[clampedPage - 1] as HTMLElement | undefined;
@@ -285,6 +491,7 @@
   function setZoomCentered(nextZoom: number, viewportX?: number, viewportY?: number) {
     const target = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
     if (Math.abs(target - zoom) < 0.001) return;
+    closeReferencePopup();
     const el = scroll;
     const vx = viewportX ?? (el ? el.clientWidth / 2 : 0);
     const vy = viewportY ?? (el ? el.clientHeight / 2 : 0);
@@ -348,6 +555,12 @@
       failure = '';
       pdf = undefined;
       pages = new Map();
+      pageReferenceTargets.clear();
+      pageLabels = null;
+      jumpHistory = [];
+      closeReferencePopup();
+      targetPulse = null;
+      clearTimeout(pulseTimer);
       pageAccessOrder = [];
       visible = new Set();
       outline = [];
@@ -376,7 +589,10 @@
       void doc
         .getPageLabels()
         .then((labels) => {
-          if (!abort.signal.aborted) onPageLabels(hash, labels);
+          if (!abort.signal.aborted) {
+            pageLabels = labels;
+            onPageLabels(hash, labels);
+          }
         })
         .catch(() => {});
       void readOutline(doc).catch(() => {});
@@ -396,7 +612,10 @@
       if (!abort.signal.aborted) outline = result;
     }
     void open().catch(fail);
-    return dispose;
+    return () => {
+      clearTimeout(pulseTimer);
+      dispose();
+    };
   });
 
   // Track viewport width without jumping scroll on minor layout changes.
@@ -590,6 +809,13 @@
     }
     const onScroll = () => {
       if (pinching) return;
+      if (
+        activePopup &&
+        (Math.abs(el.scrollTop - popupOpenedScrollTop) > 4 ||
+          Math.abs(el.scrollLeft - popupOpenedScrollLeft) > 4)
+      ) {
+        closeReferencePopup();
+      }
       const list = stack;
       if (!list || !list.children.length) return;
       let lo = 0,
@@ -748,6 +974,7 @@
       const midY = (a.clientY + b.clientY) / 2 - rect.top;
 
       if (!activePinch) {
+        closeReferencePopup();
         const anchor = captureZoomAnchor(midX, midY);
         if (!anchor) return;
         const node = content.children[anchor.page - 1] as HTMLElement | undefined;
@@ -959,8 +1186,9 @@
       if (!edgeRaf) edgeRaf = requestAnimationFrame(autoScrollEdge);
     }
 
-    function tapExistingHighlight(clientX: number, clientY: number) {
+    function tapReferenceOrHighlight(event: PointerEvent) {
       if (!el) return;
+      const { clientX, clientY } = event;
       for (const surface of el.querySelectorAll<HTMLElement>('.surface')) {
         const rect = surface.getBoundingClientRect();
         if (
@@ -974,6 +1202,14 @@
         const pageNum = Number(surface.parentElement?.dataset.page);
         const rot = Number(surface.dataset.rotation) || 0;
         if (!pageNum) return;
+
+        const targets = pageReferenceTargets.get(pageNum);
+        const refHit = targets && referenceAtPoint(event, rect, targets);
+        if (refHit) {
+          openReferencePopup(refHit.target, refHit.anchor);
+          return;
+        }
+
         const p = rotate(
           {
             x: clamp((clientX - rect.left) / rect.width),
@@ -1006,7 +1242,7 @@
         livePreview = null;
       } else {
         livePreview = null;
-        if (!wasDrag) tapExistingHighlight(e.clientX, e.clientY);
+        if (!wasDrag) tapReferenceOrHighlight(e);
       }
     }
 
@@ -1144,6 +1380,7 @@
 
   function chooseMode(next: Mode) {
     if (mode !== next) {
+      closeReferencePopup();
       previousMode = mode;
       mode = next;
     }
@@ -1171,6 +1408,7 @@
   });
 
   function toggle(name: string) {
+    closeReferencePopup();
     panel = panel === name ? '' : name;
   }
 
@@ -1179,14 +1417,19 @@
       if (e.defaultPrevented || (e.target as HTMLElement).closest('input,textarea,.note')) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
         e.preventDefault();
+        closeReferencePopup();
         panel = 'Search';
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'z' && writable) {
         e.preventDefault();
         history(!e.shiftKey);
       }
-      if (e.key === 'Escape' && (panel || quote)) {
+      if (e.key === 'Escape' && (activePopup || panel || quote)) {
         e.stopImmediatePropagation();
+        if (activePopup) {
+          closeReferencePopup();
+          return;
+        }
         panel = '';
         window.getSelection()?.removeAllRanges();
         quote = undefined;
@@ -1197,7 +1440,12 @@
   });
 </script>
 
-<section class="reader">
+<section
+  class="reader"
+  bind:this={readerEl}
+  bind:clientWidth={readerWidth}
+  bind:clientHeight={readerHeight}
+>
   <div class="bar row topbar">
     <Tool
       label="Outline and annotations"
@@ -1212,6 +1460,13 @@
       onclick={() => toggle('Search')}
     />
     <span class="sep" aria-hidden="true"></span>
+    {#if jumpHistory.length}
+      <Tool
+        label={`Jump back to p. ${labelForPage(jumpHistory[jumpHistory.length - 1].page)}`}
+        icon={ArrowLeft}
+        onclick={jumpBack}
+      />
+    {/if}
     <button type="button" class="pill tabular" onclick={() => toggle('Page')}>
       {current} / {pdf?.numPages ?? '…'}
     </button>
@@ -1384,6 +1639,14 @@
                 select={(h, erase) => (erase ? change(h, true) : annotate(h))}
                 query={query.trim()}
                 {focus}
+                {referenceIndex}
+                activeReferenceId={activePopup?.target.page === n ? activePopup.target.id : undefined}
+                targetPulse={targetPulse?.page === n ? { rect: targetPulse.rect, nonce: targetPulse.nonce } : undefined}
+                onTapReference={openReferencePopup}
+                onTargetsChange={(pageNum, targets) => {
+                  if (targets.length) pageReferenceTargets.set(pageNum, targets);
+                  else pageReferenceTargets.delete(pageNum);
+                }}
               />
             {/if}
           </div>
@@ -1391,6 +1654,22 @@
       {/if}
     </div>
   </div>
+
+  <ReferencePopup
+    popup={activePopup}
+    containerWidth={readerWidth}
+    containerHeight={readerHeight}
+    {theme}
+    {labelForPage}
+    onJump={jumpToDestination}
+    onOpenSource={(sourceId) => {
+      closeReferencePopup();
+      onOpenSource?.(sourceId);
+    }}
+    onOpenExternal={(url) => onOpenExternal?.(url)}
+    onClose={closeReferencePopup}
+    {onPointerDownOutside}
+  />
 
   {#if writable && quote}
     <div

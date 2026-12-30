@@ -32,7 +32,7 @@
   import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, observeNear, pdfHighlightRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { createPdfReferences } from './pdf-references.svelte';
   import { pdfSelectionGeometry, pdfSelectionRange, selectPdfText } from './pdf-text-selection';
-  import { type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect } from './semantic-overlay';
+  import { type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect } from '@ziegel/shared/semantic-overlay';
 
   interface Props {
     source: SourceItem;

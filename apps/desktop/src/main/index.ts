@@ -563,6 +563,8 @@ if (!app.requestSingleInstanceLock()) {
         workspaces,
         nosco,
         (event) => {
+          if (event.index?.engine === 'nosco')
+            sync.pdfIndexed(event.workspaceId, event.index.sha256);
           mainWindow?.webContents.send(PDF_INDEX_UPDATED, event);
         },
       );

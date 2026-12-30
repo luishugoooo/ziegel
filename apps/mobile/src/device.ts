@@ -76,10 +76,7 @@ async function request<T>(
 }
 function blobFile(hash: string, pin: boolean, kind: BlobKind = 'pdf') {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid attachment.');
-  return new File(
-    pin ? Paths.document : Paths.cache,
-    `${hash}.${kind === 'png' ? 'png' : 'pdf'}`,
-  );
+  return new File(pin ? Paths.document : Paths.cache, `${hash}.${kind}`);
 }
 function openBlob(hash: string, kind: BlobKind) {
   const local = blobFile(hash, true, kind);

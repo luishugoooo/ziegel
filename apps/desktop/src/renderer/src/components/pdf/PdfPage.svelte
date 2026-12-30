@@ -24,7 +24,7 @@
     strokesBoundingRect,
   } from './pdf-model';
 
-  import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, locateSnippetRects, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
+  import { buildResolvedCalloutTargets, type CalloutTarget, hitTestCalloutTargets, locateSnippetRects } from '@ziegel/shared/semantic-overlay';
 
   interface Props {
     page: PDFPageProxy;
@@ -114,18 +114,13 @@
     const compute = () => {
       if (cancelled || !container.isConnected) return;
       const userRotation = untrack(() => rotation);
-      const matched = buildPageCalloutTargets(
+      const matched = buildResolvedCalloutTargets(
         index,
         page.pageNumber,
-        [page.view[0], page.view[1], page.view[2], page.view[3]],
+        page.view,
         page.rotate,
         container,
         userRotation,
-      ).filter(
-        ({ callout }) =>
-          resolveBibItems(callout, index.document).length > 0 ||
-          Boolean(resolveFigureOrTable(callout, index.document)) ||
-          Boolean(resolveFootnote(callout, index.document)),
       );
       if (cancelled) return;
       cached = { index, page, targets: matched };

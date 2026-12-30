@@ -24,6 +24,7 @@ export interface DiskSyncConfig {
   updateRequired?: boolean;
   pausedReason?: string;
   lastGitHead?: string | null;
+  pendingReindexes?: string[];
 }
 
 type Frontiers = ReturnType<

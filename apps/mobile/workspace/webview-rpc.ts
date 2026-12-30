@@ -98,8 +98,8 @@ export async function readHostBlob(
   workspaceId: string,
   hash: string,
   signal: AbortSignal,
-  kind: 'pdf' | 'png' = 'png',
-): Promise<Uint8Array> {
+  kind: 'pdf' | 'png' | 'nosco' = 'png',
+): Promise<Uint8Array<ArrayBuffer>> {
   const chunkSize = 256 * 1024;
   const size = await callHostRpc<number>(
     'ensure',
@@ -109,6 +109,8 @@ export async function readHostBlob(
     kind,
   );
   signal.throwIfAborted();
+  if (kind === 'nosco' && size > 32 * 1024 * 1024)
+    throw new Error('PDF index too large.');
   const data = new Uint8Array(size);
   for (let offset = 0; offset < size; ) {
     signal.throwIfAborted();
