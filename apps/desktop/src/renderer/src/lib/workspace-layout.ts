@@ -260,6 +260,7 @@ export type OpenTabTarget = 'focused' | 'sibling' | PaneId;
 
 export interface OpenTabOptions {
   target?: OpenTabTarget;
+  index?: number;
   preview?: boolean;
   fromPaneId?: PaneId;
   focus?: boolean;

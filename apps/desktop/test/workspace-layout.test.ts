@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { TabHandles } from '../src/renderer/src/lib/stores/layout.svelte';
+import {
+  LayoutStore,
+  TabHandles,
+} from '../src/renderer/src/lib/stores/layout.svelte';
 import {
   collectFailedTabFlushes,
   computePaneWidths,
@@ -573,4 +576,73 @@ test('collectFailedTabFlushes marks tabs whose flush returns false or rejects as
   expect(
     hasUnsavedTabChanges([{ instanceId: 'ok-tab', dirty: true }], new Set()),
   ).toBe(true);
+});
+
+// Bun loads the store without Svelte's rune transform.
+function createLayout() {
+  const identity = (value: unknown) => value;
+  Object.assign(globalThis, { $state: identity, $derived: identity });
+  try {
+    return new LayoutStore({} as ConstructorParameters<typeof LayoutStore>[0]);
+  } finally {
+    Reflect.deleteProperty(globalThis, '$state');
+    Reflect.deleteProperty(globalThis, '$derived');
+  }
+}
+
+test('reopens closed tabs in reverse order with fresh instances at their old positions', async () => {
+  const layout = createLayout();
+  const pane = layout.focusedPane;
+  const first = layout.openTab({ kind: 'library' });
+  const second = layout.openTab({ kind: 'note', notePath: 'a.md' });
+  const third = layout.openTab({ kind: 'graph' });
+  const oldInstance = layout.activeTab?.instanceId;
+  await layout.closeTabsToRight(pane.id, first);
+  layout.reopenClosedTab();
+  expect(layout.activeTab?.id).toBe(third);
+  expect(layout.activeTab?.instanceId).not.toBe(oldInstance);
+  layout.reopenClosedTab();
+  expect(layout.activeTab?.id).toBe(second);
+  expect(pane.tabs.map((tab) => tab.id)).toEqual([first, second, third]);
+  layout.flushPersistLayout();
+});
+
+test('skips manually reopened tabs, tracks renames and clears history on reset', async () => {
+  const layout = createLayout();
+  layout.openTab({ kind: 'library' });
+  layout.openTab({ kind: 'note', notePath: 'a.md' });
+  await layout.closeActiveOrPane();
+  layout.remapNotePath('a.md', 'b.md');
+  layout.openTab({ kind: 'graph' });
+  await layout.closeActiveOrPane();
+  layout.openTab({ kind: 'graph' });
+  layout.reopenClosedTab();
+  expect(layout.activeTab?.id).toBe('note:b.md');
+  expect(layout.allTabs).toHaveLength(3);
+  await layout.closeActiveOrPane();
+  layout.reset(null, true);
+  layout.reopenClosedTab();
+  expect(layout.allTabs).toHaveLength(0);
+});
+
+test('skips deleted notes and restores tabs from a closed split into the focused pane', async () => {
+  const layout = createLayout();
+  const firstPane = layout.focusedPaneId;
+  layout.openTab({ kind: 'library' });
+  const split = layout.splitRight(firstPane, { focus: false });
+  if (!split) throw new Error('Expected split pane');
+  layout.openTab({ kind: 'graph' }, { target: split, focus: false });
+  layout.openTab(
+    { kind: 'note', notePath: 'notes/a.md' },
+    { target: split, focus: false },
+  );
+  await layout.closePane(split);
+  const snapshot = makeWorkspaceSnapshot();
+  layout.closeRemovedTabs(snapshot, { ...snapshot, notes: [] });
+  layout.reopenClosedTab();
+  expect(layout.focusedPaneId).toBe(firstPane);
+  expect(layout.activeTab?.id).toBe('graph');
+  layout.reopenClosedTab();
+  expect(layout.allTabs.map((tab) => tab.id)).toEqual(['library', 'graph']);
+  layout.flushPersistLayout();
 });
