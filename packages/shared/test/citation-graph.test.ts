@@ -964,3 +964,111 @@ test('buildPaperCitationGraph constructs a Connected-Papers net with prior, citi
     ),
   ).toBe(true);
 });
+
+test('buildPaperCitationGraph keeps enrichedAt paper-scoped and preserves related quota under heavy workspace links', () => {
+  const center = makeSource({
+    id: 'src-center',
+    title: 'Center Paper',
+    year: '2023',
+    openAlexId: 'W1',
+  });
+  const wsPriors = Array.from({ length: 12 }, (_, i) =>
+    makeSource({
+      id: `ws-prior-${i}`,
+      title: `Workspace Prior ${i}`,
+      year: '2019',
+      openAlexId: `W10${i}`,
+    }),
+  );
+  const cache = createEmptyEnrichmentCache();
+  cache.lastEnrichedAt = '2026-01-01T00:00:00Z';
+  cache.works.W1 = {
+    openAlexId: 'W1',
+    title: 'Center Paper',
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
+    year: '2023',
+    referencedWorkIds: [
+      ...wsPriors.map((s) => s.openAlexId as string),
+      ...Array.from({ length: 15 }, (_, i) => `W20${i}`),
+    ],
+    relatedWorkIds: Array.from({ length: 12 }, (_, i) => `W40${i}`),
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  for (const s of wsPriors) {
+    const id = s.openAlexId as string;
+    cache.works[id] = {
+      openAlexId: id,
+      title: s.title,
+      authors: [],
+      year: '2019',
+      citedByCount: 50,
+      referencedWorkIds: [],
+      fetchedAt: '2026-01-01T00:00:00Z',
+    };
+  }
+  for (let i = 0; i < 15; i++) {
+    cache.works[`W20${i}`] = {
+      openAlexId: `W20${i}`,
+      title: `External Prior ${i}`,
+      authors: [],
+      year: '2018',
+      citedByCount: 80,
+      referencedWorkIds: [],
+      fetchedAt: '2026-01-01T00:00:00Z',
+    };
+    cache.works[`W30${i}`] = {
+      openAlexId: `W30${i}`,
+      title: `External Citing ${i}`,
+      authors: [],
+      year: '2025',
+      citedByCount: 40,
+      referencedWorkIds: ['W1'],
+      fetchedAt: '2026-01-01T00:00:00Z',
+    };
+  }
+  for (let i = 0; i < 12; i++) {
+    cache.works[`W40${i}`] = {
+      openAlexId: `W40${i}`,
+      title: `Related Paper ${i}`,
+      authors: [],
+      year: '2022',
+      citedByCount: 60,
+      referencedWorkIds: ['W100', 'W101'],
+      fetchedAt: '2026-01-01T00:00:00Z',
+    };
+  }
+
+  // Without a paperNet entry, enrichedAt should not inherit workspace lastEnrichedAt.
+  const beforeNet = buildPaperCitationGraph(
+    'src-center',
+    [center, ...wsPriors],
+    {},
+    cache,
+  );
+  expect(beforeNet?.netBuilt).toBe(false);
+  expect(beforeNet?.enrichedAt).toBeUndefined();
+
+  // With a full paperNet, related works must still receive balanced representation.
+  cache.paperNets = {
+    W1: {
+      seedOpenAlexId: 'W1',
+      citingIds: Array.from({ length: 15 }, (_, i) => `W30${i}`),
+      relatedIds: Array.from({ length: 12 }, (_, i) => `W40${i}`),
+      truncated: false,
+      fetchedAt: '2026-02-01T00:00:00Z',
+    },
+  };
+  const afterNet = buildPaperCitationGraph(
+    'src-center',
+    [center, ...wsPriors],
+    {},
+    cache,
+  );
+  if (!afterNet) throw new Error('expected graph');
+  expect(afterNet.netBuilt).toBe(true);
+  expect(afterNet.enrichedAt).toBe('2026-02-01T00:00:00Z');
+  const relatedNodes = afterNet.nodes.filter(
+    (n) => n.kind === 'external' && n.role === 'related',
+  );
+  expect(relatedNodes.length).toBeGreaterThanOrEqual(9);
+});

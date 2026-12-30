@@ -206,7 +206,10 @@ class Workbench {
           ...this.semantic.paperEnrichmentStatus,
           [event.sourceId]: event,
         };
-        if (event.state === 'idle') {
+        if (
+          event.state === 'idle' &&
+          this.semantic.isPaperGraphOpen(event.sourceId)
+        ) {
           void this.semantic.refreshPaperCitationGraph(event.sourceId);
         }
         return;

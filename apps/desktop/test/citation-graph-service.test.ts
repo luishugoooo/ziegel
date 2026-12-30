@@ -13,6 +13,7 @@ import { WorkspaceIndexService } from '../src/main/workspace-index-service';
 import { WorkspaceManager } from '../src/main/workspace-manager';
 import {
   hitTestLayoutNode,
+  paperYearFill,
   screenToWorld,
 } from '../src/renderer/src/components/graph/graph-canvas';
 import {
@@ -853,6 +854,75 @@ test('standalone single-paper citation net builds without full Nosco, pins cente
     getPaperCitationGraph: 'ziegel:nosco:getPaperCitationGraph',
     enrichPaperCitationGraph: 'ziegel:nosco:enrichPaperCitationGraph',
   });
+
+  // Empty/invalid years resolve to the same neutral midpoint as undefined.
+  expect(paperYearFill('', [2015, 2025], false)).toBe(
+    paperYearFill(undefined, [2015, 2025], false),
+  );
+  expect(paperYearFill('   ', [2015, 2025], true)).toBe(
+    paperYearFill(undefined, [2015, 2025], true),
+  );
+  expect(paperYearFill('', [2015, 2025], false)).not.toBe(
+    paperYearFill('2015', [2015, 2025], false),
+  );
+
+  // Deleting a source cancels its in-flight paper enrichment job without leaking workspace enrichedAt.
+  const added = await workspaces.addSource({
+    title: 'Transient Paper',
+    doi: '10.1000/transient',
+    year: '2024',
+  });
+  let releaseAbort!: () => void;
+  let fetchStarted!: () => void;
+  const startedPromise = new Promise<void>((resolve) => {
+    fetchStarted = resolve;
+  });
+  const abortingFetch = Object.assign(
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      fetchStarted();
+      return await new Promise<Response>((_resolve, reject) => {
+        const onAbort = () => {
+          releaseAbort();
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (init?.signal?.aborted) onAbort();
+        else init?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+    { preconnect: fetch.preconnect },
+  );
+  const abortedPromise = new Promise<void>((resolve) => {
+    releaseAbort = resolve;
+  });
+  const cancelStatuses: Array<{
+    sourceId?: string;
+    state: string;
+    enrichedAt?: string;
+  }> = [];
+  const cancelService = new CitationEnrichmentService({
+    workspaces,
+    nosco,
+    workspaceIndex,
+    fetchImpl: abortingFetch,
+    onStatusUpdated: (ev) => cancelStatuses.push(ev),
+  });
+  const inFlight = cancelService.enrichPaperNet(added.id);
+  await startedPromise;
+  await workspaces.deleteSource(added.id);
+  await abortedPromise;
+  const finalStatus = await inFlight;
+  expect(finalStatus.state).toBe('idle');
+  expect(finalStatus.sourceId).toBe(added.id);
+  expect(finalStatus.enrichedAt).toBeUndefined();
+  expect(
+    cancelStatuses.some(
+      (ev) =>
+        ev.sourceId === added.id &&
+        ev.state === 'idle' &&
+        ev.enrichedAt === undefined,
+    ),
+  ).toBe(true);
+  cancelService.dispose();
 
   void snapshot;
   enrichment.dispose();

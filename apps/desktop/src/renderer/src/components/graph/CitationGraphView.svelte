@@ -97,7 +97,7 @@
   const positionsById = new Map<string, { x: number; y: number }>();
   let lastNetKey = '';
 
-  let draggingNode = $state(false);
+  let dragging = $state(false);
   let pointerGesture: {
     pointerId: number;
     nodeId: string | null;
@@ -467,15 +467,30 @@
     }
   });
 
-  // Reset per-source view state if sourceId changes on a reused component.
+  // Reset per-source view state only if sourceId changes on a reused component.
+  let prevSourceId = untrack(() => sourceId);
   $effect(() => {
-    void sourceId;
+    if (sourceId === prevSourceId) return;
+    prevSourceId = sourceId;
     positionsById.clear();
     lastNetKey = '';
     selectedId = null;
     hoveredId = null;
     paperRoleFilter = 'all';
+    paperSizeMode = 'citations';
+    searchQuery = '';
+    listOpen = false;
+    awaitingPromotedId = null;
+    promotedId = null;
     cameraMode = 'overview';
+  });
+
+  // Reset paper role filter if the currently chosen bucket disappears.
+  $effect(() => {
+    if (!singlePaper || paperRoleFilter === 'all') return;
+    if (paperRoleCount <= 1 || !availablePaperRoles[paperRoleFilter]) {
+      paperRoleFilter = 'all';
+    }
   });
 
   // Frame camera automatically when in overview/centered or focus mode.
@@ -687,6 +702,7 @@
     if (!gesture.moved && Math.hypot(dx, dy) <= 2) return;
     cameraMode = 'manual';
     gesture.moved = true;
+    dragging = true;
     gesture.x = event.clientX;
     gesture.y = event.clientY;
 
@@ -700,7 +716,6 @@
     }
     const node = activeNodeById.get(gesture.nodeId);
     if (!node) return;
-    draggingNode = true;
     node.x += dx / camera.scale;
     node.y += dy / camera.scale;
     positionsById.set(node.id, { x: node.x, y: node.y });
@@ -723,7 +738,7 @@
       }
     }
     pointerGesture = null;
-    draggingNode = false;
+    dragging = false;
   }
 
   function handleWheel(event: WheelEvent) {
@@ -804,16 +819,19 @@
   }
 
   function nodeRoleLabel(node: VisualCitationNode): string {
-    if (singlePaper && selectedPaperEntry) {
-      const status = node.kind === 'workspace' ? 'In workspace' : 'External';
-      const labels: Record<PaperNodeRelation, string> = {
-        center: 'Pinned paper',
-        prior: 'Prior work',
-        derivative: 'Citing work',
-        both: 'Prior & citing work',
-        related: 'Related work',
-      };
-      return `${labels[selectedPaperEntry.relation]} · ${status}`;
+    if (singlePaper) {
+      const entry = paperLayout.nodeById.get(node.id);
+      if (entry) {
+        const status = node.kind === 'workspace' ? 'In workspace' : 'External';
+        const labels: Record<PaperNodeRelation, string> = {
+          center: 'Pinned paper',
+          prior: 'Prior work',
+          derivative: 'Citing work',
+          both: 'Prior & citing work',
+          related: 'Related work',
+        };
+        return `${labels[entry.relation]} · ${status}`;
+      }
     }
     if (node.kind === 'workspace') {
       if (node.hasNoscoIndex) return 'In workspace · Indexed';
@@ -953,7 +971,11 @@
           onclick={() => {
             if (sourceId) {
               void workbench.semantic.enrichPaperCitationGraph(sourceId, {
-                force: Boolean(paperGraph?.netBuilt && !enrichmentError),
+                force:
+                  !enrichmentError &&
+                  Boolean(
+                    paperGraph?.netBuilt || enrichmentStatus?.state === 'idle',
+                  ),
                 quiet: true,
               });
             } else {
@@ -1062,7 +1084,7 @@
           aria-label={singlePaper ? 'Single-paper citation graph canvas' : 'Citation graph canvas'}
           class={cn(
             'block h-full w-full touch-none select-none',
-            draggingNode ? 'cursor-grabbing' : hoveredId ? 'cursor-pointer' : 'cursor-grab',
+            dragging ? 'cursor-grabbing' : hoveredId ? 'cursor-pointer' : 'cursor-grab',
           )}
           onpointerdown={handlePointerDown}
           onpointermove={handlePointerMove}
