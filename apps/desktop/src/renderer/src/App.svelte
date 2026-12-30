@@ -2,11 +2,11 @@
   import { sourceAttachment } from '@ziegel/shared';
   import {readerId as attachmentTabId} from './lib/workspace-layout';
   import { savePreferences } from './lib/storage';
-  import { modals, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
+  import { modals, newCollection, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
   import NoteDestinationDialog from './components/notes/NoteDestinationDialog.svelte';
   import ConfirmPromptDialog from './components/layout/ConfirmPromptDialog.svelte';
   import { Tooltip } from 'bits-ui';
-  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, LayoutTemplate, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
+  import { BookDown, BookOpen, BookPlus, CircleCheck, Cloud, Columns2, Copy, Download, Eye, FileCode2, FileUp, FolderOpen, FolderPlus, History, Info, LayoutTemplate, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Search, Settings, Share2, SpellCheck, Table2, Users, X } from 'lucide-svelte';
   import { onMount, tick, untrack } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -387,55 +387,118 @@
   );
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.workspace.snapshot ? [
-      { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
-      { label: 'New blank Typst file', icon: FileCode2, action: () => newDocument('typst') },
-      { label: 'New Typst file from template', icon: LayoutTemplate, action: () => openTypstTemplate('') },
-      { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
-      { label: 'Copy from another workspace…', icon: Copy, action: () => openAddSource('workspace') },
-      ...(activeSource && workbench.sources.canMarkSourceRead ? [{
-        label: workbench.sources.isSourceRead(activeSource) ? 'Mark source as unread' : 'Mark source as read',
-        icon: CircleCheck,
-        action: () => void workbench.sources.setSourceRead(activeSource.id, !workbench.sources.isSourceRead(activeSource)),
-      }] : []),
-      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('Shift', 'B'), action: toggleSidebar },
-      { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.layout.splitRight() },
-      ...(workbench.layout.panes.length > 1 ? [
-        { label: 'Focus next pane', icon: Columns2, action: () => workbench.layout.focusAdjacentPane(1) },
-        { label: 'Focus previous pane', icon: Columns2, action: () => workbench.layout.focusAdjacentPane(-1) },
-        { label: 'Equalize pane widths', icon: Columns2, action: () => workbench.layout.equalizePanes() },
-        { label: 'Close pane', icon: Columns2, action: () => workbench.layout.closePane(workbench.layout.focusedPaneId) },
+      { label: 'New note', keywords: 'create markdown document write', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
+      { label: 'New blank Typst file', keywords: 'create typ manuscript paper', icon: FileCode2, action: () => newDocument('typst') },
+      { label: 'New Typst file from template', keywords: 'create typ manuscript paper starter', icon: LayoutTemplate, action: () => openTypstTemplate('') },
+      { label: 'Add source', keywords: 'paper doi arxiv isbn url bibtex citation reference lookup', icon: Plus, action: () => openAddSource('identifier') },
+      { label: 'Import PDF or EPUB…', keywords: 'attach file upload document source', icon: FileUp, action: importFiles },
+      { label: 'Copy from another workspace…', keywords: 'transfer import sources', icon: Copy, action: () => openAddSource('workspace') },
+      { label: 'New source collection', keywords: 'folder group organize library', icon: FolderPlus, action: () => newCollection({ kind: 'sources' }) },
+      { label: 'New note collection', keywords: 'folder group organize notes', icon: FolderPlus, action: () => newCollection({ kind: 'notes' }) },
+      ...(activeSource ? [
+        {
+          label: 'Create note from source…',
+          keywords: 'highlights summary reading notes',
+          icon: BookPlus,
+          action: () => modals.createNoteFromSource(activeSource.id),
+        },
+        ...(activeTab?.kind === 'reader' ? [{
+          label: 'Inspect source metadata',
+          keywords: 'edit details bibtex citekey authors tags info',
+          icon: Info,
+          action: () => workbench.layout.openTab({ kind: 'source', sourceId: activeSource.id }),
+        }] : []),
+        ...(activeTab?.kind === 'source' && activeSource.attachments.length ? [{
+          label: 'Open source reader',
+          keywords: 'pdf epub read document',
+          icon: BookOpen,
+          action: () => workbench.sources.openSource(activeSource),
+        }] : []),
+        ...(workbench.sources.canMarkSourceRead ? [{
+          label: workbench.sources.isSourceRead(activeSource) ? 'Mark source as unread' : 'Mark source as read',
+          keywords: 'reading status toggle',
+          icon: CircleCheck,
+          action: () => void workbench.sources.setSourceRead(activeSource.id, !workbench.sources.isSourceRead(activeSource)),
+        }] : []),
       ] : []),
-      { label: 'Open library table', icon: Library, action: () => workbench.layout.openTab({ kind: 'library' }) },
-      ...(workbench.semantic.noscoFullAvailable ? [{ label: 'Open citation graph', icon: Share2, action: () => workbench.layout.openTab({ kind: 'graph' }) }] : []),
+      { label: 'Toggle sidebar', keywords: 'panel navigation hide show left', icon: PanelLeft, shortcut: formatShortcut('Shift', 'B'), action: toggleSidebar },
+      { label: 'Split right', keywords: 'pane column side by side view', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.layout.splitRight() },
+      ...(workbench.layout.panes.length > 1 ? [
+        { label: 'Focus next pane', keywords: 'switch split right', icon: Columns2, action: () => workbench.layout.focusAdjacentPane(1) },
+        { label: 'Focus previous pane', keywords: 'switch split left', icon: Columns2, action: () => workbench.layout.focusAdjacentPane(-1) },
+        { label: 'Equalize pane widths', keywords: 'balance reset split size', icon: Columns2, action: () => workbench.layout.equalizePanes() },
+        { label: 'Close pane', keywords: 'remove split column', icon: Columns2, action: () => workbench.layout.closePane(workbench.layout.focusedPaneId) },
+      ] : []),
+      ...(activeTab ? [
+        ...(activeTab.kind === 'reader' || activeTab.kind === 'note' || activeTab.kind === 'typst' ? [{
+          label: 'Find in current tab',
+          keywords: 'search document text page',
+          icon: Search,
+          shortcut: formatShortcut('F'),
+          action: () => { workbench.layout.openTabFind(); },
+        }] : []),
+        {
+          label: 'Close tab',
+          keywords: 'dismiss current view',
+          icon: X,
+          shortcut: formatShortcut('W'),
+          action: () => workbench.layout.closeActiveOrPane(),
+        },
+      ] : []),
+      { label: 'Open library table', keywords: 'sources papers references bibliography filter', icon: Library, action: () => workbench.layout.openTab({ kind: 'library' }) },
+      ...(workbench.semantic.noscoFullAvailable ? [{ label: 'Open citation graph', keywords: 'network references map papers visual', icon: Share2, action: () => workbench.layout.openTab({ kind: 'graph' }) }] : []),
       ...(activeTab?.kind === 'note' ? [{
         label: 'Insert 2×2 table',
         keywords: '2x2 markdown grid',
         icon: Table2,
         action: () => { workbench.layout.insertTabTable(); },
       }] : []),
-      ...(activeTab?.kind === 'typst' ? [{
-        label: 'Format Typst document', icon: FileCode2,
-        action: () => { if (activeTab?.kind === 'typst') workbench.typst.requestTypstFormat(activeTab.filePath); },
+      ...(activeTab?.kind === 'typst' ? [
+        {
+          label: 'Open Typst preview',
+          keywords: 'live pdf render view side',
+          icon: Eye,
+          shortcut: formatShortcut('Shift', 'V'),
+          action: () => { if (activeTab?.kind === 'typst') workbench.typst.openTypstPreview(activeTab.filePath); },
+        },
+        {
+          label: 'Format Typst document',
+          keywords: 'pretty indent style clean',
+          icon: FileCode2,
+          action: () => { if (activeTab?.kind === 'typst') workbench.typst.requestTypstFormat(activeTab.filePath); },
+        },
+      ] : []),
+      ...(activeTab?.kind === 'typst-preview' ? [{
+        label: 'Reveal Typst source',
+        keywords: 'editor code jump',
+        icon: FileCode2,
+        shortcut: formatShortcut('Shift', 'V'),
+        action: () => { if (activeTab?.kind === 'typst-preview') workbench.typst.revealTypstSource(activeTab.filePath); },
       }] : []),
       ...(workbench.syncStatus.remoteWorkspaceId && (activeTab?.kind === 'note' || activeTab?.kind === 'typst') ? [{
-        label: 'File history…', icon: History,
+        label: 'File history…',
+        keywords: 'revisions versions restore sync',
+        icon: History,
         action: () => {
           if (activeTab?.kind === 'note') void openFileHistory(activeTab.notePath);
           else if (activeTab?.kind === 'typst') void openFileHistory(activeTab.filePath);
         },
       }] : []),
-      { label: 'Export Typst PDF', icon: Download, action: exportTypst },
-      { label: 'Share / Sync workspace…', icon: Users, action: openSyncShare },
+      { label: 'Export Typst PDF', keywords: 'compile build render print document', icon: Download, action: exportTypst },
+      { label: 'Share / Sync workspace…', keywords: 'cloud collaborate invite members', icon: Users, action: openSyncShare },
       ...(workbench.syncStatus.state === 'paused'
-        ? [{ label: 'Resume sync', icon: RefreshCw, action: () => void workbench.workspace.run(() => window.ziegel.sync.resumePaused()) }]
+        ? [{ label: 'Resume sync', keywords: 'cloud unpause', icon: RefreshCw, action: () => void workbench.workspace.run(() => window.ziegel.sync.resumePaused()) }]
         : []),
-      { label: 'Close workspace', icon: LogOut, action: () => void workbench.workspace.closeWorkspace() },
+      { label: 'Reveal workspace folder', keywords: 'finder explorer show files disk', icon: FolderOpen, action: () => void workbench.workspace.run(() => window.ziegel.shell.revealWorkspace()) },
+      { label: 'Close workspace', keywords: 'exit leave project', icon: LogOut, action: () => void workbench.workspace.closeWorkspace() },
     ] : []),
-    { label: 'Import from Zotero…', icon: BookDown, action: () => openZoteroImport() },
-    { label: 'Join synced workspace…', icon: Cloud, action: openSyncJoin },
-    { label: spellcheck.enabled ? 'Disable proofreading' : 'Enable proofreading', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
-    { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
-    { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { modals.show('settings'); } },
+    { label: 'New workspace…', keywords: 'create project folder', icon: FolderPlus, action: newWorkspace },
+    { label: 'Open workspace…', keywords: 'switch folder project', icon: FolderOpen, action: openWorkspace },
+    { label: 'Import from Zotero…', keywords: 'library migrate references papers', icon: BookDown, action: () => openZoteroImport() },
+    { label: 'Join synced workspace…', keywords: 'cloud invite token collaborate', icon: Cloud, action: openSyncJoin },
+    { label: spellcheck.enabled ? 'Disable proofreading' : 'Enable proofreading', keywords: 'spellcheck spelling grammar language', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
+    { label: 'Toggle theme', keywords: 'dark light mode appearance color', icon: Moon, action: () => theme.toggle() },
+    { label: 'Settings', keywords: 'preferences options config account', icon: Settings, shortcut: formatShortcut(','), action: () => { modals.show('settings'); } },
   ]);
 
   function resolveShortcut(
@@ -475,8 +538,13 @@
       }
       return;
     }
-    if (modals.surface === 'palette' && key === 'p')
-      return () => { modals.setOpen('palette', false); };
+    if (modals.surface === 'palette' && key === 'p') {
+      const targetQuickOpen = !input.shiftKey;
+      return () => {
+        if (quickOpen !== targetQuickOpen) quickOpen = targetQuickOpen;
+        else modals.setOpen('palette', false);
+      };
+    }
     if (modals.isOpen()) return;
     if (!input.shiftKey && key === ',') return () => { modals.show('settings'); };
     if (setupPhase !== 'done') return;
@@ -677,6 +745,7 @@
     bind:open={() => modals.surface === 'source', (open) => modals.setOpen('source', open)}
     initialMode={modals.addMode}
     initialCollection={modals.sourceCollection}
+    initialIdentifier={modals.initialIdentifier}
     openZoteroImport={() => {
       modals.setOpen('source', false);
       openZoteroImport('current-workspace');

@@ -10,19 +10,39 @@
 </script>
 
 <script lang="ts">
-  import type { SearchHit } from "@ziegel/shared";
+  import type { SearchHit, SourceItem } from "@ziegel/shared";
   import { Command } from "bits-ui";
   import {
     BookOpen,
     Cloud,
     FileCode2,
     FolderOpen,
+    Highlighter,
     NotebookText,
+    Plus,
     Search,
     X,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
-  import { authorYear } from "../../lib/sources";
+  import {
+    loadPaletteRecents,
+    mergeAndDiversifyHits,
+    paletteZoneKeys,
+    paletteZoneNames,
+    paletteZonePrompts,
+    paletteZones,
+    parsePaletteQuery,
+    planCompoundPassageSearch,
+    recordPaletteRecent,
+    scoreCommand,
+    scoreNote,
+    scoreSource,
+    scoreTypstFile,
+    scoreWorkspace,
+    type PaletteZoneKey,
+  } from "../../lib/command-palette";
+  import { authorYear, collectionPath } from "../../lib/sources";
+  import { openAddSource } from "../../lib/stores/modals.svelte";
   import { workbench } from "../../lib/stores/workbench.svelte";
   import SourceIcon from "../sources/SourceIcon.svelte";
   import Dialog from "../ui/Dialog.svelte";
@@ -37,59 +57,72 @@
     quickOpen?: boolean;
     commands: PaletteCommand[];
   } = $props();
+
   let snapshot = $derived(workbench.workspace.snapshot);
   let workspaceId = $derived(snapshot?.workspace.meta.id);
+  let collections = $derived(snapshot?.workspace.collections ?? []);
+  let noteCollections = $derived(snapshot?.workspace.noteCollections ?? []);
+  let allSources = $derived(snapshot?.workspace.sources ?? []);
+  let allNotes = $derived(snapshot?.notes ?? []);
+  let allTypstFiles = $derived(snapshot?.typstFiles ?? []);
+
   let search = $state("");
   let selectedValue = $state("");
   let pointerSelectionDisabled = $state(true);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
-  let trimmed = $derived(search.trim());
-  let actionsOnly = $derived(search.trimStart().startsWith(">"));
+  let recentKeys = $state.raw<string[]>([]);
 
-  const zones = {
-    abs: "abstract",
-    body: "body",
-    cap: "caption",
-    ref: "reference",
-    note: "note",
-  } satisfies Record<string, SearchHit["zone"]>;
-  type ZonePrefix = keyof typeof zones;
-  const zoneKeys: ZonePrefix[] = ["abs", "body", "cap", "ref", "note"];
-  const zonePrompts: Record<ZonePrefix, string> = {
-    abs: "abstracts",
-    body: "body text",
-    cap: "captions",
-    ref: "references",
-    note: "notes",
-  };
-  const zoneNames: Record<SearchHit["zone"], string> = {
-    abstract: "Abstract",
-    body: "Body",
-    caption: "Caption",
-    reference: "Reference",
-    highlight: "Highlight",
-    note: "Note",
-  };
-
-  let prefix = $derived(
-    trimmed.match(/^(abs|body|cap|ref|note):/i)?.[1]?.toLowerCase() as
-      | ZonePrefix
-      | undefined,
-  );
-  let prefixQuery = $derived(
-    prefix ? trimmed.slice(prefix.length + 1).trim() : trimmed,
-  );
+  let parsed = $derived(parsePaletteQuery(search));
+  let trimmed = $derived(parsed.trimmed);
+  let actionsOnly = $derived(parsed.mode === "commands");
+  let activeZones = $derived(parsed.zones);
+  let primaryZone = $derived(parsed.primaryZone);
+  let hasZoneFilter = $derived(activeZones.length > 0);
   let emptyQuery = $derived(
     actionsOnly
-      ? search.trimStart().slice(1).trim()
-      : prefixQuery,
+      ? parsed.text
+      : parsed.atScope
+        ? parsed.atScope.passageQuery
+        : parsed.text,
   );
-  let searchScope = $derived({ workspaceId, prefix });
+
+  let compoundPlan = $derived(
+    open && !quickOpen && workspaceId
+      ? planCompoundPassageSearch(allSources, parsed)
+      : null,
+  );
+  let fullTextQuery = $derived(
+    parsed.atScope ? parsed.atScope.passageQuery : parsed.text,
+  );
   let searchEnabled = $derived(
-    open && !quickOpen && !actionsOnly && !!workspaceId && trimmed.length >= 2 && !!prefixQuery,
+    open &&
+      !quickOpen &&
+      !actionsOnly &&
+      !parsed.identifier &&
+      !!workspaceId &&
+      ((fullTextQuery.length >= 2 &&
+        (parsed.mode !== "sources" || Boolean(compoundPlan))) ||
+        Boolean(compoundPlan)),
   );
-  let hits = $state.raw<{ scope: typeof searchScope; items: SearchHit[] }>();
+  let searchScopeKey = $derived(
+    searchEnabled
+      ? JSON.stringify({
+          workspaceId,
+          zones: activeZones,
+          query: fullTextQuery,
+          compound: compoundPlan,
+        })
+      : "",
+  );
+
+  interface MergedHit {
+    hit: SearchHit;
+    paletteScore: number;
+    scoped: boolean;
+  }
+
+  let hits = $state.raw<{ scopeKey: string; items: MergedHit[] }>();
   let searching = $state(false);
   let inputSettled = $state(false);
   let noMatchQuery = $state("");
@@ -103,89 +136,398 @@
 
   const MAX_SOURCES = 40;
   const MAX_FILES = 30;
-  let words = $derived(
-    (actionsOnly ? search.trimStart().slice(1) : search)
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean),
-  );
+  const MAX_RECENT = 6;
 
-  function matches(words: string[], text: string) {
-    const haystack = text.toLowerCase();
-    return words.every((word) => haystack.includes(word));
+  interface PaletteRow {
+    value: string;
+    label: string;
+    title?: string;
+    meta?: string;
+    metaTone?: "muted" | "warning";
+    tabularMeta?: boolean;
+    shortcut?: string;
+    snippet?: string;
+    icon?: typeof Check;
+    source?: SourceItem;
+    disabled?: boolean;
+    score: number;
+    usageKey?: string;
+    onSelect: (sibling: boolean) => void;
   }
 
-  let filteredCommands = $derived(
-    (quickOpen && !actionsOnly) || prefix
-      ? []
-      : commands.filter((item) =>
-          matches(
-            words,
-            item.keywords ? `${item.label} ${item.keywords}` : item.label,
-          ),
-        ),
-  );
-  let workspaces = $derived(
-    quickOpen || actionsOnly || prefix
-      ? []
-      : workbench.workspace.recentWorkspaces.filter(
-          (entry) =>
-            entry.id !== workspaceId &&
-            matches(words, `${entry.name} ${entry.path}`),
-        ),
-  );
-  let remoteWorkspaces = $derived(
-    quickOpen || actionsOnly || prefix
-      ? []
-      : workbench.remoteWorkspaces.filter((entry) =>
-          matches(words, `${entry.name} synced cloud`),
-        ),
-  );
-  let sources = $derived(
-    actionsOnly || prefix
-      ? []
-      : (snapshot?.workspace.sources ?? []).filter((source) =>
-          matches(
-            words,
-            `${source.title} ${source.citekey} ${authorYear(source)}`,
-          ),
-        ),
-  );
-  let visibleSources = $derived(sources.slice(0, MAX_SOURCES));
-  let notes = $derived(
-    actionsOnly || prefix
-      ? []
-      : (snapshot?.notes ?? [])
-          .filter((note) => matches(words, `${note.title} ${note.path}`))
-          .slice(0, MAX_FILES),
-  );
-  let typstFiles = $derived(
-    actionsOnly || prefix
-      ? []
-      : (snapshot?.typstFiles ?? [])
-          .filter((file) => matches(words, file.path))
-          .slice(0, MAX_FILES),
-  );
-  let hitGroups = $derived.by(() => {
-    const results = searchEnabled && hits?.scope === searchScope ? hits.items : [];
-    return [
-      { label: "In PDFs", items: results.filter((hit) => hit.zone !== "note"), icon: BookOpen },
-      { label: "In notes", items: results.filter((hit) => hit.zone === "note"), icon: NotebookText },
-    ];
+  interface PaletteGroup {
+    id: string;
+    heading?: string;
+    items: PaletteRow[];
+    footerNote?: string;
+    score: number;
+    order: number;
+  }
+
+  let openTabKeys = $derived.by(() => {
+    const keys = new Set<string>();
+    for (const tab of workbench.layout.allTabs) {
+      if (tab.kind === "reader" || tab.kind === "source") {
+        keys.add(`source:${tab.sourceId}`);
+      } else if (tab.kind === "note") {
+        keys.add(`note:${tab.notePath}`);
+      } else if (tab.kind === "typst" || tab.kind === "typst-preview") {
+        keys.add(`typst:${tab.filePath}`);
+      }
+    }
+    return keys;
   });
-  let selectableValues = $derived([
-    ...filteredCommands.map((item) => `cmd:${item.label}`),
-    ...workspaces.map((entry) => `workspace:${entry.id}`),
-    ...remoteWorkspaces
-      .filter((entry) => entry.syncAvailability !== "billing_paused")
-      .map((entry) => `remote-workspace:${entry.id}`),
-    ...visibleSources.map((source) => `source:${source.id}`),
-    ...notes.map((note) => `note:${note.path}`),
-    ...typstFiles.map((file) => `typst:${file.path}`),
-    ...hitGroups.flatMap((group) => group.items.map((hit) => `hit:${hit.id}`)),
-  ]);
-  let hasResults = $derived(selectableValues.length > 0 || remoteWorkspaces.length > 0);
+
+  let recentRank = $derived(new Map(recentKeys.map((key, idx) => [key, idx])));
+
+  function recencyBoost(key: string): number {
+    const idx = recentRank.get(key);
+    return (idx !== undefined ? Math.max(1, 6 - idx * 0.5) : 0) + (openTabKeys.has(key) ? 4 : 0);
+  }
+
+  function openHit(hit: SearchHit, sibling: boolean) {
+    const target = sibling ? ({ target: "sibling" } as const) : {};
+    if (hit.notePath && hit.highlightId) {
+      workbench.openNoteAtHighlight(
+        hit.notePath,
+        hit.highlightId,
+        0,
+        sibling ? "sibling" : undefined,
+      );
+    } else if (hit.notePath) {
+      workbench.layout.openTab(
+        { kind: "note", notePath: hit.notePath },
+        { preview: true, ...target },
+      );
+    } else if (hit.sourceId) {
+      const source = snapshot?.workspace.sources.find(({ id }) => id === hit.sourceId);
+      if (source?.attachments.length) {
+        workbench.jumpToLocation(
+          source.id,
+          {
+            attachmentSha256: hit.attachmentSha256,
+            page: hit.page ?? 1,
+            bboxes: hit.bboxes,
+            snippet: hit.snippet,
+            highlightId: hit.highlightId,
+          },
+          { preview: true, ...target },
+        );
+      } else if (source) {
+        workbench.sources.openSource(source, { preview: true, ...target });
+      }
+    }
+  }
+
+  function hitLocation(hit: SearchHit) {
+    const section = hit.section?.trim() || paletteZoneNames[hit.zone];
+    return [section, hit.page ? `p. ${hit.page}` : ""].filter(Boolean).join(" · ");
+  }
+
+  function toCommandRow(item: PaletteCommand, score: number): PaletteRow {
+    const value = `cmd:${item.label}`;
+    return {
+      value,
+      usageKey: value,
+      label: item.label,
+      shortcut: item.shortcut,
+      icon: item.icon,
+      score,
+      onSelect: () => item.action(),
+    };
+  }
+
+  function toSourceRow(source: SourceItem, score: number): PaletteRow {
+    const value = `source:${source.id}`;
+    return {
+      value,
+      usageKey: value,
+      label: source.title,
+      meta: authorYear(source) || undefined,
+      tabularMeta: true,
+      source,
+      score,
+      onSelect: (sibling) =>
+        workbench.sources.openSource(source, sibling ? { target: "sibling" } : {}),
+    };
+  }
+
+  function toNoteRow(note: (typeof allNotes)[number], score: number): PaletteRow {
+    const value = `note:${note.path}`;
+    const colId = note.collectionIds[0];
+    return {
+      value,
+      usageKey: value,
+      label: note.title,
+      meta: colId ? collectionPath(noteCollections, colId) || undefined : undefined,
+      icon: NotebookText,
+      score,
+      onSelect: (sibling) =>
+        workbench.layout.openTab(
+          { kind: "note", notePath: note.path },
+          sibling ? { target: "sibling" } : {},
+        ),
+    };
+  }
+
+  function toTypstRow(file: (typeof allTypstFiles)[number], score: number): PaletteRow {
+    const value = `typst:${file.path}`;
+    return {
+      value,
+      usageKey: value,
+      label: file.path.slice("typst/".length),
+      icon: FileCode2,
+      score,
+      onSelect: (sibling) =>
+        workbench.layout.openTab(
+          { kind: "typst", filePath: file.path },
+          sibling ? { target: "sibling" } : {},
+        ),
+    };
+  }
+
+  let groups = $derived.by<PaletteGroup[]>(() => {
+    const result: PaletteGroup[] = [];
+    const shownRecent = new Set<string>();
+
+    // Empty query: surface open tabs & MRU items first.
+    if (!trimmed) {
+      const byKey = new Map<string, PaletteRow>();
+      if (!quickOpen) {
+        for (const item of commands) byKey.set(`cmd:${item.label}`, toCommandRow(item, 0));
+      }
+      for (const source of allSources) byKey.set(`source:${source.id}`, toSourceRow(source, 0));
+      for (const note of allNotes) byKey.set(`note:${note.path}`, toNoteRow(note, 0));
+      for (const file of allTypstFiles) byKey.set(`typst:${file.path}`, toTypstRow(file, 0));
+
+      const activeTab = workbench.layout.activeTab;
+      const activeKey =
+        activeTab?.kind === "reader" || activeTab?.kind === "source"
+          ? `source:${activeTab.sourceId}`
+          : activeTab?.kind === "note"
+            ? `note:${activeTab.notePath}`
+            : activeTab?.kind === "typst" || activeTab?.kind === "typst-preview"
+              ? `typst:${activeTab.filePath}`
+              : undefined;
+
+      const recentRows: PaletteRow[] = [];
+      for (const key of [
+        ...recentKeys,
+        ...[...openTabKeys].filter((k) => k !== activeKey),
+        ...(activeKey ? [activeKey] : []),
+      ]) {
+        if (shownRecent.has(key)) continue;
+        const row = byKey.get(key);
+        if (!row) continue;
+        shownRecent.add(key);
+        recentRows.push(row);
+        if (recentRows.length >= MAX_RECENT) break;
+      }
+      if (recentRows.length) {
+        result.push({ id: "recent", heading: "Recent", items: recentRows, score: 0, order: 0 });
+      }
+    }
+
+    // Commands
+    if ((!quickOpen || actionsOnly) && !hasZoneFilter && parsed.mode !== "sources") {
+      const items = !trimmed || (actionsOnly && !parsed.terms.length)
+        ? commands
+            .filter((item) => !shownRecent.has(`cmd:${item.label}`))
+            .map((item) => toCommandRow(item, 0))
+        : commands
+            .flatMap((item) => {
+              const s = scoreCommand(item, parsed);
+              return s < 0 ? [] : [toCommandRow(item, s + recencyBoost(`cmd:${item.label}`))];
+            })
+            .sort((a, b) => b.score - a.score);
+      if (items.length) {
+        result.push({ id: "commands", heading: "Commands", items, score: items[0].score, order: 1 });
+      }
+    }
+
+    // Workspaces
+    if (!quickOpen && parsed.mode === "all" && !hasZoneFilter) {
+      const localRows = workbench.workspace.recentWorkspaces
+        .filter((entry) => entry.id !== workspaceId)
+        .flatMap((entry): PaletteRow[] => {
+          const s = trimmed ? scoreWorkspace(entry, parsed) : 0;
+          if (s < 0) return [];
+          const value = `workspace:${entry.id}`;
+          return [{
+            value,
+            usageKey: value,
+            label: entry.name,
+            title: entry.path,
+            meta: entry.managed ? undefined : entry.path,
+            icon: FolderOpen,
+            score: s + recencyBoost(value),
+            onSelect: () =>
+              void workbench.workspace.changeWorkspace(() =>
+                window.ziegel.workspaces.openRecent(entry.id),
+              ),
+          }];
+        });
+      const remoteRows = workbench.remoteWorkspaces.flatMap((entry): PaletteRow[] => {
+        const s = trimmed ? scoreWorkspace({ name: entry.name, path: "synced cloud" }, parsed) : 0;
+        if (s < 0) return [];
+        const paused = entry.syncAvailability === "billing_paused";
+        const value = `remote-workspace:${entry.id}`;
+        return [{
+          value,
+          usageKey: value,
+          label: entry.name,
+          meta: paused ? "Billing paused" : "Synced",
+          metaTone: paused ? "warning" : "muted",
+          icon: Cloud,
+          disabled: paused,
+          score: s + recencyBoost(value),
+          onSelect: () => {
+            if (!paused) void workbench.openRemoteWorkspace(entry.id);
+          },
+        }];
+      });
+      const items = trimmed
+        ? [...localRows, ...remoteRows].sort((a, b) => b.score - a.score)
+        : [...localRows, ...remoteRows];
+      if (items.length) {
+        result.push({ id: "workspaces", heading: "Workspaces", items, score: items[0].score, order: 5 });
+      }
+    }
+
+    // Sources
+    let matchedSourceCount = 0;
+    if (!actionsOnly && !hasZoneFilter) {
+      const sourceQuery = parsed.atScope ? parsePaletteQuery(`@${parsed.atScope.sourceQuery}`) : parsed;
+      const items = !trimmed
+        ? allSources
+            .filter((s) => !shownRecent.has(`source:${s.id}`))
+            .map((s) => toSourceRow(s, recencyBoost(`source:${s.id}`)))
+            .sort((a, b) => b.score - a.score)
+        : allSources
+            .flatMap((s) => {
+              const score = scoreSource(s, sourceQuery, collections);
+              return score < 0 ? [] : [toSourceRow(s, score + recencyBoost(`source:${s.id}`))];
+            })
+            .sort((a, b) => b.score - a.score);
+      matchedSourceCount = items.length;
+      if (items.length) {
+        result.push({
+          id: "sources",
+          heading: "Sources",
+          items: items.slice(0, MAX_SOURCES),
+          footerNote:
+            items.length > MAX_SOURCES
+              ? `Showing ${MAX_SOURCES} of ${items.length} matching sources — keep typing to narrow.`
+              : undefined,
+          score: items[0].score,
+          order: 2,
+        });
+      }
+    }
+
+    // Smart action: paste DOI / arXiv / ISBN / PMID / URL not in workspace → instant lookup
+    if (snapshot && !quickOpen && parsed.identifier && matchedSourceCount === 0) {
+      const id = parsed.identifier;
+      result.push({
+        id: "smart",
+        items: [{
+          value: `smart:add-id:${id.lookupInput}`,
+          label: `Add source from ${id.label}`,
+          meta: "Look up",
+          icon: Plus,
+          score: 200,
+          onSelect: () => openAddSource("identifier", "", id.lookupInput),
+        }],
+        score: 200,
+        order: 0,
+      });
+    }
+
+    // Notes
+    if (!actionsOnly && !hasZoneFilter && parsed.mode !== "sources") {
+      const items = !trimmed
+        ? allNotes
+            .filter((n) => !shownRecent.has(`note:${n.path}`))
+            .map((n) => toNoteRow(n, recencyBoost(`note:${n.path}`)))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, MAX_FILES)
+        : allNotes
+            .flatMap((n) => {
+              const s = scoreNote(n, parsed, noteCollections);
+              return s < 0 ? [] : [toNoteRow(n, s + recencyBoost(`note:${n.path}`))];
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, MAX_FILES);
+      if (items.length) {
+        result.push({ id: "notes", heading: "Notes", items, score: items[0].score, order: 3 });
+      }
+    }
+
+    // Typst files
+    if (!actionsOnly && !hasZoneFilter && parsed.mode !== "sources") {
+      const items = !trimmed
+        ? allTypstFiles
+            .filter((f) => !shownRecent.has(`typst:${f.path}`))
+            .map((f) => toTypstRow(f, recencyBoost(`typst:${f.path}`)))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, MAX_FILES)
+        : allTypstFiles
+            .flatMap((f) => {
+              const s = scoreTypstFile(f, parsed);
+              return s < 0 ? [] : [toTypstRow(f, s + recencyBoost(`typst:${f.path}`))];
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, MAX_FILES);
+      if (items.length) {
+        result.push({ id: "typst", heading: "Typst", items, score: items[0].score, order: 4 });
+      }
+    }
+
+    // Full-text hits (PDFs / Highlights / Notes)
+    const activeHits = searchEnabled && hits?.scopeKey === searchScopeKey ? hits.items : [];
+    const toHitRow = ({ hit, paletteScore }: MergedHit): PaletteRow => ({
+      value: `hit:${hit.id}`,
+      label: hit.title,
+      meta: hitLocation(hit) || undefined,
+      tabularMeta: true,
+      snippet: hit.snippet,
+      icon: hit.zone === "note" ? NotebookText : hit.zone === "highlight" ? Highlighter : BookOpen,
+      score: paletteScore,
+      onSelect: (sibling) => openHit(hit, sibling),
+    });
+    const pdfHitRows = activeHits.filter(({ hit }) => hit.zone !== "note").map(toHitRow);
+    const noteHitRows = activeHits.filter(({ hit }) => hit.zone === "note").map(toHitRow);
+    if (pdfHitRows.length) {
+      result.push({
+        id: "pdf-hits",
+        heading: primaryZone === "hl" ? "Highlights" : "In PDFs",
+        items: pdfHitRows,
+        score: pdfHitRows[0].score,
+        order: 6,
+      });
+    }
+    if (noteHitRows.length) {
+      result.push({
+        id: "note-hits",
+        heading: "In notes",
+        items: noteHitRows,
+        score: noteHitRows[0].score,
+        order: 7,
+      });
+    }
+
+    return trimmed
+      ? result.sort((a, b) => b.score - a.score || a.order - b.order)
+      : result.sort((a, b) => a.order - b.order);
+  });
+
+  let rowsByValue = $derived(
+    new Map(groups.flatMap((g) => g.items).map((row) => [row.value, row])),
+  );
+  let selectableValues = $derived(
+    groups.flatMap((g) => g.items.filter((row) => !row.disabled).map((row) => row.value)),
+  );
+  let hasResults = $derived(groups.some((g) => g.items.length > 0));
 
   $effect.pre(() => {
     if (open) {
@@ -196,7 +538,9 @@
       lastSearch = "";
       pointerSelectionDisabled = true;
       lastPointer = null;
+      const wsId = workspaceId;
       untrack(() => {
+        recentKeys = loadPaletteRecents(wsId);
         void workbench.refreshRemoteWorkspaces();
       });
     }
@@ -227,18 +571,35 @@
       searching = false;
       return;
     }
-    const scope = searchScope;
-    const query = prefixQuery;
-    const queryZones = scope.prefix ? [zones[scope.prefix]] : undefined;
+    const scopeKey = searchScopeKey;
+    const query = fullTextQuery;
+    const queryZones = activeZones.length
+      ? activeZones.map((key) => paletteZones[key])
+      : undefined;
+    const plan = compoundPlan;
     let live = true;
     searching = true;
     const timer = setTimeout(async () => {
-      const items = await window.ziegel.workspaces.search(query, queryZones).catch(() => []);
+      const [generalHits, scopedHits] = await Promise.all([
+        plan?.explicit || query.length < 2
+          ? Promise.resolve<SearchHit[]>([])
+          : window.ziegel.workspaces.search(query, queryZones).catch(() => []),
+        plan
+          ? window.ziegel.workspaces
+              .search(plan.query, queryZones, { sourceIds: plan.sourceIds })
+              .catch(() => [])
+          : Promise.resolve<SearchHit[]>([]),
+      ]);
       if (live) {
-        hits = { scope, items };
+        hits = {
+          scopeKey,
+          items: mergeAndDiversifyHits(generalHits, scopedHits, {
+            maxPerSource: plan?.explicit ? 0 : 3,
+          }),
+        };
         searching = false;
       }
-    }, 50);
+    }, 45);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -262,54 +623,26 @@
     }
   });
 
-  function hitLocation(hit: SearchHit) {
-    const section = hit.section?.trim() || zoneNames[hit.zone];
-    return [section, hit.page ? `p. ${hit.page}` : ""]
-      .filter(Boolean)
-      .join(" · ");
-  }
-
-  function openHit(hit: SearchHit) {
-    if (hit.notePath && hit.highlightId) {
-      workbench.openNoteAtHighlight(hit.notePath, hit.highlightId);
-    } else if (hit.notePath) {
-      workbench.layout.openTab(
-        { kind: "note", notePath: hit.notePath },
-        { preview: true },
-      );
-    } else if (hit.sourceId) {
-      const source = snapshot?.workspace.sources.find(
-        ({ id }) => id === hit.sourceId,
-      );
-      if (source?.attachments.length)
-        workbench.jumpToLocation(
-          source.id,
-          {
-            attachmentSha256: hit.attachmentSha256,
-            page: hit.page ?? 1,
-            bboxes: hit.bboxes,
-            snippet: hit.snippet,
-            highlightId: hit.highlightId,
-          },
-          { preview: true },
-        );
-      else if (source) workbench.sources.openSource(source, { preview: true });
-    }
-  }
-
-  function setPrefix(next?: ZonePrefix) {
+  function setZoneFilter(next?: PaletteZoneKey) {
     const stripped = search
       .trimStart()
-      .replace(/^(?:abs|body|cap|ref|note):\s*/i, "");
+      .replace(/(?:^|\s)(?:abs|abstract|body|cap|caption|ref|reference|hl|highlight|note):/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     search = next ? `${next}: ${stripped}` : stripped;
     inputEl?.focus();
   }
 
-  function togglePrefix(key: ZonePrefix) {
-    setPrefix(prefix === key ? undefined : key);
-  }
-
   function handleKeyDownCapture(event: KeyboardEvent) {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === "Enter") {
+      const row = rowsByValue.get(selectedValue);
+      if (row && !row.disabled) {
+        event.preventDefault();
+        event.stopPropagation();
+        void choose(row, true);
+        return;
+      }
+    }
     if (
       event.key === "ArrowDown" ||
       event.key === "ArrowUp" ||
@@ -341,7 +674,7 @@
     "min-w-0 [&+[data-command-group]]:mt-1.5 [&+[data-command-group]]:border-t [&+[data-command-group]]:border-border/60 [&+[data-command-group]]:pt-1.5";
   const headingClass =
     "px-2 pt-0.5 pb-1 text-2xs font-medium text-muted-foreground";
-  const row =
+  const rowClass =
     "group/row flex h-8 w-full min-w-0 cursor-default items-center gap-2.5 rounded-sm px-2 text-sm outline-none data-selected:bg-accent data-selected:text-accent-foreground";
   const iconClass =
     "shrink-0 text-muted-foreground group-data-selected/row:text-foreground/75";
@@ -351,10 +684,12 @@
     if (listEl) listEl.scrollTop = 0;
   });
 
-  async function choose(action: () => void) {
+  async function choose(item: PaletteRow, sibling = false) {
+    if (item.disabled) return;
+    if (item.usageKey) recordPaletteRecent(item.usageKey, workspaceId);
     open = false;
     await tick();
-    action();
+    item.onSelect(sibling);
   }
 </script>
 
@@ -420,231 +755,122 @@
           class="flex min-h-20 flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-muted-foreground"
           role="status"
         >
-          {#if prefix && !prefixQuery}
-            <span>Type to search in {zonePrompts[prefix]}…</span>
+          {#if primaryZone && !parsed.text}
+            <span>Type to search in {paletteZonePrompts[primaryZone]}…</span>
           {:else if emptyQuery}
             <span>{showNoMatches ? "No matches" : "Searching…"}</span>
-            {#if prefix}
+            {#if hasZoneFilter}
               <button
                 type="button"
                 tabindex={-1}
                 class="mt-0.5 text-2xs text-ziegel-link hover:underline"
                 onmousedown={(event) => event.preventDefault()}
-                onclick={() => setPrefix(undefined)}
+                onclick={() => setZoneFilter(undefined)}
               >
                 Search all zones
               </button>
             {/if}
           {:else}
             <span
-              >{quickOpen ? "No files in this workspace yet" : "No matches"}</span
+              >{quickOpen
+                ? "No files in this workspace yet"
+                : "No matches"}</span
             >
           {/if}
         </div>
       {/if}
 
-      {#if filteredCommands.length}
+      {#each groups as group (group.id)}
         <Command.Group class={groupClass}>
-          <Command.GroupHeading class={headingClass}
-            >Commands</Command.GroupHeading
-          >
-          {#each filteredCommands as item (item.label)}
-            <Command.Item
-              value={`cmd:${item.label}`}
-              class={row}
-              onSelect={() => void choose(item.action)}
-            >
-              <item.icon size={14} strokeWidth={1.75} class={iconClass} />
-              <span class="min-w-0 flex-1 truncate">{item.label}</span>
-              {#if item.shortcut}
-                <kbd
-                  class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground"
-                  >{item.shortcut}</kbd
-                >
-              {/if}
-            </Command.Item>
-          {/each}
-        </Command.Group>
-      {/if}
-
-      {#if workspaces.length || remoteWorkspaces.length}
-        <Command.Group class={groupClass}>
-          <Command.GroupHeading class={headingClass}
-            >Workspaces</Command.GroupHeading
-          >
-          {#each workspaces as entry (entry.id)}
-            <Command.Item
-              value={`workspace:${entry.id}`}
-              class={row}
-              onSelect={() =>
-                void choose(
-                  () =>
-                    void workbench.workspace.changeWorkspace(() =>
-                      window.ziegel.workspaces.openRecent(entry.id),
-                    ),
-                )}
-            >
-              <FolderOpen size={14} strokeWidth={1.75} class={iconClass} />
-              <span title={entry.path} class="min-w-0 flex-1 truncate">{entry.name}</span>
-              {#if !entry.managed}
-                <span
-                  title={entry.path}
-                  class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
-                  >{entry.path}</span
-                >
-              {/if}
-            </Command.Item>
-          {/each}
-          {#each remoteWorkspaces as entry (entry.id)}
-            {const billingPaused = $derived(entry.syncAvailability === 'billing_paused')}
-            <Command.Item
-              value={`remote-workspace:${entry.id}`}
-              disabled={billingPaused}
-              class={row}
-              onSelect={() => {
-                if (!billingPaused) {
-                  void choose(() => void workbench.openRemoteWorkspace(entry.id));
-                }
-              }}
-            >
-              <Cloud size={14} strokeWidth={1.75} class={iconClass} />
-              <span class="min-w-0 flex-1 truncate">{entry.name}</span>
-              <span
-                class="max-w-[42%] shrink-0 truncate text-2xs {billingPaused
-                  ? 'text-ziegel-warning'
-                  : 'text-muted-foreground'}"
-                >{billingPaused ? "Billing paused" : "Synced"}</span
-              >
-            </Command.Item>
-          {/each}
-        </Command.Group>
-      {/if}
-
-      {#if visibleSources.length}
-        <Command.Group class={groupClass}>
-          <Command.GroupHeading class={headingClass}
-            >Sources</Command.GroupHeading
-          >
-          {#each visibleSources as source (source.id)}
-            {const meta = $derived(authorYear(source))}
-            <Command.Item
-              value={`source:${source.id}`}
-              class={row}
-              onSelect={() => void choose(() => workbench.sources.openSource(source))}
-            >
-              <SourceIcon {source} size={14} strokeWidth={1.75} />
-              <span class="min-w-0 flex-1 truncate">{source.title}</span>
-              {#if meta}
-                <span
-                  class="max-w-[34%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums"
-                  >{meta}</span
-                >
-              {/if}
-            </Command.Item>
-          {/each}
-          {#if sources.length > MAX_SOURCES}
-            <div class="px-2 py-1 text-2xs text-muted-foreground">
-              Showing {MAX_SOURCES} of {sources.length} matching sources — keep typing
-              to narrow.
-            </div>
-          {/if}
-        </Command.Group>
-      {/if}
-
-      {#if notes.length}
-        <Command.Group class={groupClass}>
-          <Command.GroupHeading class={headingClass}>Notes</Command.GroupHeading
-          >
-          {#each notes as note (note.path)}
-            <Command.Item
-              value={`note:${note.path}`}
-              class={row}
-              onSelect={() =>
-                void choose(() =>
-                  workbench.layout.openTab({ kind: "note", notePath: note.path }),
-                )}
-            >
-              <NotebookText size={14} strokeWidth={1.75} class={iconClass} />
-              <span class="min-w-0 flex-1 truncate">{note.title}</span>
-            </Command.Item>
-          {/each}
-        </Command.Group>
-      {/if}
-
-      {#if typstFiles.length}
-        <Command.Group class={groupClass}>
-          <Command.GroupHeading class={headingClass}>Typst</Command.GroupHeading
-          >
-          {#each typstFiles as file (file.path)}
-            <Command.Item
-              value={`typst:${file.path}`}
-              class={row}
-              onSelect={() =>
-                void choose(() =>
-                  workbench.layout.openTab({ kind: "typst", filePath: file.path }),
-                )}
-            >
-              <FileCode2 size={14} strokeWidth={1.75} class={iconClass} />
-              <span class="min-w-0 flex-1 truncate"
-                >{file.path.slice("typst/".length)}</span
-              >
-            </Command.Item>
-          {/each}
-        </Command.Group>
-      {/if}
-
-      {#each hitGroups as group (group.label)}
-        {#if group.items.length}
-          <Command.Group class={groupClass}>
+          {#if group.heading}
             <Command.GroupHeading class={headingClass}
-              >{group.label}</Command.GroupHeading
+              >{group.heading}</Command.GroupHeading
             >
-            {#each group.items as hit (hit.id)}
-              {const location = $derived(hitLocation(hit))}
-              <Command.Item
-                value={`hit:${hit.id}`}
-                class={cn(row, "h-auto min-h-8 items-start py-1.5")}
-                onSelect={() => void choose(() => openHit(hit))}
-              >
-                <group.icon size={14} strokeWidth={1.75} class={cn(iconClass, "mt-0.5")} />
+          {/if}
+          {#each group.items as item (item.value)}
+            <Command.Item
+              value={item.value}
+              disabled={item.disabled}
+              class={item.snippet
+                ? cn(rowClass, "h-auto min-h-8 items-start py-1.5")
+                : rowClass}
+              onSelect={() => void choose(item)}
+            >
+              {#if item.source}
+                <SourceIcon source={item.source} size={14} strokeWidth={1.75} />
+              {:else if item.icon}
+                <item.icon
+                  size={14}
+                  strokeWidth={1.75}
+                  class={item.snippet ? cn(iconClass, "mt-0.5") : iconClass}
+                />
+              {/if}
+
+              {#if item.snippet}
                 <div class="min-w-0 flex-1">
                   <div class="flex min-w-0 items-baseline gap-2">
                     <span
                       class="min-w-0 flex-1 truncate font-medium text-foreground"
-                      >{hit.title}</span
+                      >{item.label}</span
                     >
-                    {#if location}
+                    {#if item.meta}
                       <span
                         class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums"
-                        >{location}</span
+                        >{item.meta}</span
                       >
                     {/if}
                   </div>
                   <div class="mt-0.5 truncate text-xs text-muted-foreground">
-                    {hit.snippet}
+                    {item.snippet}
                   </div>
                 </div>
-              </Command.Item>
-            {/each}
-          </Command.Group>
-        {/if}
+              {:else}
+                <span title={item.title} class="min-w-0 flex-1 truncate"
+                  >{item.label}</span
+                >
+                {#if item.shortcut}
+                  <kbd
+                    class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground"
+                    >{item.shortcut}</kbd
+                  >
+                {:else if item.meta}
+                  <span
+                    title={item.title}
+                    class={cn(
+                      "max-w-[42%] shrink-0 truncate text-2xs",
+                      item.metaTone === "warning"
+                        ? "text-ziegel-warning"
+                        : "text-muted-foreground",
+                      item.tabularMeta && "tabular-nums",
+                    )}>{item.meta}</span
+                  >
+                {/if}
+              {/if}
+            </Command.Item>
+          {/each}
+          {#if group.footerNote}
+            <div class="px-2 py-1 text-2xs text-muted-foreground">
+              {group.footerNote}
+            </div>
+          {/if}
+        </Command.Group>
       {/each}
     </Command.List>
 
     <div
       class="flex h-8 shrink-0 items-center justify-between gap-3 border-t bg-muted/30 px-3.5 text-2xs text-muted-foreground"
     >
-      {#if snapshot && !quickOpen && !actionsOnly}
-        <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+      {#if snapshot && !quickOpen && !actionsOnly && parsed.mode === "all"}
+        <div class="flex min-w-0 items-center gap-1 overflow-hidden">
           <span class="mr-0.5 shrink-0">Narrow</span>
-          {#each zoneKeys as key (key)}
-            {const active = $derived(prefix === key)}
+          {#each paletteZoneKeys as key (key)}
+            {const active = $derived(activeZones.includes(key))}
             <button
               type="button"
               tabindex={-1}
               aria-pressed={active}
               onmousedown={(event) => event.preventDefault()}
-              onclick={() => togglePrefix(key)}
+              onclick={() => setZoneFilter(primaryZone === key ? undefined : key)}
               class={cn(
                 "rounded-sm px-1.5 py-0.5 font-mono transition-colors duration-75 motion-reduce:transition-none",
                 active
@@ -662,7 +888,9 @@
             ? "Quick open"
             : actionsOnly
               ? "Commands"
-              : "Type > for commands"}</span
+              : parsed.mode === "sources"
+                ? "Sources"
+                : "Type > for commands"}</span
         >
       {/if}
       <div class="hidden shrink-0 items-center gap-2 sm:flex">

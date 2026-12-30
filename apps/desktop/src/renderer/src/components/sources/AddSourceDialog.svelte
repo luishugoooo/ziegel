@@ -30,11 +30,13 @@
     open = $bindable(false),
     initialMode = 'identifier',
     initialCollection = '',
+    initialIdentifier = '',
     openZoteroImport,
   }: {
     open?: boolean;
     initialMode?: AddMode;
     initialCollection?: string;
+    initialIdentifier?: string;
     openZoteroImport?: () => void;
   } = $props();
   let mode = $state('identifier');
@@ -140,7 +142,9 @@
       session++;
       mode = initialMode;
       collection = initialCollection;
-      identifier = referenceText = error = '';
+      const prefilled = initialMode === 'identifier' ? initialIdentifier.trim() : '';
+      identifier = prefilled;
+      referenceText = error = '';
       referenceFormat = 'bibtex';
       manualFormat = false;
       referenceFiles = [];
@@ -153,6 +157,9 @@
       preferredWorkspaceId = sourceQuery = '';
       includeHighlights = true;
       includeDuplicates = false;
+      if (prefilled) {
+        void perform(lookup);
+      }
     }
   });
 

@@ -7,6 +7,12 @@ import type {
 import { paragraphs, rootSections } from './reader-semantics.js';
 import type { SourceItem } from './types.js';
 
+export interface WorkspaceSearchOptions {
+  zones?: SearchHit['zone'][];
+  limit?: number;
+  sourceIds?: string[];
+}
+
 export interface SearchHit {
   attachmentSha256?: string;
   id: string;
@@ -199,16 +205,34 @@ export function normalizeSearchLimit(limit?: number): number {
   return Number.isFinite(limit) ? Math.trunc(limit) : Number.MAX_SAFE_INTEGER;
 }
 
+function isPrefixEligible(word: string, isLast: boolean): boolean {
+  return word.length >= 3 || (isLast && word.length >= 2);
+}
+
 function phraseIndex(
   tokens: ReturnType<typeof searchTokens>,
   words: readonly string[],
+  allowPrefix = false,
 ): number {
   if (words.length <= 1) return -1;
-  return tokens.findIndex(
-    ({ word }, index) =>
-      word === words[0] &&
-      words.every((part, offset) => tokens[index + offset]?.word === part),
-  );
+  return tokens.findIndex(({ word }, index) => {
+    const firstMatch =
+      word === words[0] ||
+      (allowPrefix &&
+        isPrefixEligible(words[0], false) &&
+        word.startsWith(words[0]));
+    if (!firstMatch) return false;
+    return words.every((part, offset) => {
+      const candidate = tokens[index + offset]?.word;
+      if (!candidate) return false;
+      if (candidate === part) return true;
+      return (
+        allowPrefix &&
+        isPrefixEligible(part, offset === words.length - 1) &&
+        candidate.startsWith(part)
+      );
+    });
+  });
 }
 
 export function searchSnippet(
@@ -219,22 +243,49 @@ export function searchSnippet(
   if (text.length <= SNIPPET_SIZE) return text;
   const tokens = searchTokens(text);
   if (!tokens.length) return centeredSnippet(text, 0, 0);
-  const phrase = phraseIndex(tokens, words);
+  const exactPhrase = phraseIndex(tokens, words, false);
+  const phrase =
+    exactPhrase >= 0 ? exactPhrase : phraseIndex(tokens, words, true);
   if (phrase >= 0) {
     const start = tokens[phrase].index;
     const end = tokens[phrase + words.length - 1];
     return centeredSnippet(text, start, end.index + end.length - start);
   }
+  const lastWord = words.at(-1);
   let anchor = tokens[0];
   let bestWeight = 0;
   for (const token of tokens) {
-    const weight = termWeights.get(token.word) ?? 0;
+    let weight = termWeights.get(token.word) ?? 0;
+    if (weight === 0) {
+      for (const [term, termWeight] of termWeights) {
+        if (
+          isPrefixEligible(term, term === lastWord) &&
+          token.word.startsWith(term)
+        ) {
+          weight = Math.max(weight, termWeight * 0.85);
+        }
+      }
+    }
     if (weight > bestWeight) {
       bestWeight = weight;
       anchor = token;
     }
   }
   return centeredSnippet(text, anchor.index, anchor.length);
+}
+
+function matchesSourceFilter(
+  chunkSourceId: string | undefined,
+  sourceIds: ReadonlySet<string>,
+): boolean {
+  if (!chunkSourceId) return false;
+  if (sourceIds.has(chunkSourceId)) return true;
+  const colon = chunkSourceId.lastIndexOf(':');
+  return (
+    colon > 0 &&
+    chunkSourceId.length - colon - 1 === 64 &&
+    sourceIds.has(chunkSourceId.slice(0, colon))
+  );
 }
 
 interface IndexedChunk {
@@ -250,7 +301,8 @@ interface Candidate {
   chunk: IndexedChunk;
   zoneWeight: number;
   weight: number;
-  count: number;
+  matchedCount: number;
+  exactCount: number;
 }
 
 interface RankedCandidate {
@@ -313,8 +365,34 @@ export class WorkspaceSearchIndex {
   >();
   private readonly chunks = new Map<number, IndexedChunk>();
   private readonly postings = new Map<string, Set<number>>();
+  private vocab: string[] | null = null;
   private nextChunk = 0;
   private nextUnit = 0;
+
+  private sortedVocab(): string[] {
+    if (!this.vocab) {
+      this.vocab = [...this.postings.keys()].sort();
+    }
+    return this.vocab;
+  }
+
+  private prefixVariants(prefix: string, maxVariants = 48): string[] {
+    const vocab = this.sortedVocab();
+    let lo = 0;
+    let hi = vocab.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (vocab[mid] < prefix) lo = mid + 1;
+      else hi = mid;
+    }
+    const variants: string[] = [];
+    for (let i = lo; i < vocab.length && variants.length < maxVariants; i++) {
+      const word = vocab[i];
+      if (!word.startsWith(prefix)) break;
+      if (word !== prefix) variants.push(word);
+    }
+    return variants;
+  }
 
   private sourceChunks(sourceId: string): SourceChunks {
     let chunks = this.sources.get(sourceId);
@@ -343,6 +421,7 @@ export class WorkspaceSearchIndex {
       if (!ids) {
         ids = new Set();
         this.postings.set(word, ids);
+        this.vocab = null;
       }
       ids.add(id);
     }
@@ -363,7 +442,10 @@ export class WorkspaceSearchIndex {
     this.chunks.delete(id);
     for (const word of chunk.words) {
       const ids = this.postings.get(word);
-      if (ids?.delete(id) && !ids.size) this.postings.delete(word);
+      if (ids?.delete(id) && !ids.size) {
+        this.postings.delete(word);
+        this.vocab = null;
+      }
     }
   }
 
@@ -525,14 +607,12 @@ export class WorkspaceSearchIndex {
     this.notes.clear();
     this.chunks.clear();
     this.postings.clear();
+    this.vocab = null;
     this.nextChunk = 0;
     this.nextUnit = 0;
   }
 
-  search(
-    query: string,
-    options?: { zones?: SearchHit['zone'][]; limit?: number },
-  ): SearchHit[] {
+  search(query: string, options?: WorkspaceSearchOptions): SearchHit[] {
     const limit = normalizeSearchLimit(options?.limit);
     if (limit === 0 || this.chunks.size === 0) return [];
     const words = searchTokens(query).map(({ word }) => word);
@@ -540,6 +620,10 @@ export class WorkspaceSearchIndex {
     const terms = new Set(words);
     const zones = options?.zones ? new Set(options.zones) : undefined;
     if (zones && zones.size === 0) return [];
+    const sourceIds = options?.sourceIds
+      ? new Set(options.sourceIds)
+      : undefined;
+    if (sourceIds && sourceIds.size === 0) return [];
 
     let maxZoneWeight = 0;
     for (const [zone, weight] of Object.entries(zoneWeights)) {
@@ -553,26 +637,45 @@ export class WorkspaceSearchIndex {
     if (maxZoneWeight <= 0) return [];
 
     const totalChunks = this.chunks.size;
+    const lastWord = words.at(-1);
     // Sum weights in a stable order so ties are independent of document word order.
     const orderedTerms = [...terms]
       .map((word) => {
-        const ids = this.postings.get(word);
-        return { word, ids, df: ids?.size ?? 0 };
+        const exactIds = this.postings.get(word);
+        const variantSets = isPrefixEligible(word, word === lastWord)
+          ? this.prefixVariants(word)
+              .map((variant) => this.postings.get(variant))
+              .filter((set): set is Set<number> => Boolean(set?.size))
+          : [];
+        let prefixIds: Set<number> | undefined;
+        let df = exactIds?.size ?? 0;
+        if (variantSets.length) {
+          prefixIds = new Set<number>();
+          for (const set of variantSets) {
+            for (const id of set) {
+              if (!exactIds?.has(id)) prefixIds.add(id);
+            }
+          }
+          df += prefixIds.size;
+        }
+        return { word, exactIds, prefixIds, df };
       })
       .sort((a, b) => a.df - b.df || (a.word < b.word ? -1 : 1));
 
     const termWeights = new Map<string, number>();
     const termPostings: Array<{
       weight: number;
-      ids: Set<number>;
+      exactIds?: Set<number>;
+      prefixIds?: Set<number>;
+      df: number;
     }> = [];
     let totalWeight = 0;
-    for (const { word, ids, df } of orderedTerms) {
+    for (const { word, exactIds, prefixIds, df } of orderedTerms) {
       const weight = computeSearchTermIdf(totalChunks, df);
       termWeights.set(word, weight);
       totalWeight += weight;
-      if (ids && df > 0) {
-        termPostings.push({ weight, ids });
+      if (df > 0) {
+        termPostings.push({ weight, exactIds, prefixIds, df });
       }
     }
     if (!termPostings.length || totalWeight <= 0) return [];
@@ -586,15 +689,42 @@ export class WorkspaceSearchIndex {
     const candidates = new Map<number, Candidate>();
     let skipNewCandidates = false;
 
+    const visitPosting = (id: number, weight: number, exact: boolean) => {
+      const existing = candidates.get(id);
+      if (existing) {
+        existing.weight += weight;
+        existing.matchedCount += 1;
+        if (exact) existing.exactCount += 1;
+        return;
+      }
+      const chunk = this.chunks.get(id);
+      if (
+        !chunk ||
+        (zones && !zones.has(chunk.hit.zone)) ||
+        (sourceIds && !matchesSourceFilter(chunk.hit.sourceId, sourceIds))
+      ) {
+        return;
+      }
+      candidates.set(id, {
+        id,
+        chunk,
+        zoneWeight: zoneWeights[chunk.hit.zone],
+        weight,
+        matchedCount: 1,
+        exactCount: exact ? 1 : 0,
+      });
+    };
+
     for (let i = 0; i < termCount; i++) {
-      const { weight, ids } = termPostings[i];
+      const { weight, exactIds, prefixIds, df } = termPostings[i];
+      const prefixWeight = weight * 0.85;
       if (
         !skipNewCandidates &&
         i > 0 &&
         candidates.size >= limit &&
-        ids.size > candidates.size
+        df > candidates.size
       ) {
-        // Any unseen chunk missed termPostings[0], so it cannot earn the +0.75 phrase bonus.
+        // Any unseen chunk missed termPostings[0], so it cannot earn a phrase bonus.
         const cutoff = maxZoneWeight * (suffixWeight[i] / totalWeight) + 1e-12;
         let betterCount = 0;
         for (const candidate of candidates.values()) {
@@ -609,45 +739,44 @@ export class WorkspaceSearchIndex {
 
       if (skipNewCandidates) {
         for (const candidate of candidates.values()) {
-          if (ids.has(candidate.id)) {
+          if (exactIds?.has(candidate.id)) {
             candidate.weight += weight;
-            candidate.count += 1;
+            candidate.matchedCount += 1;
+            candidate.exactCount += 1;
+          } else if (prefixIds?.has(candidate.id)) {
+            candidate.weight += prefixWeight;
+            candidate.matchedCount += 1;
           }
         }
         continue;
       }
 
-      for (const id of ids) {
-        const existing = candidates.get(id);
-        if (existing) {
-          existing.weight += weight;
-          existing.count += 1;
-          continue;
-        }
-        const chunk = this.chunks.get(id);
-        if (!chunk || (zones && !zones.has(chunk.hit.zone))) continue;
-        candidates.set(id, {
-          id,
-          chunk,
-          zoneWeight: zoneWeights[chunk.hit.zone],
-          weight,
-          count: 1,
-        });
+      if (exactIds) {
+        for (const id of exactIds) visitPosting(id, weight, true);
+      }
+      if (prefixIds) {
+        for (const id of prefixIds) visitPosting(id, prefixWeight, false);
       }
     }
 
     const topConfirmed: RankedCandidate[] = [];
-    const phraseCandidates: RankedCandidate[] = [];
+    const phraseCandidates: Array<
+      RankedCandidate & { allExact: boolean; baseScore: number }
+    > = [];
 
     for (const candidate of candidates.values()) {
-      const allTermsMatched = candidate.count === terms.size;
-      const coverage = allTermsMatched ? 1 : candidate.weight / totalWeight;
-      if (words.length > 1 && allTermsMatched) {
+      const allMatched = candidate.matchedCount === terms.size;
+      const allExact = candidate.exactCount === terms.size;
+      const coverage = allExact ? 1 : candidate.weight / totalWeight;
+      const baseScore = candidate.zoneWeight * coverage;
+      if (words.length > 1 && allMatched) {
         phraseCandidates.push({
           id: candidate.id,
           chunk: candidate.chunk,
           zoneWeight: candidate.zoneWeight,
-          score: candidate.zoneWeight * 1.75,
+          score: candidate.zoneWeight * (allExact ? 1.75 : 1.45),
+          allExact,
+          baseScore,
         });
       } else {
         insertTopK(
@@ -656,7 +785,7 @@ export class WorkspaceSearchIndex {
             id: candidate.id,
             chunk: candidate.chunk,
             zoneWeight: candidate.zoneWeight,
-            score: candidate.zoneWeight * coverage,
+            score: baseScore,
           },
           limit,
         );
@@ -672,8 +801,13 @@ export class WorkspaceSearchIndex {
         ) {
           break;
         }
-        if (phraseIndex(searchTokens(candidate.chunk.text), words) < 0) {
-          candidate.score = candidate.zoneWeight;
+        const tokens = searchTokens(candidate.chunk.text);
+        if (candidate.allExact && phraseIndex(tokens, words, false) >= 0) {
+          candidate.score = candidate.zoneWeight * 1.75;
+        } else if (phraseIndex(tokens, words, true) >= 0) {
+          candidate.score = candidate.zoneWeight * 1.45;
+        } else {
+          candidate.score = candidate.baseScore;
         }
         insertTopK(topConfirmed, candidate, limit);
       }

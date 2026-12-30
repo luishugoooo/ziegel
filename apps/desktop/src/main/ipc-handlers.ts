@@ -719,7 +719,8 @@ export function createAppHandlers({
       consumePendingDeepLinks: async () => consumePendingDeepLinks?.() ?? [],
     },
     workspaces: {
-      search: (query, zones) => workspaceIndex.search(query, zones),
+      search: (query, zones, options) =>
+        workspaceIndex.search(query, zones, options),
       async create(name, options) {
         const folder = options?.customFolder
           ? (

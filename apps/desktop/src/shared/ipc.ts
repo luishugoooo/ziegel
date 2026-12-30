@@ -22,6 +22,7 @@ import type {
   WorkspaceData,
   WorkspaceFileData,
   WorkspaceRegistryEntry,
+  WorkspaceSearchOptions,
 } from '@ziegel/shared';
 import type {
   FileRevision,
@@ -703,7 +704,11 @@ export interface ZiegelApi {
     consumePendingDeepLinks(): Promise<SyncDeepLinkEvent[]>;
   };
   workspaces: {
-    search(query: string, zones?: SearchHit['zone'][]): Promise<SearchHit[]>;
+    search(
+      query: string,
+      zones?: SearchHit['zone'][],
+      options?: Omit<WorkspaceSearchOptions, 'zones'>,
+    ): Promise<SearchHit[]>;
     create(
       name: string,
       options?: CreateWorkspaceOptions,

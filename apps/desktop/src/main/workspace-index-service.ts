@@ -21,6 +21,7 @@ import {
   type VisualCitationContext,
   type VisualCitationGraph,
   WorkspaceSearchIndex,
+  type WorkspaceSearchOptions,
 } from '@ziegel/shared';
 import type {
   NoscoAvailability,
@@ -1074,6 +1075,7 @@ export class WorkspaceIndexService {
   async search(
     query: string,
     zones?: SearchHit['zone'][],
+    options?: Omit<WorkspaceSearchOptions, 'zones'>,
   ): Promise<SearchHit[]> {
     if (!query.trim()) return [];
     const active = await this.currentIndex();
@@ -1086,7 +1088,10 @@ export class WorkspaceIndexService {
     }
     while (this.active === active && active.updating.size)
       await Promise.all(active.updating);
-    if (this.active !== active) return this.search(query, zones);
-    return active.search?.search(query, { zones }).map(searchLocation) ?? [];
+    if (this.active !== active) return this.search(query, zones, options);
+    return (
+      active.search?.search(query, { ...options, zones }).map(searchLocation) ??
+      []
+    );
   }
 }
