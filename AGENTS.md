@@ -1,5 +1,6 @@
 ## General
 - Always respect vision.md and design-spec.md if applicable.
+- Never modify the root `README.md` unless explicitly requested.
 
 ## Verification 
 - Always lint, check and format
