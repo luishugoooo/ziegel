@@ -16,6 +16,12 @@ test('public account links point at a validated origin and expose declarations w
   const layout = await Bun.file(
     new URL('../src/routes/+layout.svelte', import.meta.url),
   ).text();
-  for (const path of ['account', 'cancel', 'withdraw', 'report', 'documents'])
+  for (const path of ['account', 'cancel', 'withdraw'])
     expect(layout).toContain(`'/${path}'`);
+  expect(layout).toContain('href="/legal"');
+  const legal = await Bun.file(
+    new URL('../src/routes/legal/+page.svelte', import.meta.url),
+  ).text();
+  for (const path of ['documents', 'cancel', 'withdraw', 'report'])
+    expect(legal).toContain(`/${path}`);
 });

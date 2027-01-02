@@ -47,7 +47,12 @@
       >
         GitHub
       </a>
-      <a href={syncUrl + '/account'} class="hover:text-foreground">Sign in</a>
+      <a
+        href={syncUrl + '/account'}
+        class="rounded-sm transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        Sign in
+      </a>
     </nav>
   </header>
 
@@ -62,18 +67,14 @@
     </span>
 
     <div class="flex flex-wrap items-center gap-4">
-      <a href="/docs" class="hover:text-foreground">Docs</a>
+      <a href="/docs" class="transition-colors duration-100 hover:text-foreground">Docs</a>
       <a href="/pricing" class="transition-colors duration-100 hover:text-foreground">Pricing</a>
       <a href={releasesUrl} class="transition-colors duration-100 hover:text-foreground">Releases</a>
       <a href={githubUrl} class="transition-colors duration-100 hover:text-foreground">GitHub</a>
       <a href={noscoUrl} class="transition-colors duration-100 hover:text-foreground">nosco</a>
-      <a href={syncUrl + '/account'}>Manage account</a>
-      <a href="/legal">Legal</a>
-      <a href={syncUrl + '/documents'}>Provider, terms &amp; privacy</a>
-      <a href={syncUrl + '/cancel'}>Cancel your contract · Verträge hier kündigen</a>
-      <a href={syncUrl + '/withdraw'}>Withdraw from a contract · Vertrag widerrufen</a>
-      <a href={syncUrl + '/report'}>Report content</a>
-      <a href="mailto:support@ziegel.app">Contact</a>
+      <a href="/legal" class="transition-colors duration-100 hover:text-foreground">Legal</a>
+      <a href={syncUrl + '/cancel'} class="transition-colors duration-100 hover:text-foreground">Cancel contract</a>
+      <a href={syncUrl + '/withdraw'} class="transition-colors duration-100 hover:text-foreground">Withdraw</a>
     </div>
   </footer>
 </div>

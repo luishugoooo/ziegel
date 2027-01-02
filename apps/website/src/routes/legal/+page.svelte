@@ -1,21 +1,64 @@
 <script lang="ts">
   import { syncUrl } from '#lib/links.ts';
+
+  const items = [
+    {
+      title: 'Terms, privacy & provider',
+      description: 'Service terms, privacy notice, withdrawal instructions, and operator details (EN / DE).',
+      href: `${syncUrl}/documents`,
+    },
+    {
+      title: 'Cancel contract',
+      description: 'Submit a cancellation online without signing in (Verträge hier kündigen).',
+      href: `${syncUrl}/cancel`,
+    },
+    {
+      title: 'Withdraw from contract',
+      description: 'Exercise your statutory right of withdrawal online (Vertrag widerrufen).',
+      href: `${syncUrl}/withdraw`,
+    },
+    {
+      title: 'Report unlawful content',
+      description: 'Notify us about unlawful content hosted on Ziegel Sync.',
+      href: `${syncUrl}/report`,
+    },
+    {
+      title: 'Contact support',
+      description: 'support@ziegel.app',
+      href: 'mailto:support@ziegel.app',
+    },
+  ];
 </script>
 
 <svelte:head>
-  <title>Legal and contact — Ziegel</title>
+  <title>Legal — Ziegel</title>
 </svelte:head>
 
-<h1 class="text-2xl font-semibold tracking-tight">Legal and contact</h1>
-<p class="mt-5 text-sm leading-relaxed">
-  The service documents cover provider information, privacy, Sync terms and withdrawal.
-  You can read them and send a declaration without signing in.
-</p>
-<nav class="mt-6 grid gap-3 text-sm underline underline-offset-4" aria-label="Service documents">
-  <a lang="de" href={syncUrl + '/documents#de'}>Impressum, Datenschutz und Vertragsunterlagen</a>
-  <a href={syncUrl + '/documents#en'}>Provider, privacy and contract documents</a>
-  <a href={syncUrl + '/cancel'}>Cancel your contract · Verträge hier kündigen</a>
-  <a href={syncUrl + '/withdraw'}>Withdraw from a contract · Vertrag widerrufen</a>
-  <a href={syncUrl + '/report'}>Report unlawful content</a>
-  <a href="mailto:support@ziegel.app">Contact support@ziegel.app</a>
+<section>
+  <h1 class="text-[1.75rem] leading-[1.2] font-semibold tracking-[-0.02em] text-foreground sm:text-[2rem]">
+    Legal
+  </h1>
+  <p class="mt-5 font-serif text-[1.0625rem] leading-[1.65] text-foreground/90">
+    Contract terms, privacy disclosures, and online cancellation or withdrawal forms for Ziegel Sync.
+    Everything below is available without signing in.
+  </p>
+</section>
+
+<nav aria-label="Legal documents and forms" class="mt-10 divide-y divide-border border-y border-border">
+  {#each items as item}
+    <a
+      href={item.href}
+      class="group flex items-baseline justify-between gap-4 py-4 transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+    >
+      <div>
+        <div class="text-sm font-medium text-foreground group-hover:text-ziegel-link transition-colors duration-100">
+          {item.title}
+        </div>
+        <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+          {item.description}
+        </p>
+      </div>
+      <span class="shrink-0 text-xs text-muted-foreground transition-colors duration-100 group-hover:text-foreground">↗</span>
+    </a>
+  {/each}
 </nav>

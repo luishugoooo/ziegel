@@ -277,45 +277,68 @@ export function HomeScreen({
               Synced workspaces
             </Text>
             {session ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => {
-                  sequenceRef.current++;
-                  setBusy(true);
-                  void device
-                    .logout()
-                    .then(() => {
-                      if (mountedRef.current) setSession(null);
-                    })
-                    .catch((error) => {
-                      if (mountedRef.current)
-                        setError(
-                          error instanceof Error
-                            ? error.message
-                            : String(error),
-                        );
-                    })
-                    .finally(() => {
-                      if (mountedRef.current) setBusy(false);
-                    });
-                }}
-                style={({ pressed }) => [
-                  styles.ghostButton,
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.ghostButtonText,
-                    { color: theme.mutedForeground },
+              <View style={styles.headerActions}>
+                <Pressable
+                  disabled={busy}
+                  onPress={() =>
+                    void openAccount('account').catch((e) =>
+                      setError(String(e)),
+                    )
+                  }
+                  style={({ pressed }) => [
+                    styles.ghostButton,
+                    pressed && { opacity: 0.7 },
                   ]}
                 >
-                  Sign out
-                </Text>
-              </Pressable>
+                  <Text
+                    style={[
+                      styles.ghostButtonText,
+                      { color: theme.mutedForeground },
+                    ]}
+                  >
+                    Account
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={busy}
+                  onPress={() => {
+                    sequenceRef.current++;
+                    setBusy(true);
+                    void device
+                      .logout()
+                      .then(() => {
+                        if (mountedRef.current) setSession(null);
+                      })
+                      .catch((error) => {
+                        if (mountedRef.current)
+                          setError(
+                            error instanceof Error
+                              ? error.message
+                              : String(error),
+                          );
+                      })
+                      .finally(() => {
+                        if (mountedRef.current) setBusy(false);
+                      });
+                  }}
+                  style={({ pressed }) => [
+                    styles.ghostButton,
+                    pressed && { opacity: 0.7 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.ghostButtonText,
+                      { color: theme.mutedForeground },
+                    ]}
+                  >
+                    Sign out
+                  </Text>
+                </Pressable>
+              </View>
             ) : (
               <PrimaryButton
-                title="Sign in to Ziegel"
+                title="Sign in"
                 disabled={busy}
                 onPress={() => {
                   setBusy(true);
@@ -339,41 +362,61 @@ export function HomeScreen({
           ) : null}
 
           {invite && !session ? (
-            <Text style={{ color: theme.foreground }}>
+            <Text style={[styles.accountEmail, { color: theme.foreground }]}>
               Sign in to review the invitation.
             </Text>
           ) : null}
-          {details?.storage ? (
-            <Text style={{ color: theme.mutedForeground }}>
-              Files {(details.storage.blobBytes / 1e9).toFixed(2)} /{' '}
-              {details.storage.blobQuotaBytes / 1e9} GB · Documents{' '}
-              {(details.storage.docBytes / 2 ** 20).toFixed(1)} /{' '}
-              {details.storage.docQuotaBytes / 2 ** 20} MiB
-            </Text>
-          ) : null}
-          {session ? (
-            <PrimaryButton
-              secondary
-              title="Manage account"
-              onPress={() =>
-                void openAccount('account').catch((e) => setError(String(e)))
-              }
-            />
-          ) : null}
+
           {needsBillingPortal ? (
-            <PrimaryButton
-              title="Manage billing"
+            <Pressable
+              disabled={busy}
               onPress={() =>
                 void openAccount('account').catch((e) => setError(String(e)))
               }
-            />
+              style={({ pressed }) => [
+                styles.entryRow,
+                styles.billingRow,
+                {
+                  backgroundColor: pressed ? theme.accent : theme.card,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <Icon name="info.circle" size={17} color={theme.primary} />
+              <Text style={[styles.entryTitle, { color: theme.foreground }]}>
+                Manage billing
+              </Text>
+              <Icon
+                name="chevron.right"
+                size={14}
+                color={theme.mutedForeground}
+              />
+            </Pressable>
           ) : details?.billing.enabled && !details.billing.entitled ? (
-            <PrimaryButton
-              title="Subscribe to Ziegel Sync"
+            <Pressable
+              disabled={busy}
               onPress={() =>
                 void openAccount('subscribe').catch((e) => setError(String(e)))
               }
-            />
+              style={({ pressed }) => [
+                styles.entryRow,
+                styles.billingRow,
+                {
+                  backgroundColor: pressed ? theme.accent : theme.card,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <Icon name="cloud" size={17} color={theme.primary} />
+              <Text style={[styles.entryTitle, { color: theme.foreground }]}>
+                Subscribe to Ziegel Sync
+              </Text>
+              <Icon
+                name="chevron.right"
+                size={14}
+                color={theme.mutedForeground}
+              />
+            </Pressable>
           ) : null}
           <View style={styles.list}>
             {hosted.map((ref) => (
@@ -470,21 +513,6 @@ export function HomeScreen({
             ) : null}
           </View>
         </View>
-        {(['cancel', 'withdraw'] as const).map((page) => (
-          <Pressable
-            accessibilityRole="link"
-            key={page}
-            onPress={() =>
-              void openAccount(page).catch((e) => setError(String(e)))
-            }
-          >
-            <Text style={{ color: theme.mutedForeground }}>
-              {page === 'cancel'
-                ? 'Cancel your contract'
-                : 'Withdraw from a contract'}
-            </Text>
-          </Pressable>
-        ))}
       </ScrollView>
 
       {dialog === 'create' ? (
@@ -555,8 +583,16 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
   },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   accountEmail: {
     fontSize: 13,
+    marginBottom: 10,
+  },
+  billingRow: {
     marginBottom: 10,
   },
   ghostButton: {
