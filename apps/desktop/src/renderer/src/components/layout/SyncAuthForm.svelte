@@ -10,13 +10,21 @@
 
   const api = window.ziegel.sync;
   let code = $state('');
-  let waiting = $state(false);
+  const waiting = $derived(
+    syncStore.pendingSignInExpiresAt !== null &&
+      syncStore.pendingSignInExpiresAt > Date.now(),
+  );
   async function submit() {
-    if(waiting){
-      syncStore.account=await api.completeBrowserSignIn(code);
-    }else{
-      await api.startBrowserSignIn();
-      waiting=true;
+    if (waiting) {
+      syncStore.account = await api.completeBrowserSignIn(code);
+      syncStore.pendingSignInExpiresAt = null;
+      code = '';
+    } else {
+      const { expiresAt } = await api.startBrowserSignIn();
+      const parsed = Date.parse(expiresAt);
+      syncStore.pendingSignInExpiresAt = Number.isFinite(parsed)
+        ? parsed
+        : Date.now() + 600_000;
     }
   }
 </script>
@@ -29,10 +37,10 @@
     <Input aria-label="Browser sign-in code" placeholder="Paste code from browser"
       autocomplete="off" class="min-w-44 w-auto flex-1" bind:value={code} disabled={busy} />
     <Button type="submit" variant="default" disabled={busy || !code.trim()}>Continue</Button>
-    <Button type="button" variant="ghost" disabled={busy} onclick={() => void run(async()=>{
+    <Button type="button" variant="ghost" disabled={busy} onclick={() => void run(async () => {
       await api.cancelSignIn();
-      waiting=false;
-      code='';
+      syncStore.pendingSignInExpiresAt = null;
+      code = '';
     })}>Cancel</Button>
   {:else}
     <Button type="submit" variant="default" disabled={busy}>Sign in to Ziegel</Button>

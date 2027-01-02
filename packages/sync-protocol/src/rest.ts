@@ -12,9 +12,10 @@ export function browserHandoff(origin: string, result: BrowserHandoffResponse) {
   return result.browserUrl;
 }
 export function callbackCode(url: string) {
-  const prefix = 'ziegel://auth/callback?code=';
-  const code = url.slice(prefix.length);
-  return url.startsWith(prefix) && AUTH_CODE.test(code) ? code : null;
+  const match = /^ziegel:\/\/auth(\/callback\?code=)([A-Za-z0-9_-]{43})$/i.exec(
+    url,
+  );
+  return match && match[1] === '/callback?code=' ? match[2] : null;
 }
 export type AccountPage = 'account' | 'subscribe' | 'cancel' | 'withdraw';
 export function accountUrl(

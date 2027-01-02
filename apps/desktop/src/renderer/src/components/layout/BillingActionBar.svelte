@@ -17,8 +17,10 @@
     <span class="text-xs {billing.status === 'past_due' ? 'text-ziegel-warning' : 'text-muted-foreground'}">
       {billingPlanSummary(billing)}
     </span>
-    {#if !billing.entitled}
-      <Button size="sm" variant="default" disabled={busy} onclick={()=>void run(()=>api.openAccount('subscribe'))}>Subscribe to Ziegel Sync</Button>
+    {#if billing.status === 'past_due' || billing.status === 'unpaid'}
+      <Button size="sm" variant="default" disabled={busy} onclick={() => void run(() => api.openAccount('account'))}>Manage billing</Button>
+    {:else if !billing.entitled}
+      <Button size="sm" variant="default" disabled={busy} onclick={() => void run(() => api.openAccount('subscribe'))}>Subscribe to Ziegel Sync</Button>
     {/if}
   </section>
 {/if}

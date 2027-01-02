@@ -55,6 +55,17 @@ test('mobile consumes the pending verifier once and keeps credentials out of UI 
   expect(saved).toEqual(['secret']);
   await expect(client.finish('a'.repeat(43))).rejects.toThrow();
 });
+test('mobile deduplicates concurrent finish calls for the same handoff code', async () => {
+  const { client, result, session, saved, exchange } = fixture();
+  await client.start();
+  const first = client.finish('a'.repeat(43));
+  const second = client.finish('a'.repeat(43));
+  await exchange.promise;
+  result.resolve(session);
+  const [a, b] = await Promise.all([first, second]);
+  expect(a).toEqual(b);
+  expect(saved).toEqual(['secret']);
+});
 for (const method of ['cancel', 'start'] as const)
   test(`mobile rejects late exchange after ${method}`, async () => {
     const { client, result, session, saved, exchange } = fixture();
