@@ -1,11 +1,17 @@
 <script lang="ts">
   import { syncUrl } from '#lib/links.ts';
-  type Currency = 'eur' | 'usd';
+  type Currency = 'eur' | 'gbp' | 'usd';
 
   let currency = $state<Currency>('eur');
 
-  const symbol = $derived(currency === 'eur' ? '€' : '$');
-  const taxNote = $derived(currency === 'eur' ? 'Germany · incl. VAT' : 'US · plus applicable taxes');
+  const symbol = $derived(currency === 'eur' ? '€' : currency === 'gbp' ? '£' : '$');
+  const taxNote = $derived(
+    currency === 'eur'
+      ? 'EU · incl. VAT'
+      : currency === 'gbp'
+        ? 'UK · incl. UK VAT'
+        : 'US · plus applicable taxes',
+  );
 
   function scrollToStudentOffer(event: MouseEvent) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -51,6 +57,17 @@
           : 'text-muted-foreground hover:text-foreground'}"
       >
         € EUR
+      </button>
+      <button
+        type="button"
+        aria-pressed={currency === 'gbp'}
+        onclick={() => (currency = 'gbp')}
+        class="h-6 rounded-sm px-2.5 transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 {currency ===
+        'gbp'
+          ? 'bg-background font-medium text-foreground'
+          : 'text-muted-foreground hover:text-foreground'}"
+      >
+        £ GBP
       </button>
       <button
         type="button"
@@ -147,7 +164,7 @@
 
   <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
     <p class="text-xs leading-relaxed text-muted-foreground">
-      {#if currency === 'eur'}
+      {#if currency === 'eur' || currency === 'gbp'}
         Prices include VAT. Yearly plans are prepaid and never auto-renew.
       {:else}
         Prices exclude applicable taxes. Yearly plans are prepaid and never auto-renew.
