@@ -21,7 +21,7 @@ import {
   View,
 } from 'react-native';
 import type { Jump, Session } from '../api';
-import { device } from '../device';
+import { login } from '../device';
 import { useTheme } from '../theme';
 import {
   activeCommentMention,
@@ -59,80 +59,33 @@ export function LoginSheet({
   onClose: () => void;
 }) {
   const theme = useTheme();
-  const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
-  const [sent, setSent] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  async function submit() {
-    if (busy) return;
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) return;
-    setBusy(true);
-    setError('');
-    try {
-      if (!sent) {
-        await device.code(trimmedEmail);
-        setSent(true);
-      } else {
-        const cleanedCode = code.trim();
-        if (!/^[0-9]{6}$/.test(cleanedCode)) {
-          setError('Enter the 6-digit sign-in code.');
-          return;
-        }
-        onDone(await device.login(trimmedEmail, cleanedCode));
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const [busy, setBusy] = useState(false);
   return (
-    <SheetModal title="Ziegel Sync" onClose={onClose}>
-      {error ? (
-        <Text style={[styles.inlineError, { color: theme.destructive }]}>
-          {error}
-        </Text>
-      ) : null}
+    <SheetModal title="Continue in your browser" onClose={onClose}>
+      {error ? <Text style={{ color: theme.destructive }}>{error}</Text> : null}
       <Field
-        label="Email"
+        label="Or paste the code from your browser"
         theme={theme}
-        value={email}
-        onChangeText={setEmail}
-        editable={!sent && !busy}
-        autoCapitalize="none"
+        value={code}
+        onChangeText={setCode}
         autoCorrect={false}
-        keyboardType="email-address"
-        textContentType="emailAddress"
-        placeholder="name@university.edu"
-        returnKeyType={sent ? 'next' : 'go'}
-        onSubmitEditing={() => {
-          if (!sent) void submit();
+        autoCapitalize="none"
+      />
+      <PrimaryButton
+        title="Continue"
+        disabled={busy || !code.trim()}
+        onPress={() => {
+          setBusy(true);
+          void login
+            .finish(code.trim())
+            .then(onDone)
+            .catch((e) => setError(String(e)))
+            .finally(() => setBusy(false));
         }}
       />
-      {sent ? (
-        <Field
-          label="Sign-in code"
-          theme={theme}
-          value={code}
-          onChangeText={setCode}
-          editable={!busy}
-          keyboardType="number-pad"
-          textContentType="oneTimeCode"
-          placeholder="6-digit code"
-          autoFocus
-          returnKeyType="done"
-          onSubmitEditing={() => void submit()}
-        />
-      ) : null}
-      <PrimaryButton
-        title={busy ? 'Working…' : sent ? 'Sign in' : 'Email sign-in code'}
-        disabled={busy || !email.trim()}
-        onPress={() => void submit()}
-      />
+      <PrimaryButton title="Cancel" secondary onPress={onClose} />
     </SheetModal>
   );
 }

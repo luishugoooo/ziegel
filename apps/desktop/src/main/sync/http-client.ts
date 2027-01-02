@@ -2,16 +2,12 @@ import type { BlobTransferAdapter } from '@ziegel/sync-core';
 import {
   type AccountStorage,
   type ApiErrorResponse,
-  type BillingCheckoutResponse,
-  type BillingInterval,
-  type BillingPortalResponse,
   type BlobMeta,
+  type BrowserExchangeResponse,
+  type BrowserHandoffResponse,
   type CreateInviteRequest,
   type CreateInviteResponse,
   type CreateWorkspaceResponse,
-  EMAIL_OTP_PATTERN,
-  type EmailChangeRequestResponse,
-  type EmailChangeVerifyResponse,
   type GetWorkspaceResponse,
   INVITE_LINK_TOKEN_PATTERN,
   type InvitePreviewResponse,
@@ -21,12 +17,7 @@ import {
   type MemberRole,
   type MeResponse,
   normalizeInviteCode,
-  type OtpRequestResponse,
-  type OtpVerifyResponse,
-  type PasskeyExchangeResponse,
-  type PasskeyHandoffResponse,
   type PatchMemberResponse,
-  type PatchMeResponse,
   type PatchWorkspaceResponse,
   type PutBlobResponse,
   type RedeemInviteResponse,
@@ -285,43 +276,12 @@ export class SyncHttpClient {
     return (await this.jsonWithSkew<T>(method, path, data, signal)).data;
   }
 
-  requestOtp(email: string) {
-    return this.json<OtpRequestResponse>('POST', routes.otpRequest, { email });
-  }
-
-  verifyOtp(email: string, code: string) {
-    if (!EMAIL_OTP_PATTERN.test(code))
-      throw new Error('Enter the six-digit sign-in code.');
-    return this.json<OtpVerifyResponse>('POST', routes.otpVerify, {
-      email,
-      code,
-    });
-  }
-
-  requestEmailChange(email: string) {
-    return this.json<EmailChangeRequestResponse>(
-      'POST',
-      routes.emailChangeRequest,
-      { email },
-    );
-  }
-
-  verifyEmailChange(email: string, code: string) {
-    if (!EMAIL_OTP_PATTERN.test(code))
-      throw new Error('Enter the six-digit verification code.');
-    return this.json<EmailChangeVerifyResponse>(
-      'POST',
-      routes.emailChangeVerify,
-      { email, code },
-    );
-  }
-
-  async startPasskeyHandoff(
+  async startBrowserHandoff(
     challenge: string,
-  ): Promise<PasskeyHandoffResponse> {
-    const { data, skewMs } = await this.jsonWithSkew<PasskeyHandoffResponse>(
+  ): Promise<BrowserHandoffResponse> {
+    const { data, skewMs } = await this.jsonWithSkew<BrowserHandoffResponse>(
       'POST',
-      routes.passkeyHandoff,
+      routes.browserHandoff,
       { challenge },
     );
     return {
@@ -330,8 +290,8 @@ export class SyncHttpClient {
     };
   }
 
-  exchangePasskeyCode(code: string, verifier: string) {
-    return this.json<PasskeyExchangeResponse>('POST', routes.passkeyExchange, {
+  exchangeBrowserCode(code: string, verifier: string) {
+    return this.json<BrowserExchangeResponse>('POST', routes.browserExchange, {
       code,
       verifier,
     });
@@ -364,17 +324,6 @@ export class SyncHttpClient {
       ...(storage ? { storage } : {}),
       ...(sessionExpiresAt ? { sessionExpiresAt } : {}),
     };
-  }
-  createBillingCheckout(interval: BillingInterval) {
-    return this.json<BillingCheckoutResponse>('POST', routes.billingCheckout, {
-      interval,
-    });
-  }
-  createBillingPortal() {
-    return this.json<BillingPortalResponse>('POST', routes.billingPortal, {});
-  }
-  updateMe(name: string | null) {
-    return this.json<PatchMeResponse>('PATCH', routes.me, { name });
   }
   logout() {
     return this.json<void>('POST', routes.logout);

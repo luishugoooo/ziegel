@@ -1,7 +1,14 @@
 import { expect, test } from 'bun:test';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SettingsStore } from '../src/main/settings-store';
@@ -105,15 +112,15 @@ function pg(sql: string) {
 function namespace(name: string, bucket = name) {
   const env = {
     ...Bun.env,
-    DATABASE_URL: `postgres://ziegel:ziegel@127.0.0.1:55432/${name}`,
+    DATABASE_URL: `postgres://ziegel:ziegel@127.0.0.1:${Bun.env.TEST_POSTGRES_PORT ?? '55432'}/${name}`,
     S3_BUCKET: bucket,
-    S3_ENDPOINT: 'http://127.0.0.1:59000',
+    S3_ENDPOINT: `http://127.0.0.1:${Bun.env.TEST_MINIO_PORT ?? '59000'}`,
     S3_REGION: 'us-east-1',
     S3_ACCESS_KEY_ID: 'ziegeldev',
     S3_SECRET_ACCESS_KEY: 'ziegeldev',
     HOST: '127.0.0.1',
     AUTH_SECRET: 'local-development-vertical-slice-secret',
-    EMAIL_TRANSPORT: 'console',
+    EMAIL_TRANSPORT: 'file',
     NODE_ENV: 'test',
     HTTP_REQUESTS_PER_MINUTE: '1000',
     COMPACTION_INTERVAL_MS: '100',
@@ -165,9 +172,9 @@ async function startServer(env: ReturnType<typeof namespace>['env']) {
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  let mail = '';
+
   let logs = '';
-  // Keep both pipes drained. Only the real development mail transport provides the OTP.
+  // Keep both pipes drained. The file mailbox keeps links out of logs.
   const ended = Promise.all([
     child.exited,
     (async () => {
@@ -178,7 +185,7 @@ async function startServer(env: ReturnType<typeof namespace>['env']) {
     (async () => {
       const decoder = new TextDecoder();
       for await (const chunk of child.stderr)
-        mail += decoder.decode(chunk, { stream: true });
+        decoder.decode(chunk, { stream: true });
     })(),
   ]);
   const stop = async () => {
@@ -197,17 +204,21 @@ async function startServer(env: ReturnType<typeof namespace>['env']) {
     return {
       url,
       stop,
-      otp: (email: string) =>
-        until(
-          'email OTP',
-          () =>
-            mail
-              .split('\n')
-              .findLast((line) =>
-                line.startsWith(`Development mail to ${email}: `),
-              )
-              ?.match(/\b(\d{6})$/)?.[1],
-        ),
+      async proof(email: string) {
+        const dir = join(serverRepo ?? '', '.mail');
+        for (const name of await readdir(dir)) {
+          const path = join(dir, name);
+          const text = await readFile(path, 'utf8');
+          if (
+            text.startsWith(`${email}\n`) &&
+            text.includes(`${url}/verify#`)
+          ) {
+            await rm(path);
+            return text.match(/#token=([\w-]+)/)?.[1];
+          }
+        }
+        throw new Error('Missing local verification mail');
+      },
     };
   } catch (error) {
     await stop();
@@ -273,10 +284,7 @@ type Desktop = Awaited<ReturnType<typeof makeDesktop>>;
 type Server = Awaited<ReturnType<typeof startServer>>;
 
 async function signIn(client: Desktop, server: Server, email: string) {
-  await client.sync.requestOtp(email);
-  const code = await server.otp(email);
-  expect(code).toMatch(/^\d{6}$/);
-  expect((await client.sync.verifyOtp(email, code)).user?.email).toBe(email);
+  await signInThroughHandoff(client, server, email);
   const credential = await client.authStore.load();
   expect(credential?.token).toBeTruthy();
   expect(
@@ -289,11 +297,11 @@ async function signInThroughHandoff(
   server: Server,
   email: string,
 ) {
-  await client.sync.startPasskeySignIn();
+  await client.sync.startBrowserSignIn();
   const browserUrl = new URL(client.getBrowserUrl() ?? '');
-  expect(browserUrl.pathname).toBe('/auth/passkey');
+  expect(browserUrl.pathname).toBe('/sign-in');
   const browserPost = (endpoint: string, body: object, cookie = '') =>
-    fetch(new URL(`/auth/passkey/${endpoint}`, browserUrl), {
+    fetch(new URL(`/portal/${endpoint}`, browserUrl), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -302,28 +310,33 @@ async function signInThroughHandoff(
       },
       body: JSON.stringify(body),
     });
-  expect((await browserPost('otp/request', { email })).ok).toBe(true);
-  const session = await browserPost('otp/verify', {
-    email,
-    code: await server.otp(email),
+  expect((await browserPost('register', { email })).ok).toBe(true);
+  const session = await browserPost('verify', {
+    token: await server.proof(email),
+    password: 'a unique test password',
+    terms: true,
+    version: 'local-preview',
   });
   expect(session.status).toBe(204);
   const cookie = session.headers
     .getSetCookie()
     .map((entry) => entry.split(';')[0])
     .join('; ');
+  const { user } = (await (await browserPost('state', {}, cookie)).json()) as {
+    user: { id: string };
+  };
   const result = await browserPost(
     'finish',
-    { id: browserUrl.hash.slice(1) },
+    { id: browserUrl.hash.slice(1), accountId: user.id },
     cookie,
   );
   expect(result.ok).toBe(true);
   const { code } = (await result.json()) as { code: string };
-  expect((await client.sync.completePasskeySignIn(code)).user?.email).toBe(
+  expect((await client.sync.completeBrowserSignIn(code)).user?.email).toBe(
     email,
   );
-  await expect(client.sync.completePasskeySignIn(code)).rejects.toThrow(
-    'Start a new passkey sign-in.',
+  await expect(client.sync.completeBrowserSignIn(code)).rejects.toThrow(
+    'Start a new browser sign-in.',
   );
 }
 

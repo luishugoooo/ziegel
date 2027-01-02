@@ -1,18 +1,29 @@
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  AppState,
   Image,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { callbackCode } from '../../../../packages/sync-protocol/src/rest';
 import type { Session } from '../api';
 import { Icon } from '../components/Icon';
 import { LoginSheet, NameSheet } from '../components/Sheets';
 import { ErrorBanner, IconButton, PrimaryButton } from '../components/Ui';
-import { device } from '../device';
+import {
+  device,
+  invitePreview,
+  joinInvite,
+  login,
+  openAccount,
+  refreshSession,
+} from '../device';
 import { useTheme } from '../theme';
 import {
   accountKey,
@@ -20,9 +31,12 @@ import {
   type WorkspaceRef,
 } from '../workspace/workspace';
 
+let initialLinkRead = false;
 export function HomeScreen({
   onOpenWorkspace,
+  pendingInvite,
 }: {
+  pendingInvite: string;
   onOpenWorkspace: (workspace: Workspace) => void;
 }) {
   const theme = useTheme();
@@ -32,6 +46,79 @@ export function HomeScreen({
   const [dialog, setDialog] = useState<'' | 'login' | 'create'>('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
+  const [invite, setInvite] = useState(pendingInvite);
+  const [loaded, setLoaded] = useState(false);
+  const user = session?.user;
+  const details = user && 'billing' in user ? user : null;
+  useEffect(() => {
+    if (!loaded) return;
+    let active = true;
+    let sequence = 0;
+    function refresh() {
+      const id = ++sequence;
+      void refreshSession()
+        .then((result) => {
+          if (active && id === sequence) setSession(result);
+        })
+        .catch((e) => setError(String(e)));
+    }
+    function handle(url: string) {
+      const code = callbackCode(url);
+      if (code)
+        void login
+          .finish(code)
+          .then(() => {
+            setDialog('');
+            refresh();
+          })
+          .catch((e) => setError(String(e)));
+      const match = /^ziegel:\/\/join\/([A-Za-z0-9_-]{43})$/.exec(url);
+      if (match) setInvite(match[1]);
+      if (
+        /^ziegel:\/\/billing\/return\?status=(success|cancel|portal)$/.test(url)
+      )
+        refresh();
+    }
+    refresh();
+    const links = Linking.addEventListener('url', (event) => handle(event.url));
+    const app = AppState.addEventListener('change', (value) => {
+      if (value === 'active') refresh();
+    });
+    void Linking.getInitialURL().then((url) => {
+      if (!active || initialLinkRead) return;
+      initialLinkRead = true;
+      if (url) handle(url);
+    });
+    return () => {
+      active = false;
+      links.remove();
+      app.remove();
+    };
+  }, [loaded]);
+  useEffect(() => {
+    if (!invite || !session) return;
+    setInvite('');
+    void invitePreview(invite)
+      .then((result) =>
+        Alert.alert(
+          `Join ${result.workspaceName}?`,
+          `${result.role} · ${session.user.email}`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Join',
+              onPress: () => {
+                void joinInvite(invite)
+                  .then(refreshSession)
+                  .then(setSession)
+                  .catch((e) => setError(String(e)));
+              },
+            },
+          ],
+        ),
+      )
+      .catch((e) => setError(String(e)));
+  }, [invite, session]);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,7 +132,10 @@ export function HomeScreen({
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) {
+          setBusy(false);
+          setLoaded(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -163,9 +253,16 @@ export function HomeScreen({
               </Pressable>
             ) : (
               <PrimaryButton
-                title="Sign in"
+                title="Sign in to Ziegel"
                 disabled={busy}
-                onPress={() => setDialog('login')}
+                onPress={() => {
+                  setBusy(true);
+                  void login
+                    .start()
+                    .then(() => setDialog('login'))
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setBusy(false));
+                }}
               />
             )}
           </View>
@@ -174,10 +271,41 @@ export function HomeScreen({
             <Text
               style={[styles.accountEmail, { color: theme.mutedForeground }]}
             >
-              {session.user.email}
+              {session.user.name} · {session.user.email}{' '}
+              {details?.billing.status}
             </Text>
           ) : null}
 
+          {invite && !session ? (
+            <Text style={{ color: theme.foreground }}>
+              Sign in to review the invitation.
+            </Text>
+          ) : null}
+          {details?.storage ? (
+            <Text style={{ color: theme.mutedForeground }}>
+              Files {(details.storage.blobBytes / 1e9).toFixed(2)} /{' '}
+              {details.storage.blobQuotaBytes / 1e9} GB · Documents{' '}
+              {(details.storage.docBytes / 2 ** 20).toFixed(1)} /{' '}
+              {details.storage.docQuotaBytes / 2 ** 20} MiB
+            </Text>
+          ) : null}
+          {session ? (
+            <PrimaryButton
+              secondary
+              title="Manage account"
+              onPress={() =>
+                void openAccount('account').catch((e) => setError(String(e)))
+              }
+            />
+          ) : null}
+          {details?.billing.enabled && !details.billing.entitled ? (
+            <PrimaryButton
+              title="Subscribe to Ziegel Sync"
+              onPress={() =>
+                void openAccount('subscribe').catch((e) => setError(String(e)))
+              }
+            />
+          ) : null}
           <View style={styles.list}>
             {hosted.map((ref) => (
               <Pressable
@@ -273,6 +401,21 @@ export function HomeScreen({
             ) : null}
           </View>
         </View>
+        {(['cancel', 'withdraw'] as const).map((page) => (
+          <Pressable
+            accessibilityRole="link"
+            key={page}
+            onPress={() =>
+              void openAccount(page).catch((e) => setError(String(e)))
+            }
+          >
+            <Text style={{ color: theme.mutedForeground }}>
+              {page === 'cancel'
+                ? 'Cancel your contract'
+                : 'Withdraw from a contract'}
+            </Text>
+          </Pressable>
+        ))}
       </ScrollView>
 
       {dialog === 'create' ? (
@@ -288,9 +431,13 @@ export function HomeScreen({
 
       {dialog === 'login' ? (
         <LoginSheet
-          onClose={() => setDialog('')}
+          onClose={() => {
+            void login.cancel();
+            setDialog('');
+          }}
           onDone={(next) => {
             setSession(next);
+            void refreshSession().then(setSession);
             setDialog('');
           }}
         />

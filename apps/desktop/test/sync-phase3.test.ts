@@ -34,10 +34,12 @@ describe('deep-link parser', () => {
       token,
     });
     expect(
-      parseZiegelDeepLink('ziegel://auth/callback?code=pkce_code_12345'),
+      parseZiegelDeepLink(
+        'ziegel://auth/callback?code=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      ),
     ).toEqual({
       kind: 'auth-callback',
-      code: 'pkce_code_12345',
+      code: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     });
   });
 
@@ -596,10 +598,10 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
             { headers },
           );
         }
-        if (req.method === 'POST' && url.pathname === routes.passkeyHandoff) {
+        if (req.method === 'POST' && url.pathname === routes.browserHandoff) {
           return new Response(
             JSON.stringify({
-              browserUrl: `http://127.0.0.1:${server.port}/passkey`,
+              browserUrl: `http://127.0.0.1:${server.port}/sign-in#${'x'.repeat(43)}`,
               expiresAt,
             }),
             { headers },
@@ -638,7 +640,7 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
         expect(previewRemaining).toBeGreaterThan(ttlMs - 2_000);
         expect(previewRemaining).toBeLessThan(ttlMs + 2_000);
 
-        const handoff = await http.startPasskeyHandoff('challenge');
+        const handoff = await http.startBrowserHandoff('challenge');
         const handoffRemaining = Date.parse(handoff.expiresAt) - Date.now();
         expect(handoffRemaining).toBeGreaterThan(ttlMs - 2_000);
         expect(handoffRemaining).toBeLessThan(ttlMs + 2_000);

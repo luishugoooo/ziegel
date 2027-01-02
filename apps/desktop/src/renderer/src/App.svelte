@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {syncStore} from './lib/stores/sync.svelte';
   import { sourceAttachment } from '@ziegel/shared';
   import {readerId as attachmentTabId} from './lib/workspace-layout';
   import { savePreferences } from './lib/storage';
@@ -629,6 +630,9 @@
 </script>
 
 <svelte:window
+  onfocus={() => {
+    if (workbench.syncAccount?.user) void syncStore.refreshAccount();
+  }}
   onkeydown={handleShortcut}
   ondragover={(event) => { if (hasAttachmentFiles(event.dataTransfer)) event.preventDefault(); }}
   ondrop={dropFiles}

@@ -27,7 +27,11 @@ import {
 } from '@ziegel-app/sync-protocol';
 import { DiskSyncStorage } from '../src/main/sync/storage';
 import { WorkspaceManager } from '../src/main/workspace-manager';
-import { createSyncHarness } from './helpers/sync-harness';
+import {
+  browserSignIn,
+  createSyncHarness,
+  handoff,
+} from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
@@ -1032,12 +1036,12 @@ function startMockSyncServer(): MockSyncServer {
         if (srv.upgrade(request, { data: { workspaceId } })) return;
         return new Response('Upgrade failed', { status: 400 });
       }
-      if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
-        const body = (await request.json()) as { email: string };
+      if (url.pathname === '/v1/auth/handoff') return handoff(url);
+      if (url.pathname === '/v1/auth/exchange' && request.method === 'POST') {
         return Response.json({
           token: 'test-token',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          user: { id: 'user-1', email: body.email, name: 'Ada' },
+          user: { id: 'user-1', email: 'ada@example.com', name: 'Ada' },
         });
       }
       if (request.headers.get('authorization') !== 'Bearer test-token') {
@@ -1240,7 +1244,7 @@ describe('copyToWorkspace with synced-but-inactive destination', () => {
     await sync.waitForInactiveFlushes();
     const queued = await storage.listOutbox('', true);
     expect(queued.length).toBeGreaterThan(0);
-    await sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(sync);
     server.mode = 'billing';
     expect(await sync.flushInactiveWorkspace(dest.path)).toBe(false);
     expect(await storage.listOutbox('', true)).toEqual(queued);
@@ -1331,7 +1335,7 @@ describe('copyToWorkspace with synced-but-inactive destination', () => {
     });
     cleanups.push(() => sync.dispose());
 
-    await sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(sync);
 
     // Create destination workspace and share/link it to sync
     const dest = await manager.createManagedWorkspace('Synced Dest');

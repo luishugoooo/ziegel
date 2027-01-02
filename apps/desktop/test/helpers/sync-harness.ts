@@ -44,3 +44,14 @@ export function createSyncHarness(
   });
   return { manager, settings, authStore, sync };
 }
+
+export async function browserSignIn(sync: SyncService) {
+  await sync.startBrowserSignIn();
+  return sync.completeBrowserSignIn('s'.repeat(43));
+}
+export function handoff(url: URL) {
+  return Response.json({
+    browserUrl: `${url.origin}/sign-in#${'h'.repeat(43)}`,
+    expiresAt: new Date(Date.now() + 300000).toISOString(),
+  });
+}

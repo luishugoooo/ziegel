@@ -20,10 +20,13 @@ import {
 } from '@ziegel/sync-core';
 import {
   type AccountBilling,
+  type AccountPage,
   type AccountStorage,
+  AUTH_CODE,
+  accountUrl,
   type BearerSession,
-  type BillingInterval,
   type BlobDownloadPolicy,
+  browserHandoff,
   type CreateInviteRequest,
   type HostedWorkspace,
   META_DOC_ID,
@@ -151,7 +154,6 @@ export class SyncService {
   private authRevision = 0;
   private refreshSeq = 0;
   private appliedRefreshSeq = 0;
-  private accountMutationSeq = 0;
   private disposed = false;
   private workspaceAction = false;
 
@@ -257,7 +259,6 @@ export class SyncService {
     const reconnectIfEntitled = options?.reconnectIfEntitled ?? true;
     const revision = this.authRevision;
     const requestSeq = ++this.refreshSeq;
-    const startMutationSeq = this.accountMutationSeq;
     const endpoint = await this.endpoint();
     const credential = await this.credential(endpoint);
     if (!credential) {
@@ -270,7 +271,17 @@ export class SyncService {
       }
       return this.getAccount();
     }
-    const me = await new SyncHttpClient(endpoint, credential.token).getMe();
+    const me = await new SyncHttpClient(endpoint, credential.token)
+      .getMe()
+      .catch(async (error: unknown) => {
+        if (
+          error instanceof SyncHttpError &&
+          error.status === 401 &&
+          revision === this.authRevision
+        )
+          await this.signOut();
+        throw error;
+      });
     if (
       this.disposed ||
       revision !== this.authRevision ||
@@ -279,38 +290,19 @@ export class SyncService {
       return this.getAccount();
     }
     this.appliedRefreshSeq = requestSeq;
-    if (this.accountMutationSeq === startMutationSeq) {
-      const updated = await this.options.authStore.updateUser(
-        endpoint,
-        credential.token,
-        { id: me.id, email: me.email, name: me.name },
-        me.sessionExpiresAt,
-      );
-      if (
-        !updated ||
-        this.disposed ||
-        revision !== this.authRevision ||
-        requestSeq < this.appliedRefreshSeq
-      ) {
-        return this.getAccount();
-      }
-    } else {
-      if (me.sessionExpiresAt) {
-        await this.options.authStore.updateExpiry(
-          endpoint,
-          credential.token,
-          me.sessionExpiresAt,
-        );
-      }
-      const current = await this.credential(endpoint);
-      if (
-        !current ||
-        current.token !== credential.token ||
-        this.disposed ||
-        revision !== this.authRevision
-      ) {
-        return this.getAccount();
-      }
+    const updated = await this.options.authStore.updateUser(
+      endpoint,
+      credential.token,
+      { id: me.id, email: me.email, name: me.name },
+      me.sessionExpiresAt,
+    );
+    if (
+      !updated ||
+      this.disposed ||
+      revision !== this.authRevision ||
+      requestSeq < this.appliedRefreshSeq
+    ) {
+      return this.getAccount();
     }
     this.cachedAccountState = {
       endpointUrl: endpoint,
@@ -333,16 +325,13 @@ export class SyncService {
     return account;
   }
 
-  async billingCheckout(interval: BillingInterval): Promise<void> {
-    const http = await this.accountHttp();
-    const { url } = await http.createBillingCheckout(interval);
-    await this.openBillingUrl(url, 'checkout', http.endpointUrl);
+  async openAccount(page: AccountPage) {
+    const { endpointUrl, user } = await this.getAccount();
+    await this.options.openExternal(accountUrl(endpointUrl, page, user?.id));
   }
-
-  async billingPortal(): Promise<void> {
-    const http = await this.accountHttp();
-    const { url } = await http.createBillingPortal();
-    await this.openBillingUrl(url, 'portal', http.endpointUrl);
+  async cancelSignIn() {
+    this.authRevision++;
+    this.handoff = undefined;
   }
 
   async handleBillingReturn(
@@ -388,55 +377,52 @@ export class SyncService {
     return account;
   }
 
-  async requestOtp(email: string) {
-    return new SyncHttpClient(await this.endpoint()).requestOtp(email.trim());
-  }
-
-  async verifyOtp(email: string, code: string) {
-    const revision = ++this.authRevision;
-    const endpoint = await this.endpoint();
-    const session = await new SyncHttpClient(endpoint).verifyOtp(
-      email.trim(),
-      code.trim(),
-    );
-    return this.saveAccount(endpoint, session, revision);
-  }
-
-  async startPasskeySignIn() {
+  async startBrowserSignIn() {
+    this.handoff = undefined;
     const revision = ++this.authRevision;
     const endpoint = await this.endpoint();
     const verifier = randomBytes(32).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     const { browserUrl, expiresAt } = await new SyncHttpClient(
       endpoint,
-    ).startPasskeyHandoff(challenge);
-    const browser = new URL(browserUrl);
-    if (browser.origin !== endpoint || browser.username || browser.password)
-      throw new Error('The passkey link does not match the sync server.');
+    ).startBrowserHandoff(challenge);
+    const browser = browserHandoff(endpoint, { browserUrl, expiresAt });
     if (revision !== this.authRevision)
       throw new Error('Sign-in was superseded.');
     this.handoff = { endpoint, verifier, expiresAt };
-    await this.options.openExternal(browser.href);
+    try {
+      await this.options.openExternal(browser);
+    } catch (error) {
+      if (revision === this.authRevision) this.handoff = undefined;
+      throw error;
+    }
     return { expiresAt };
   }
 
-  async completePasskeySignIn(code: string) {
-    const revision = ++this.authRevision;
+  async completeBrowserSignIn(code: string) {
+    if (!AUTH_CODE.test(code.trim())) throw new Error('Invalid sign-in code.');
+    const revision = this.authRevision;
     const pending = this.handoff;
     if (!pending || Date.parse(pending.expiresAt) <= Date.now())
-      throw new Error('Start a new passkey sign-in.');
+      throw new Error('Start a new browser sign-in.');
     const session = await new SyncHttpClient(
       pending.endpoint,
-    ).exchangePasskeyCode(code.trim(), pending.verifier);
-    await this.saveAccount(pending.endpoint, session, revision);
+    ).exchangeBrowserCode(code.trim(), pending.verifier);
+    if (this.handoff !== pending || revision !== this.authRevision) {
+      await new SyncHttpClient(pending.endpoint, session.token)
+        .logout()
+        .catch(() => {});
+      throw new Error('Sign-in was superseded.');
+    }
     this.handoff = undefined;
+    // Invalidate any in-flight refresh of the previous credential.
+    await this.saveAccount(pending.endpoint, session, ++this.authRevision);
     return this.getAccount();
   }
 
   async signOut() {
     const revision = ++this.authRevision;
     this.appliedRefreshSeq = ++this.refreshSeq;
-    this.accountMutationSeq++;
     this.handoff = undefined;
     this.cachedAccountState = undefined;
     const credential = await this.options.authStore
@@ -454,73 +440,6 @@ export class SyncService {
       await new SyncHttpClient(credential.endpointUrl, credential.token)
         .logout()
         .catch(() => {});
-    const account = await this.getAccount();
-    this.emitAccount(account);
-    return account;
-  }
-
-  async updateNickname(value: string | null) {
-    const trimmed = value?.trim() ?? '';
-    if (trimmed.length > 80 || /\p{Cc}/u.test(trimmed)) {
-      throw new Error('Nickname must be 80 characters or fewer.');
-    }
-    const revision = this.authRevision;
-    const endpoint = await this.endpoint();
-    const credential = await this.credential(endpoint);
-    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
-    const requested = trimmed || null;
-    const http = new SyncHttpClient(endpoint, credential.token);
-    const updatedUser = await http.updateMe(requested);
-    if (
-      revision !== this.authRevision ||
-      !(await this.options.authStore.updateUser(
-        endpoint,
-        credential.token,
-        updatedUser,
-      ))
-    ) {
-      throw new Error('Sign-in was superseded.');
-    }
-    this.accountMutationSeq++;
-    const account = await this.getAccount();
-    this.emitAccount(account);
-    return account;
-  }
-
-  async requestEmailChange(email: string) {
-    const trimmed = email.trim();
-    if (!trimmed) throw new Error('Enter a new email address.');
-    const endpoint = await this.endpoint();
-    const credential = await this.credential(endpoint);
-    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
-    return new SyncHttpClient(endpoint, credential.token).requestEmailChange(
-      trimmed,
-    );
-  }
-
-  async verifyEmailChange(email: string, code: string) {
-    const trimmedEmail = email.trim();
-    const trimmedCode = code.trim();
-    if (!trimmedEmail) throw new Error('Enter a new email address.');
-    const revision = this.authRevision;
-    const endpoint = await this.endpoint();
-    const credential = await this.credential(endpoint);
-    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
-    const updatedUser = await new SyncHttpClient(
-      endpoint,
-      credential.token,
-    ).verifyEmailChange(trimmedEmail, trimmedCode);
-    if (
-      revision !== this.authRevision ||
-      !(await this.options.authStore.updateUser(
-        endpoint,
-        credential.token,
-        updatedUser,
-      ))
-    ) {
-      throw new Error('Sign-in was superseded.');
-    }
-    this.accountMutationSeq++;
     const account = await this.getAccount();
     this.emitAccount(account);
     return account;
@@ -1025,9 +944,7 @@ export class SyncService {
         () => undefined,
       );
       this.sessionRefreshInFlight = task.finally(() => {
-        if (this.sessionRefreshInFlight === task) {
-          this.sessionRefreshInFlight = undefined;
-        }
+        this.sessionRefreshInFlight = undefined;
       });
     }
     await this.sessionRefreshInFlight;
@@ -1286,7 +1203,6 @@ export class SyncService {
       throw new Error('Sign-in was superseded.');
     await this.options.authStore.save({ ...session, endpointUrl: endpoint });
     this.appliedRefreshSeq = ++this.refreshSeq;
-    this.accountMutationSeq++;
     this.cachedAccountState = undefined;
     try {
       await this.refreshAccount();
@@ -1456,33 +1372,6 @@ export class SyncService {
       clearInterval(this.billingPollTimer);
       this.billingPollTimer = undefined;
     }
-  }
-
-  private async openBillingUrl(
-    rawUrl: string,
-    kind: 'checkout' | 'portal',
-    endpointUrl: string,
-  ) {
-    const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) {
-      throw new Error('Sync server returned an invalid billing URL.');
-    }
-    const expectedHost =
-      kind === 'checkout' ? 'checkout.stripe.com' : 'billing.stripe.com';
-    const endpoint = new URL(endpointUrl);
-    const isLocalEndpoint =
-      endpoint.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
-    const isLocalTarget =
-      parsed.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-    const allowed =
-      (parsed.protocol === 'https:' && parsed.hostname === expectedHost) ||
-      (isLocalEndpoint && isLocalTarget);
-    if (!allowed) {
-      throw new Error('Sync server returned an untrusted billing URL.');
-    }
-    await this.options.openExternal(parsed.href);
   }
 
   private async connect(link: ActiveLink) {

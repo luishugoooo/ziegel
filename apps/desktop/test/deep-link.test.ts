@@ -302,7 +302,9 @@ describe('DeepLinkController lifecycle', () => {
     });
     controller.consumePendingEvents();
 
-    controller.handleUrl('ziegel://auth/callback?code=code_ok_1234');
+    controller.handleUrl(
+      'ziegel://auth/callback?code=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+    );
     controller.handleUrl('ziegel://billing/return?status=success');
     expect(sent).toEqual([]);
     expect(focusCalls).toBe(2);
@@ -310,8 +312,9 @@ describe('DeepLinkController lifecycle', () => {
     const account = mockAccount();
     const seenStatuses: BillingReturnStatus[] = [];
     controller.setSyncService({
-      completePasskeySignIn: async (code) => {
-        if (code === 'code_fail_1234') throw new Error('Invalid handoff code');
+      completeBrowserSignIn: async (code) => {
+        if (code === 'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy')
+          throw new Error('Invalid handoff code');
         return account;
       },
       handleBillingReturn: async (status) => {
@@ -329,7 +332,9 @@ describe('DeepLinkController lifecycle', () => {
     ]);
 
     sent.length = 0;
-    controller.handleUrl('ziegel://auth/callback?code=code_fail_1234');
+    controller.handleUrl(
+      'ziegel://auth/callback?code=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy',
+    );
     controller.handleUrl('ziegel://billing/return?status=cancel');
     await flushMicrotasks();
     expect(sent).toEqual([

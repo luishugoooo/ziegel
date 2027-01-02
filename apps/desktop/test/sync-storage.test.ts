@@ -9,7 +9,11 @@ import {
   storageUsagePercent,
   storageUsageTone,
 } from '../src/renderer/src/lib/storage-usage';
-import { createSyncHarness } from './helpers/sync-harness';
+import {
+  browserSignIn,
+  createSyncHarness,
+  handoff,
+} from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
@@ -89,7 +93,7 @@ describe('storage usage helpers', () => {
 });
 
 function startStorageMockServer() {
-  let user = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
+  const user = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
   const billing: AccountBilling = {
     enabled: false,
     entitled: true,
@@ -110,7 +114,8 @@ function startStorageMockServer() {
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
+      if (url.pathname === '/v1/auth/handoff') return handoff(url);
+      if (url.pathname === '/v1/auth/exchange' && request.method === 'POST') {
         return Response.json({
           token: 'token-1',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -136,11 +141,6 @@ function startStorageMockServer() {
           await gate.promise;
         }
         return Response.json(snapshot);
-      }
-      if (url.pathname === '/v1/auth/me' && request.method === 'PATCH') {
-        const body = (await request.json()) as { name?: string | null };
-        user = { ...user, name: body.name?.trim() || 'ada' };
-        return Response.json(user);
       }
       if (url.pathname === '/v1/auth/logout' && request.method === 'POST') {
         return new Response(null, { status: 204 });
@@ -180,17 +180,13 @@ describe('SyncService storage usage lifecycle', () => {
       await sync.dispose();
     });
 
-    const signedIn = await sync.verifyOtp('ada@example.com', '123456');
+    const signedIn = await browserSignIn(sync);
     expect(signedIn.storage).toEqual({
       blobBytes: 120 * MiB,
       blobQuotaBytes: 50 * GiB,
       docBytes: 2 * MiB,
       docQuotaBytes: 2 * GiB,
     });
-
-    // Nickname edits preserve cached storage without refetching.
-    const renamed = await sync.updateNickname('Ada Lovelace');
-    expect(renamed.storage).toEqual(signedIn.storage);
 
     // Overlapping older refresh must not overwrite newer storage usage.
     const slowMe = server.holdNextMe();

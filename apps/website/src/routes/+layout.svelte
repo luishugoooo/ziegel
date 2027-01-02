@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { githubUrl, noscoUrl, releasesUrl } from '#lib/links.ts';
+  import { githubUrl, noscoUrl, releasesUrl, syncUrl } from '#lib/links.ts';
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
   import '../app.css';
 
@@ -20,7 +20,7 @@
       <span class="text-base font-semibold tracking-[-0.01em] text-foreground">Ziegel</span>
     </a>
 
-    <nav aria-label="Primary" class="flex items-center gap-3 text-sm sm:gap-5 text-muted-foreground">
+    <nav aria-label="Primary" class="flex flex-wrap items-center gap-3 text-sm sm:gap-5 text-muted-foreground">
       <a
         href="/docs"
         aria-current={isDocs ? 'location' : undefined}
@@ -47,6 +47,7 @@
       >
         GitHub
       </a>
+      <a href={syncUrl + '/account'} class="hover:text-foreground">Sign in</a>
     </nav>
   </header>
 
@@ -66,6 +67,13 @@
       <a href={releasesUrl} class="transition-colors duration-100 hover:text-foreground">Releases</a>
       <a href={githubUrl} class="transition-colors duration-100 hover:text-foreground">GitHub</a>
       <a href={noscoUrl} class="transition-colors duration-100 hover:text-foreground">nosco</a>
+      <a href={syncUrl + '/account'}>Manage account</a>
+      <a href="/legal">Legal</a>
+      <a href={syncUrl + '/documents'}>Provider, terms &amp; privacy</a>
+      <a href={syncUrl + '/cancel'}>Cancel your contract · Verträge hier kündigen</a>
+      <a href={syncUrl + '/withdraw'}>Withdraw from a contract · Vertrag widerrufen</a>
+      <a href={syncUrl + '/report'}>Report content</a>
+      <a href="mailto:support@ziegel.app">Contact</a>
     </div>
   </footer>
 </div>

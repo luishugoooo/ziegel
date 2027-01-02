@@ -39,3 +39,11 @@ For security vulnerabilities, see [SECURITY.md](SECURITY.md) or email `support@z
 ## License & Trademark
 
 Source code is licensed under the [Mozilla Public License 2.0](LICENSE). The Ziegel name, logo, and application icons are excluded and remain All Rights Reserved—see [TRADEMARK.md](TRADEMARK.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Developing with Sync
+
+Use the paired ziegel-sync service with a fresh local database and the 0.4.0 protocol package. Set `ZIEGEL_SYNC_URL` for Electron, `EXPO_PUBLIC_SYNC_URL` for Expo and `VITE_SYNC_URL` for the public website before starting or packaging each client. Match the service's `PUBLIC_URL` exactly, for example `http://localhost:8787` on the same machine. Devices need a reachable HTTPS origin and an installed app with the `ziegel` scheme.
+
+Sign in opens the system browser. Complete registration with the link in the development server's private mailbox, continue as the displayed account and open Ziegel or paste the short-lived code in the waiting app. The browser has its own session. Sign out on each device or revoke it from Manage account. The public website links to the same origin for approved documents and account actions.
+
+With disposable Postgres and MinIO running, set `ZIEGEL_SYNC_REPO` to the absolute path of the paired checkout and run `bun test --timeout 20000 apps/desktop/test/sync-vertical-slice.test.ts`. Set `TEST_POSTGRES_PORT` and `TEST_MINIO_PORT` for nonstandard local ports.
