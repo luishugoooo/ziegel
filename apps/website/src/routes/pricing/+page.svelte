@@ -145,13 +145,21 @@
     </div>
   </div>
 
-  <p class="pt-1 text-xs leading-relaxed text-muted-foreground">
-    {#if currency === 'eur'}
-      Prices include VAT. Yearly plans are prepaid and never auto-renew.
-    {:else}
-      Prices exclude applicable taxes. Yearly plans are prepaid and never auto-renew.
-    {/if}
-  </p>
+  <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
+    <p class="text-xs leading-relaxed text-muted-foreground">
+      {#if currency === 'eur'}
+        Prices include VAT. Yearly plans are prepaid and never auto-renew.
+      {:else}
+        Prices exclude applicable taxes. Yearly plans are prepaid and never auto-renew.
+      {/if}
+    </p>
+    <a
+      href={syncUrl + '/subscribe'}
+      class="inline-flex h-8 items-center rounded-md bg-primary px-3.5 text-sm font-medium text-primary-foreground transition-opacity duration-100 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+    >
+      Subscribe to Ziegel Sync
+    </a>
+  </div>
 </section>
 
 <section aria-labelledby="included-heading" class="mt-12 border-t border-border pt-10">
@@ -171,13 +179,10 @@
       <dd class="text-lg font-semibold tracking-[-0.02em] text-foreground">Unlimited</dd>
     </div>
   </dl>
-  <p class="mt-4 text-sm text-muted-foreground">
-    File storage totals 25 billion bytes, up to 10 GiB per workspace and 256 MiB per file.
-    Documents and history have a separate 2 GiB limit, up to 512 MiB per workspace.
-    Guest contributions count toward the owner’s limits. Sync pauses when the owner’s plan ends.
-    Keep local backups. Sync does not provide end-to-end encryption.
+  <p class="mt-4 text-xs leading-relaxed text-muted-foreground">
+    25 GB file storage (up to 10 GiB per workspace and 256 MiB per file) plus 2 GiB for documents and history (512 MiB per workspace).
+    Guest uploads count toward the owner’s quota. Sync pauses when a plan ends and does not provide end-to-end encryption — keep local backups.
   </p>
-  <a class="mt-5 inline-block text-sm text-ziegel-link underline" href={syncUrl + '/subscribe'}>Subscribe to Ziegel Sync</a>
 
   <ul class="mt-6 space-y-3.5 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
     <li>

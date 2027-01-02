@@ -39,7 +39,7 @@
   {#if account?.user}
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-auto truncate text-xs">{account.user.name} · {account.user.email}</span>
-      <Button size="sm" disabled={busy} onclick={()=>void run(()=>api.openAccount('account'))}>Manage account</Button>
+      <Button size="sm" variant="outline" disabled={busy} onclick={()=>void run(()=>api.openAccount('account'))}>Manage account</Button>
       <Button size="sm" variant="ghost" disabled={busy} onclick={()=>void run(async()=>{syncStore.account=await api.signOut()})}>Sign out</Button>
     </div>
   {:else if account}
@@ -68,10 +68,6 @@
     </section>
   {/if}
 
-  <div class="flex flex-wrap gap-1">
-    <Button size="sm" variant="ghost" onclick={()=>void run(()=>api.openAccount('cancel'))}>Cancel your contract</Button>
-    <Button size="sm" variant="ghost" onclick={()=>void run(()=>api.openAccount('withdraw'))}>Withdraw from a contract</Button>
-  </div>
   {#if error || status.reason}
     <p role="alert" class="wrap-break-word text-xs text-destructive">
       {error || status.reason}
