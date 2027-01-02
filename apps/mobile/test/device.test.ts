@@ -36,12 +36,108 @@ mock.module('expo-sqlite', () => ({
     },
   }),
 }));
-mock.module('expo/fetch', () => ({ fetch }));
-mock.module('expo-crypto', () => ({ randomUUID: crypto.randomUUID }));
+let browserUrl = '';
+let challenge = '';
+let credential = '';
+let beforeUnauthorized: (() => void) | undefined;
+const stored = new Map<string, string>();
+const issued = {
+  user: { id: 'ada', name: 'Ada', email: 'ada@example.test' },
+  token: 'secret-device-token',
+  expiresAt: new Date(Date.now() + 90000).toISOString(),
+};
+mock.module('expo/fetch', () => ({
+  async fetch(url: string, options: RequestInit) {
+    const request = new Request(url, options);
+    expect(options.redirect).toBe('error');
+    expect(options.credentials).toBe('omit');
+    if (url.endsWith('/handoff')) {
+      challenge = (await request.json()).challenge;
+      return Response.json({
+        browserUrl: `${new URL(url).origin}/sign-in#${'b'.repeat(43)}`,
+        expiresAt: issued.expiresAt,
+      });
+    }
+    if (url.endsWith('/exchange')) {
+      const { code, verifier } = await request.json();
+      expect(code).toBe('a'.repeat(43));
+      expect(
+        new Bun.CryptoHasher('sha256').update(verifier).digest('base64url'),
+      ).toBe(challenge);
+      return Response.json(issued);
+    }
+    credential = request.headers.get('authorization') ?? '';
+    if (url.endsWith('/logout')) return new Response(null, { status: 204 });
+    if (beforeUnauthorized) {
+      beforeUnauthorized();
+      beforeUnauthorized = undefined;
+      return new Response(null, { status: 401 });
+    }
+    return Response.json({
+      ...issued.user,
+      billing: { enabled: true, entitled: false },
+    });
+  },
+}));
+mock.module('expo-crypto', () => ({
+  randomUUID: crypto.randomUUID,
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  CryptoEncoding: { BASE64: 'base64' },
+  async getRandomBytesAsync(n: number) {
+    return crypto.getRandomValues(new Uint8Array(n));
+  },
+  async digestStringAsync(_: string, value: string) {
+    return new Bun.CryptoHasher('sha256').update(value).digest('base64');
+  },
+}));
 mock.module('expo-document-picker', () => ({ getDocumentAsync() {} }));
-mock.module('expo-secure-store', () => ({}));
-mock.module('react-native', () => ({ Linking: {} }));
-const { device } = await import('../src/device');
+mock.module('expo-secure-store', () => ({
+  async getItemAsync(key: string) {
+    return stored.get(key);
+  },
+  async setItemAsync(key: string, value: string) {
+    stored.set(key, value);
+  },
+  async deleteItemAsync(key: string) {
+    stored.delete(key);
+  },
+}));
+mock.module('react-native', () => ({
+  Linking: {
+    async openURL(value: string) {
+      browserUrl = value;
+    },
+  },
+}));
+const { device, login, openAccount, refreshSession } = await import(
+  '../src/device'
+);
+test('mobile binds an S256 exchange to secure storage, refreshes billing and logs out', async () => {
+  await login.start();
+  expect(challenge).toHaveLength(43);
+  expect(browserUrl).toContain('/sign-in#');
+  await login.finish('a'.repeat(43));
+  expect(await device.session()).not.toHaveProperty('token');
+  expect(await refreshSession()).toHaveProperty('user.billing.entitled', false);
+  await openAccount('subscribe');
+  expect(browserUrl).toEndWith('/subscribe#app=ada');
+  expect(browserUrl).not.toContain(issued.token);
+  await device.logout();
+  expect(credential).toBe(`Bearer ${issued.token}`);
+  expect(stored.size).toBe(0);
+});
+test('a late 401 cannot remove a new credential for the same mobile account', async () => {
+  await login.start();
+  await login.finish('a'.repeat(43));
+  beforeUnauthorized = () => {
+    const session = JSON.parse(stored.get('ziegel.session') ?? '{}');
+    stored.set('ziegel.session', JSON.stringify({ ...session, token: 'new' }));
+  };
+  expect(await refreshSession()).toHaveProperty('user.id', 'ada');
+  beforeUnauthorized = () => {};
+  expect(await refreshSession()).toBeNull();
+  expect(stored.size).toBe(0);
+});
 const hash = 'a'.repeat(64);
 
 for (const start of ['document', 'cache']) {

@@ -17,8 +17,11 @@ import {
   billingPlanSummary,
 } from '../src/renderer/src/lib/billing-copy';
 import type { SyncStatus } from '../src/shared/ipc';
-
-import { createSyncHarness } from './helpers/sync-harness';
+import {
+  browserSignIn,
+  createSyncHarness,
+  handoff,
+} from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
@@ -55,7 +58,7 @@ function startBillingMockServer() {
   let blobHeadStatus = 404;
   let meCallsBeforeEntitled = 0;
   let cancelAfterResponse = false;
-  let checkoutUrlOverride: string | undefined;
+
   let holdFirstMe: PromiseWithResolvers<void> | undefined;
   const workspaces = new Map<string, HostedWorkspace>();
   const sockets = new Set<Bun.ServerWebSocket<{ workspaceId: string }>>();
@@ -72,7 +75,8 @@ function startBillingMockServer() {
         if (srv.upgrade(request, { data: { workspaceId } })) return;
         return new Response('Upgrade failed', { status: 400 });
       }
-      if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
+      if (url.pathname === '/v1/auth/handoff') return handoff(url);
+      if (url.pathname === '/v1/auth/exchange' && request.method === 'POST') {
         return Response.json({
           token: 'token-1',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -110,35 +114,6 @@ function startBillingMockServer() {
           }
         }
         return Response.json({ ...user, billing });
-      }
-      if (url.pathname === '/v1/auth/me' && request.method === 'PATCH') {
-        const body = (await request.json()) as { name?: string | null };
-        user = { ...user, name: body.name?.trim() || 'ada' };
-        return Response.json(user);
-      }
-      if (
-        url.pathname === '/v1/auth/email/verify' &&
-        request.method === 'POST'
-      ) {
-        const body = (await request.json()) as { email: string; code: string };
-        user = { ...user, email: body.email.trim().toLowerCase() };
-        return Response.json(user);
-      }
-      if (
-        url.pathname === '/v1/billing/checkout' &&
-        request.method === 'POST'
-      ) {
-        const body = (await request.json()) as { interval: string };
-        return Response.json({
-          url:
-            checkoutUrlOverride ??
-            `https://checkout.stripe.com/c/pay/cs_${body.interval}`,
-        });
-      }
-      if (url.pathname === '/v1/billing/portal' && request.method === 'POST') {
-        return Response.json({
-          url: 'https://billing.stripe.com/p/session/bps_1',
-        });
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
         const body = (await request.json()) as { workspaceId: string };
@@ -281,8 +256,8 @@ function startBillingMockServer() {
     setEntitledAfterMeCalls(count: number) {
       meCallsBeforeEntitled = count;
     },
-    setCheckoutUrlOverride(url: string | undefined) {
-      checkoutUrlOverride = url;
+    rename(name: string) {
+      user = { ...user, name };
     },
     holdNextMe() {
       const gate = Promise.withResolvers<void>();
@@ -460,28 +435,15 @@ describe('SyncService billing lifecycle', () => {
     });
 
     // Sign in fetches billing via /v1/auth/me
-    const signedIn = await service.verifyOtp('ada@example.com', '123456');
+    const signedIn = await browserSignIn(service);
     expect(signedIn.billing?.entitled).toBe(true);
     expect(signedIn.billing?.status).toBe('active');
 
-    // Nickname and email updates must NOT wipe cached billing
-    const renamed = await service.updateNickname('Ada Lovelace');
-    expect(renamed.user?.name).toBe('Ada Lovelace');
-    expect(renamed.billing?.status).toBe('active');
-
-    const reemailed = await service.verifyEmailChange(
-      'ada.new@example.com',
-      '123456',
-    );
-    expect(reemailed.user?.email).toBe('ada.new@example.com');
-    expect(reemailed.billing?.status).toBe('active');
-
-    // Checkout & Portal open external Stripe URLs
-    await service.billingCheckout('yearly');
-    await service.billingPortal();
-    expect(openedUrls).toEqual([
-      'https://checkout.stripe.com/c/pay/cs_yearly',
-      'https://billing.stripe.com/p/session/bps_1',
+    await service.openAccount('subscribe');
+    await service.openAccount('account');
+    expect(openedUrls.slice(-2)).toEqual([
+      `${server.url}/subscribe#app=user-1`,
+      `${server.url}/account#app=user-1`,
     ]);
 
     // Share a workspace and verify it connects
@@ -554,17 +516,6 @@ describe('SyncService billing lifecycle', () => {
     expect(afterEntries).toEqual(beforeEntries);
     expect(statuses.some((s) => s.state === 'revoked')).toBe(false);
 
-    // Reject untrusted Checkout host (even HTTPS) and mismatched Stripe host
-    server.setCheckoutUrlOverride('https://evil.example/pay');
-    await expect(service.billingCheckout('monthly')).rejects.toThrow(
-      /untrusted billing URL/i,
-    );
-    server.setCheckoutUrlOverride('https://billing.stripe.com/p/session/wrong');
-    await expect(service.billingCheckout('monthly')).rejects.toThrow(
-      /untrusted billing URL/i,
-    );
-    server.setCheckoutUrlOverride(undefined);
-
     // Portal return polls and reconnects automatically when webhook lands after return
     server.setBlobHeadStatus(404);
     server.setEntitledAfterMeCalls(2);
@@ -578,7 +529,7 @@ describe('SyncService billing lifecycle', () => {
     // Older overlapping refreshAccount must not overwrite a newer nickname edit or newer billing state
     const slowMe = server.holdNextMe();
     const staleRefresh = service.refreshAccount();
-    await service.updateNickname('Fresh Name');
+    server.rename('Fresh Name');
     server.setBilling({
       enabled: true,
       entitled: true,
@@ -606,7 +557,7 @@ test('portal return waits for a delayed cancellation while still entitled', asyn
     { endpointOverride: server.url },
   );
   cleanups.push(() => sync.dispose());
-  const account = await sync.verifyOtp('ada@example.com', '123456');
+  const account = await browserSignIn(sync);
   expect(account.billing?.plan).toMatchObject({ renews: true });
   server.cancelAfterNextResponse();
   const updated = await sync.handleBillingReturn('portal');

@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { syncUrl } from '#lib/links.ts';
   type Currency = 'eur' | 'usd';
 
   let currency = $state<Currency>('eur');
 
   const symbol = $derived(currency === 'eur' ? '€' : '$');
-  const taxNote = $derived(currency === 'eur' ? 'incl. VAT' : '+ taxes');
+  const taxNote = $derived(currency === 'eur' ? 'Germany · incl. VAT' : 'US · plus applicable taxes');
 
   function scrollToStudentOffer(event: MouseEvent) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -131,7 +132,7 @@
     <div>
       <h2 class="text-sm font-semibold text-foreground">Monthly</h2>
       <p class="mt-1 font-serif text-[0.9375rem] leading-[1.6] text-muted-foreground">
-        Recurring monthly subscription. Cancel anytime.
+        Charged monthly in advance until canceled. Cancel anytime to stop the next renewal. Access continues through your paid month.
       </p>
     </div>
 
@@ -170,6 +171,13 @@
       <dd class="text-lg font-semibold tracking-[-0.02em] text-foreground">Unlimited</dd>
     </div>
   </dl>
+  <p class="mt-4 text-sm text-muted-foreground">
+    File storage totals 25 billion bytes, up to 10 GiB per workspace and 256 MiB per file.
+    Documents and history have a separate 2 GiB limit, up to 512 MiB per workspace.
+    Guest contributions count toward the owner’s limits. Sync pauses when the owner’s plan ends.
+    Keep local backups. Sync does not provide end-to-end encryption.
+  </p>
+  <a class="mt-5 inline-block text-sm text-ziegel-link underline" href={syncUrl + '/subscribe'}>Subscribe to Ziegel Sync</a>
 
   <ul class="mt-6 space-y-3.5 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
     <li>
@@ -212,12 +220,12 @@
         <a
           href="mailto:support@ziegel.app"
           class="text-ziegel-link underline decoration-ziegel-link/40 underline-offset-3 transition-colors duration-100 hover:decoration-ziegel-link"
-        >support@ziegel.app</a>. Your full name, institution, and enrollment status should be clearly identifiable.
+        >support@ziegel.app</a>. Show only your name, institution, enrollment status and current enrollment dates. Hide student numbers, address, photo, date of birth, codes and unrelated details.
       </span>
     </li>
     <li class="flex items-baseline gap-3">
       <span class="shrink-0 font-sans text-sm font-medium text-foreground tabular-nums">3.</span>
-      <span>Receive a personalized discount code for the student plan.</span>
+      <span>Apply your code to the yearly pass at checkout and verify the discounted total before paying.</span>
     </li>
   </ol>
 </section>

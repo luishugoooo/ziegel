@@ -2,6 +2,10 @@
 
 Every Ziegel workspace is a folder on your computer. You can work offline, back it up however you like or track it with Git, since your Markdown notes and Typst drafts are plain text files.
 
+Choose *Sign in to Ziegel* to open your browser. Verify your email and choose a password when creating an account. You can add a passkey in *Manage account*. Confirm the account in the browser, then choose *Open Ziegel* or paste the browser code into the app. Never send this code to someone else.
+
+Browser and app sessions are separate. Use *Manage account* to revoke devices, manage a subscription or retrieve cloud data after expiry.
+
 ## Write with a coauthor
 
 With [Ziegel Sync](/pricing), open the workspace menu and choose *Share / Sync workspace… → Share workspace*. Pick *Editor* if your coauthor will edit alongside you, or *Viewer* for read-only access.

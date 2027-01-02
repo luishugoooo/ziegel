@@ -1,18 +1,28 @@
 import { fromByteArray } from 'base64-js';
 import { fetch } from 'expo/fetch';
-import { randomUUID } from 'expo-crypto';
+import {
+  CryptoDigestAlgorithm,
+  CryptoEncoding,
+  digestStringAsync,
+  getRandomBytesAsync,
+  randomUUID,
+} from 'expo-crypto';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File, FileMode, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { openDatabaseSync } from 'expo-sqlite';
 import { Linking } from 'react-native';
 import {
-  type BearerSession,
+  type AccountPage,
+  accountUrl,
+  type InvitePreviewResponse,
   type ListWorkspacesResponse,
+  type MeResponse,
   routes,
   type WsTicketResponse,
 } from '../../../packages/sync-protocol/src/rest';
 import type { BlobKind, Device, Session } from './api';
+import { handoff } from './handoff';
 
 const db = openDatabaseSync('ziegel.db');
 db.execSync(
@@ -49,7 +59,9 @@ const SYNC_URL = server(
 async function auth() {
   const raw = await SecureStore.getItemAsync(authKey);
   if (!raw) throw new Error('Sign in to Ziegel Sync.');
-  return JSON.parse(raw) as Session & { token: string };
+  const session = JSON.parse(raw) as Session & { token: string };
+  if (session.origin !== SYNC_URL) throw new Error('Sign in to this server.');
+  return session;
 }
 async function request<T>(
   path: string,
@@ -58,6 +70,7 @@ async function request<T>(
 ): Promise<T> {
   const account = unauthenticated ? null : await auth();
   const response = await fetch((account?.origin ?? SYNC_URL) + path, {
+    credentials: 'omit',
     method: body ? 'POST' : 'GET',
     headers: {
       ...(account ? { Authorization: `Bearer ${account.token}` } : {}),
@@ -67,6 +80,8 @@ async function request<T>(
     redirect: 'error',
     signal: AbortSignal.timeout(25000),
   });
+  if (response.status === 401 && account)
+    throw new SessionExpired(account.token);
   if (!response.ok)
     throw new Error(
       (await response.json().catch(() => null))?.message ??
@@ -138,6 +153,83 @@ async function download(workspace: string, hash: string, kind: BlobKind) {
     if (tmp.exists && tmp.name.endsWith('.part')) await tmp.delete();
   }
 }
+class SessionExpired extends Error {
+  constructor(readonly rejected: string) {
+    super('Sign in to Ziegel Sync again.');
+  }
+}
+// A delayed 401 must never discard credentials from a newer sign-in.
+let credentialWrite = Promise.resolve();
+function updateCredentials(write: () => Promise<void>) {
+  const result = credentialWrite.then(write);
+  credentialWrite = result.catch(() => {});
+  return result;
+}
+const pendingKey = 'ziegel.pending';
+function safe(value: string) {
+  return value.replaceAll('/', '_').replaceAll('+', '-').replaceAll('=', '');
+}
+export const login = handoff(SYNC_URL, {
+  async proof() {
+    const verifier = safe(fromByteArray(await getRandomBytesAsync(32)));
+    return {
+      verifier,
+      challenge: safe(
+        await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, {
+          encoding: CryptoEncoding.BASE64,
+        }),
+      ),
+    };
+  },
+  start: (challenge) => request(routes.browserHandoff, { challenge }, true),
+  async open(url) {
+    await Linking.openURL(url);
+  },
+  async read() {
+    return JSON.parse((await SecureStore.getItemAsync(pendingKey)) ?? 'null');
+  },
+  write: (value) =>
+    value
+      ? SecureStore.setItemAsync(pendingKey, JSON.stringify(value))
+      : SecureStore.deleteItemAsync(pendingKey),
+  exchange: (code, verifier) =>
+    request(routes.browserExchange, { code, verifier }, true),
+  save: (session) =>
+    updateCredentials(() =>
+      SecureStore.setItemAsync(
+        authKey,
+        JSON.stringify({ ...session, origin: SYNC_URL }),
+      ),
+    ),
+});
+export async function refreshSession() {
+  const session = await device.session();
+  if (!session) return null;
+  try {
+    const user = await request<MeResponse>(routes.me);
+    return { origin: SYNC_URL, user };
+  } catch (error) {
+    if (error instanceof SessionExpired) {
+      await updateCredentials(async () => {
+        const raw = await SecureStore.getItemAsync(authKey);
+        if (raw && JSON.parse(raw).token === error.rejected)
+          await SecureStore.deleteItemAsync(authKey);
+      });
+      return device.session();
+    }
+    return session;
+  }
+}
+export async function openAccount(page: AccountPage) {
+  const id = (await device.session())?.user.id;
+  await Linking.openURL(accountUrl(SYNC_URL, page, id));
+}
+export function invitePreview(token: string) {
+  return request<InvitePreviewResponse>(routes.invitePreview(token));
+}
+export function joinInvite(token: string) {
+  return request(routes.inviteRedeem(token), {});
+}
 const pending = new Map<string, Promise<number>>();
 export const device: Device = {
   async read(scope, key) {
@@ -176,27 +268,14 @@ export const device: Device = {
     const raw = await SecureStore.getItemAsync(authKey);
     if (!raw) return null;
     const { origin, user } = JSON.parse(raw);
-    return { origin, user };
-  },
-  async code(email) {
-    await request(routes.otpRequest, { email }, true);
-  },
-  async login(email, code) {
-    const { token, user } = await request<BearerSession>(
-      routes.otpVerify,
-      { email, code },
-      true,
-    );
-    const account = { origin: SYNC_URL, user };
-    await SecureStore.setItemAsync(
-      authKey,
-      JSON.stringify({ ...account, token }),
-    );
-    return account;
+    return origin === SYNC_URL ? { origin, user } : null;
   },
   async logout() {
-    await request(routes.logout, {}).catch(() => {});
-    await SecureStore.deleteItemAsync(authKey);
+    await login.cancel();
+    await updateCredentials(async () => {
+      await request(routes.logout, {}).catch(() => {});
+      await SecureStore.deleteItemAsync(authKey);
+    });
   },
   async workspaces() {
     return (await request<ListWorkspacesResponse>(routes.workspaces))

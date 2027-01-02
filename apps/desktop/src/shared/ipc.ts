@@ -33,8 +33,8 @@ import type {
 import type {
   Account,
   AccountBilling,
+  AccountPage,
   AccountStorage,
-  BillingInterval,
   BlobDownloadPolicy,
   CreateInviteRequest,
   CreateInviteResponse,
@@ -43,7 +43,6 @@ import type {
   ListInvitesResponse,
   ListMembersResponse,
   MemberRole,
-  OtpRequestResponse,
   WorkspaceMember,
   WorkspaceRole,
 } from '@ziegel-app/sync-protocol';
@@ -654,16 +653,11 @@ export interface ZiegelApi {
   sync: {
     getAccount(): Promise<SyncAccount>;
     refreshAccount(): Promise<SyncAccount>;
-    billingCheckout(interval: BillingInterval): Promise<void>;
-    billingPortal(): Promise<void>;
-    requestOtp(email: string): Promise<OtpRequestResponse>;
-    verifyOtp(email: string, code: string): Promise<SyncAccount>;
-    startPasskeySignIn(): Promise<{ expiresAt: string }>;
-    completePasskeySignIn(code: string): Promise<SyncAccount>;
+    openAccount(page: AccountPage): Promise<void>;
+    cancelSignIn(): Promise<void>;
+    startBrowserSignIn(): Promise<{ expiresAt: string }>;
+    completeBrowserSignIn(code: string): Promise<SyncAccount>;
     signOut(): Promise<SyncAccount>;
-    updateNickname(name: string | null): Promise<SyncAccount>;
-    requestEmailChange(email: string): Promise<OtpRequestResponse>;
-    verifyEmailChange(email: string, code: string): Promise<SyncAccount>;
     getStatus(): Promise<SyncStatus>;
     listRemoteWorkspaces(): Promise<HostedWorkspace[]>;
     openRemoteWorkspace(input: OpenRemoteWorkspace): Promise<WorkspaceSnapshot>;

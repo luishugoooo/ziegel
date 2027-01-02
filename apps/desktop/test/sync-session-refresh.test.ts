@@ -2,7 +2,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import type { AccountBilling } from '@ziegel-app/sync-protocol';
 import { SyncHttpClient } from '../src/main/sync/http-client';
-import { createSyncHarness } from './helpers/sync-harness';
+import {
+  browserSignIn,
+  createSyncHarness,
+  handoff,
+} from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
@@ -52,7 +56,8 @@ function startSessionMockServer(initial?: {
           new Date(Date.now() + dateHeaderOffsetMs).toUTCString(),
         );
       }
-      if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
+      if (url.pathname === '/v1/auth/handoff') return handoff(url);
+      if (url.pathname === '/v1/auth/exchange' && request.method === 'POST') {
         return Response.json(
           {
             token: 'token-1',
@@ -91,11 +96,6 @@ function startSessionMockServer(initial?: {
           { headers },
         );
       }
-      if (url.pathname === '/v1/auth/me' && request.method === 'PATCH') {
-        const body = (await request.json()) as { name?: string | null };
-        user = { ...user, name: body.name?.trim() || 'ada' };
-        return Response.json(user, { headers });
-      }
       if (url.pathname === '/v1/auth/logout' && request.method === 'POST') {
         return new Response(null, { status: 204, headers });
       }
@@ -109,6 +109,9 @@ function startSessionMockServer(initial?: {
 
   return {
     url: `http://127.0.0.1:${server.port}`,
+    rename(name: string) {
+      user = { ...user, name };
+    },
     get meCount() {
       return meCount;
     },
@@ -182,7 +185,7 @@ describe('desktop sliding session refresh', () => {
     expect(await sync.refreshSessionIfDue()).toBe(false);
     expect(server.meCount).toBe(0);
 
-    await sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(sync);
     server.resetMeCount();
 
     // Fresh 30-day session does not trigger a network refresh.
@@ -241,14 +244,14 @@ describe('desktop sliding session refresh', () => {
       await sync.dispose();
     });
 
-    await sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(sync);
     const agedExpiry = new Date(Date.now() + 10 * DAY_MS).toISOString();
     await authStore.updateExpiry(server.url, 'token-1', agedExpiry);
 
     const gate = server.holdNextMe();
     const refreshPromise = sync.refreshAccount();
     await gate.started;
-    await sync.updateNickname('Ada Lovelace');
+    server.rename('Ada Lovelace');
     gate.resolve();
     await refreshPromise;
 
@@ -275,7 +278,7 @@ describe('desktop sliding session refresh', () => {
       await sync.dispose();
     });
 
-    await sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(sync);
     await authStore.updateExpiry(
       server.url,
       'token-1',
@@ -285,7 +288,12 @@ describe('desktop sliding session refresh', () => {
 
     sync.startSessionRefresh();
     const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && server.meCount === 0) {
+    // The server can see the request before the encrypted store has committed the response.
+    while (
+      Date.now() < deadline &&
+      Date.parse((await sync.getAccount()).expiresAt ?? '') - Date.now() <
+        29.5 * DAY_MS
+    ) {
       await Bun.sleep(10);
     }
     expect(server.meCount).toBe(1);

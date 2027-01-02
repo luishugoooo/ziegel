@@ -1,4 +1,5 @@
 import { parseZiegelUrl, type SourceLink } from '@ziegel/shared';
+import { callbackCode } from '@ziegel-app/sync-protocol';
 import type { SyncAccount, SyncDeepLinkEvent } from '../../shared/ipc';
 
 export type BillingReturnStatus = 'success' | 'cancel' | 'portal';
@@ -11,7 +12,7 @@ export type ParsedDeepLink =
   | ({ kind: 'source' } & SourceLink);
 
 export interface DeepLinkSyncAdapter {
-  completePasskeySignIn(code: string): Promise<SyncAccount>;
+  completeBrowserSignIn(code: string): Promise<SyncAccount>;
   handleBillingReturn(status: BillingReturnStatus): Promise<SyncAccount>;
 }
 
@@ -22,7 +23,6 @@ export interface DeepLinkControllerDeps {
 
 const SCHEME_PREFIX = /^ziegel:\/\//i;
 const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,256}$/;
-const AUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{4,512}$/;
 function parseRawPathSegments(rawPath: string): string[] | null {
   if (!rawPath) return [];
   if (!rawPath.startsWith('/')) return null;
@@ -135,8 +135,8 @@ export function parseZiegelDeepLink(raw: string): ParsedDeepLink | null {
     if (pathSegments.length !== 1 || pathSegments[0] !== 'callback') {
       return null;
     }
-    const code = query.get('code')?.trim() ?? '';
-    if (!AUTH_CODE_PATTERN.test(code)) return null;
+    const code = callbackCode(trimmed);
+    if (!code) return null;
     return { kind: 'auth-callback', code };
   }
 
@@ -270,7 +270,7 @@ export class DeepLinkController {
     }
 
     void service
-      .completePasskeySignIn(parsed.code)
+      .completeBrowserSignIn(parsed.code)
       .then((account) => this.emit({ kind: 'auth-completed', account }))
       .catch((error: unknown) =>
         this.emit({

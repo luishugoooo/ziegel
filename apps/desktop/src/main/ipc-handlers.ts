@@ -468,10 +468,8 @@ export interface AppHandlerDependencies {
   sync: Pick<
     SyncService,
     | 'applyMirrorDelta'
-    | 'billingCheckout'
-    | 'billingPortal'
     | 'closeMirror'
-    | 'completePasskeySignIn'
+    | 'completeBrowserSignIn'
     | 'createInvite'
     | 'deleteActiveWorkspace'
     | 'deleteRemoteWorkspace'
@@ -492,8 +490,6 @@ export interface AppHandlerDependencies {
     | 'previewInvite'
     | 'refreshAccount'
     | 'removeMember'
-    | 'requestEmailChange'
-    | 'requestOtp'
     | 'restoreFileRevision'
     | 'resumePaused'
     | 'revokeInvite'
@@ -501,12 +497,11 @@ export interface AppHandlerDependencies {
     | 'setBlobPolicy'
     | 'shareActiveWorkspace'
     | 'signOut'
-    | 'startPasskeySignIn'
+    | 'openAccount'
+    | 'cancelSignIn'
+    | 'startBrowserSignIn'
     | 'unlinkActiveWorkspace'
     | 'updateMemberRole'
-    | 'updateNickname'
-    | 'verifyEmailChange'
-    | 'verifyOtp'
   >;
   spellcheck: Pick<
     SpellcheckService,
@@ -622,17 +617,12 @@ export function createAppHandlers({
     sync: {
       getAccount: async (...args) => sync.getAccount(...args),
       refreshAccount: async (...args) => sync.refreshAccount(...args),
-      billingCheckout: async (...args) => sync.billingCheckout(...args),
-      billingPortal: async (...args) => sync.billingPortal(...args),
-      requestOtp: async (...args) => sync.requestOtp(...args),
-      verifyOtp: async (...args) => sync.verifyOtp(...args),
-      startPasskeySignIn: async (...args) => sync.startPasskeySignIn(...args),
-      completePasskeySignIn: async (...args) =>
-        sync.completePasskeySignIn(...args),
+      openAccount: async (...args) => sync.openAccount(...args),
+      cancelSignIn: async () => sync.cancelSignIn(),
+      startBrowserSignIn: async (...args) => sync.startBrowserSignIn(...args),
+      completeBrowserSignIn: async (...args) =>
+        sync.completeBrowserSignIn(...args),
       signOut: async (...args) => sync.signOut(...args),
-      updateNickname: async (...args) => sync.updateNickname(...args),
-      requestEmailChange: async (...args) => sync.requestEmailChange(...args),
-      verifyEmailChange: async (...args) => sync.verifyEmailChange(...args),
       getStatus: async (...args) => sync.getStatus(...args),
       listRemoteWorkspaces: async () => sync.listRemoteWorkspaces(),
       openRemoteWorkspace: async (input) => {

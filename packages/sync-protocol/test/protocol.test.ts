@@ -3,8 +3,10 @@ import fixture from '../fixtures/v2/frames.json';
 import rest from '../fixtures/v2/rest.json';
 import {
   API_ERROR_CODES,
+  accountUrl,
+  browserHandoff,
+  callbackCode,
   decodeFrame,
-  EMAIL_OTP_PATTERN,
   encodeFrame,
   type Frame,
   formatInviteCode,
@@ -73,15 +75,9 @@ test('rejects invalid UTF-8, unsafe numbers, wrong versions, tags and flags', ()
 test('REST fixtures cover auth, workspaces, membership, invitations and blob endpoints', () => {
   const id = 'workspace-1';
   const expected = [
-    routes.otpRequest,
-    routes.otpVerify,
-    routes.emailChangeRequest,
-    routes.emailChangeVerify,
-    routes.passkeyHandoff,
-    routes.passkeyExchange,
+    routes.browserHandoff,
+    routes.browserExchange,
     routes.me,
-    routes.billingCheckout,
-    routes.billingPortal,
     routes.wsTicket,
     routes.logout,
     routes.workspaces,
@@ -98,16 +94,6 @@ test('REST fixtures cover auth, workspaces, membership, invitations and blob end
   expect(new Set(rest.cases.map((item) => item.path))).toEqual(
     new Set(expected),
   );
-  const otp = rest.cases.find((item) => item.path === routes.otpVerify)?.request
-    ?.code;
-  expect(otp).toBe('010203');
-  expect(EMAIL_OTP_PATTERN.test(otp ?? '')).toBe(true);
-  const emailChangeOtp = rest.cases.find(
-    (item) => item.path === routes.emailChangeVerify,
-  )?.request?.code;
-  expect(emailChangeOtp).toBe('040506');
-  expect(EMAIL_OTP_PATTERN.test(emailChangeOtp ?? '')).toBe(true);
-  expect(EMAIL_OTP_PATTERN.test('123456\n')).toBe(false);
   expect(
     rest.cases
       .filter((item) => item.status === 401 || item.status === 402)
@@ -135,4 +121,34 @@ test('Crockford Base32 short invite code normalization and formatting', () => {
   expect(normalizeInviteCode('K7M4PX9')).toBeNull();
   expect(normalizeInviteCode('K7M4PX9R9')).toBeNull();
   expect(normalizeInviteCode('K7M4_X9R')).toBeNull();
+});
+
+test('system browser handoff only accepts the configured endpoint and exact callback', () => {
+  const origin = 'https://sync.example',
+    code = 'a'.repeat(43),
+    url = `${origin}/sign-in#${code}`,
+    expiresAt = new Date(Date.now() + 30000).toISOString();
+  expect(browserHandoff(origin, { browserUrl: url, expiresAt })).toBe(url);
+  for (const browserUrl of [
+    `${url}?`,
+    url.replace('example', 'example.evil'),
+    url.replace('sign-in', '../sign-in'),
+    url.replace('sync', 'u@sync'),
+  ])
+    expect(() => browserHandoff(origin, { browserUrl, expiresAt })).toThrow();
+  expect(() =>
+    browserHandoff(origin, { browserUrl: url, expiresAt: 'invalid' }),
+  ).toThrow();
+  const callback = `ziegel://auth/callback?code=${code}`;
+  expect(callbackCode(callback)).toBe(code);
+  for (const value of [
+    `${callback}#`,
+    `${callback}&code=${code}`,
+    callback.replace('auth', 'user@auth'),
+  ])
+    expect(callbackCode(value)).toBeNull();
+  expect(accountUrl(origin, 'subscribe', 'abc')).toBe(
+    `${origin}/subscribe#app=abc`,
+  );
+  expect(accountUrl(origin, 'withdraw')).toBe(`${origin}/withdraw`);
 });

@@ -1,31 +1,40 @@
 import type { WorkspaceRole } from './frames.js';
 
-export const EMAIL_OTP_PATTERN = /^[0-9]{6}(?![\s\S])/;
-export interface OtpRequest {
-  email: string;
+export const AUTH_CODE = /^[A-Za-z0-9_-]{43}$/;
+export function browserHandoff(origin: string, result: BrowserHandoffResponse) {
+  const prefix = `${origin}/sign-in#`;
+  if (
+    !result.browserUrl.startsWith(prefix) ||
+    !AUTH_CODE.test(result.browserUrl.slice(prefix.length)) ||
+    !(Date.parse(result.expiresAt) > Date.now())
+  )
+    throw new Error('Invalid or expired sign-in link.');
+  return result.browserUrl;
 }
-export interface OtpRequestResponse {
-  expiresAt: string;
+export function callbackCode(url: string) {
+  const prefix = 'ziegel://auth/callback?code=';
+  const code = url.slice(prefix.length);
+  return url.startsWith(prefix) && AUTH_CODE.test(code) ? code : null;
 }
-export interface OtpVerifyRequest extends OtpRequest {
-  code: string;
+export type AccountPage = 'account' | 'subscribe' | 'cancel' | 'withdraw';
+export function accountUrl(
+  origin: string,
+  page: AccountPage,
+  accountId?: string,
+) {
+  if (page === 'cancel' || page === 'withdraw') return `${origin}/${page}`;
+  if ((page !== 'account' && page !== 'subscribe') || !accountId)
+    throw new Error('Sign in to manage your account.');
+  return `${origin}/${page}#app=${encodeURIComponent(accountId)}`;
 }
-export interface EmailChangeRequest {
-  email: string;
-}
-export type EmailChangeRequestResponse = OtpRequestResponse;
-export interface EmailChangeVerifyRequest extends EmailChangeRequest {
-  code: string;
-}
-export type EmailChangeVerifyResponse = Account;
-export interface PasskeyHandoffRequest {
+export interface BrowserHandoffRequest {
   challenge: string;
 }
-export interface PasskeyHandoffResponse {
+export interface BrowserHandoffResponse {
   browserUrl: string;
   expiresAt: string;
 }
-export interface PasskeyExchangeRequest {
+export interface BrowserExchangeRequest {
   code: string;
   verifier: string;
 }
@@ -51,15 +60,6 @@ export interface AccountBilling {
   graceEndsAt?: string;
   hasCustomer: boolean;
 }
-export interface BillingCheckoutRequest {
-  interval: BillingInterval;
-}
-export interface BillingCheckoutResponse {
-  url: string;
-}
-export interface BillingPortalResponse {
-  url: string;
-}
 export interface AccountStorage {
   blobBytes: number;
   blobQuotaBytes: number;
@@ -76,17 +76,13 @@ export interface BearerSession {
   expiresAt: string;
   user: Account;
 }
-export type OtpVerifyResponse = BearerSession;
-export type PasskeyExchangeResponse = BearerSession;
+
+export type BrowserExchangeResponse = BearerSession;
 export interface MeResponse extends Account {
   billing: AccountBilling;
   storage?: AccountStorage;
   sessionExpiresAt?: string;
 }
-export interface PatchMeRequest {
-  name: string | null;
-}
-export type PatchMeResponse = Account;
 export interface WsTicketRequest {
   workspaceId: string;
 }
@@ -201,7 +197,7 @@ export type PutBlobResponse = BlobMeta;
 
 export const API_ERROR_CODES = [
   'invalid_request',
-  'invalid_otp',
+
   'invalid_exchange_code',
   'unauthenticated',
   'forbidden',
@@ -232,17 +228,10 @@ const workspacesPath = '/v1/workspaces';
 const workspacePath = `${workspacesPath}/:workspaceId`;
 const membersPath = `${workspacePath}/members`;
 const invitesPath = `${workspacePath}/invites`;
-const authApiPath = '/auth/api';
 const staticRoutes = {
-  otpRequest: '/v1/auth/otp/request',
-  otpVerify: '/v1/auth/otp/verify',
-  emailChangeRequest: '/v1/auth/email/request',
-  emailChangeVerify: '/v1/auth/email/verify',
-  passkeyHandoff: '/v1/auth/passkey/handoff',
-  passkeyExchange: '/v1/auth/passkey/exchange',
+  browserHandoff: '/v1/auth/handoff',
+  browserExchange: '/v1/auth/exchange',
   me: '/v1/auth/me',
-  billingCheckout: '/v1/billing/checkout',
-  billingPortal: '/v1/billing/portal',
   wsTicket: '/v1/auth/ws-ticket',
   logout: '/v1/auth/logout',
   websocket: '/v1/ws',
@@ -266,18 +255,6 @@ export const routeTemplates = {
   ready: '/readyz',
   metrics: '/metrics',
   join: '/join/:token',
-  passkey: '/auth/passkey',
-  passkeyStyle: '/auth/passkey/style.css',
-  passkeyClient: '/auth/passkey/client.js',
-  passkeyWebauthn: '/auth/passkey/webauthn.js',
-  passkeyOtpRequest: '/auth/passkey/otp/request',
-  passkeyOtpVerify: '/auth/passkey/otp/verify',
-  passkeyFinish: '/auth/passkey/finish',
-  authApi: authApiPath,
-  passkeyRegisterOptions: `${authApiPath}/passkey/generate-register-options`,
-  passkeyAuthenticateOptions: `${authApiPath}/passkey/generate-authenticate-options`,
-  passkeyVerifyRegistration: `${authApiPath}/passkey/verify-registration`,
-  passkeyVerifyAuthentication: `${authApiPath}/passkey/verify-authentication`,
 } as const;
 
 function fill(template: string, params: Record<string, string>): string {

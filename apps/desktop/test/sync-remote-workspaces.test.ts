@@ -12,8 +12,11 @@ import {
 } from '@ziegel-app/sync-protocol';
 import { DiskSyncStorage } from '../src/main/sync/storage';
 import type { SyncAccount, SyncNotificationEvent } from '../src/shared/ipc';
-
-import { createSyncHarness } from './helpers/sync-harness';
+import {
+  browserSignIn,
+  createSyncHarness,
+  handoff,
+} from './helpers/sync-harness';
 import { trackTempDirs } from './helpers/temp-dir';
 
 const { makeTempDir, removeTempDirs } = trackTempDirs();
@@ -33,14 +36,11 @@ interface MockDocUpdate {
   payload: Uint8Array;
 }
 
-function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
-  const supportPatchMe = options?.supportPatchMe ?? true;
+function startMockSyncServer() {
   const workspaces = new Map<string, HostedWorkspace>();
   const docUpdates = new Map<string, Map<string, MockDocUpdate[]>>();
   const tickets = new Map<string, string>();
-  let currentUser = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
-  let pendingEmailChange: { email: string; code: string } | undefined;
-  const takenEmails = new Set(['taken@example.com']);
+  const currentUser = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
   const sockets = new Set<{
     ws: Bun.ServerWebSocket<{ workspaceId: string }>;
     workspaceId: string;
@@ -76,13 +76,8 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
         if (server.upgrade(request, { data: { workspaceId } })) return;
         return new Response('Upgrade failed', { status: 400 });
       }
-      if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
-        const body = (await request.json()) as { email: string; code: string };
-        currentUser = {
-          id: 'user-1',
-          email: body.email,
-          name: body.email.split('@')[0] || body.email,
-        };
+      if (url.pathname === '/v1/auth/handoff') return handoff(url);
+      if (url.pathname === '/v1/auth/exchange' && request.method === 'POST') {
         return Response.json({
           token: 'test-session-token',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -110,65 +105,6 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             hasCustomer: false,
           },
         });
-      }
-      if (
-        supportPatchMe &&
-        url.pathname === '/v1/auth/me' &&
-        request.method === 'PATCH'
-      ) {
-        const body = (await request.json()) as { name?: string | null };
-        const trimmed = typeof body.name === 'string' ? body.name.trim() : '';
-        currentUser = {
-          ...currentUser,
-          name: trimmed || currentUser.email.split('@')[0] || currentUser.email,
-        };
-        return Response.json(currentUser);
-      }
-      if (
-        url.pathname === '/v1/auth/email/request' &&
-        request.method === 'POST'
-      ) {
-        const body = (await request.json()) as { email: string };
-        const normalized = body.email.trim().toLowerCase();
-        if (takenEmails.has(normalized)) {
-          return Response.json(
-            { code: 'conflict', message: 'Email address is already in use' },
-            { status: 409 },
-          );
-        }
-        pendingEmailChange = { email: normalized, code: '654321' };
-        return Response.json({
-          expiresAt: new Date(Date.now() + 300_000).toISOString(),
-        });
-      }
-      if (
-        url.pathname === '/v1/auth/email/verify' &&
-        request.method === 'POST'
-      ) {
-        const body = (await request.json()) as { email: string; code: string };
-        const normalized = body.email.trim().toLowerCase();
-        if (
-          !pendingEmailChange ||
-          pendingEmailChange.email !== normalized ||
-          pendingEmailChange.code !== body.code
-        ) {
-          return Response.json(
-            { code: 'invalid_otp', message: 'Invalid or expired code' },
-            { status: 401 },
-          );
-        }
-        const prevDefault =
-          currentUser.email.split('@')[0] || currentUser.email;
-        currentUser = {
-          ...currentUser,
-          email: normalized,
-          name:
-            currentUser.name === prevDefault
-              ? normalized.split('@')[0] || normalized
-              : currentUser.name,
-        };
-        pendingEmailChange = undefined;
-        return Response.json(currentUser);
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
         const body = (await request.json()) as { workspaceId: string };
@@ -385,7 +321,7 @@ describe('remote synced workspace discovery & opening across devices', () => {
     expect(server.listCalls).toBe(0);
 
     // Sign in emits onAccount with user
-    const signedIn = await device.sync.verifyOtp('ada@example.com', '123456');
+    const signedIn = await browserSignIn(device.sync);
     expect(signedIn.user?.email).toBe('ada@example.com');
     expect(device.accounts.at(-1)?.user?.email).toBe('ada@example.com');
 
@@ -407,8 +343,8 @@ describe('remote synced workspace discovery & opening across devices', () => {
     const deviceA = await makeDevice(root, 'device-a', server.url);
     const deviceB = await makeDevice(root, 'device-b', server.url);
 
-    await deviceA.sync.verifyOtp('ada@example.com', '123456');
-    await deviceB.sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(deviceA.sync);
+    await browserSignIn(deviceB.sync);
 
     // Create an unsynced local workspace on Device B to verify peekConfig doesn't mutate it
     const localOnly =
@@ -485,203 +421,14 @@ describe('remote synced workspace discovery & opening across devices', () => {
     expect(second.workspace.meta.name).toBe('Beta Paper');
   });
 
-  test('updateNickname persists custom nickname, resets to email default, and surfaces server errors', async () => {
-    const server = startMockSyncServer({ supportPatchMe: true });
-    const root = await makeTempDir('ziegel-nickname-');
-    const device = await makeDevice(root, 'device-a', server.url);
-
-    await device.sync.verifyOtp('ada.lovelace@example.com', '123456');
-    expect((await device.sync.getAccount()).user?.name).toBe('ada.lovelace');
-
-    const renamed = await device.sync.updateNickname('  Ada L.  ');
-    expect(renamed.user?.name).toBe('Ada L.');
-    expect(device.accounts.at(-1)?.user?.name).toBe('Ada L.');
-
-    const reset = await device.sync.updateNickname('');
-    expect(reset.user?.name).toBe('ada.lovelace');
-    expect(device.accounts.at(-1)?.user?.name).toBe('ada.lovelace');
-
-    // Missing PATCH /v1/auth/me must fail rather than inventing local-only state.
-    const brokenServer = startMockSyncServer({ supportPatchMe: false });
-    const brokenDevice = await makeDevice(
-      root,
-      'device-broken',
-      brokenServer.url,
-    );
-    await brokenDevice.sync.verifyOtp('grace@example.com', '123456');
-    await expect(
-      brokenDevice.sync.updateNickname('Grace H.'),
-    ).rejects.toThrow();
-    expect((await brokenDevice.sync.getAccount()).user?.name).toBe('grace');
-
-    // A delayed updateNickname response must not resurrect a signed-out session.
-    const slow = Promise.withResolvers<void>();
-    const slowServer = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === 'POST' && url.pathname === '/v1/auth/otp/verify') {
-          return Response.json({
-            token: 'slow-token',
-            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-            user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
-          });
-        }
-        if (req.method === 'GET' && url.pathname === '/v1/auth/me') {
-          return Response.json({
-            id: 'u-slow',
-            email: 'slow@example.com',
-            name: 'slow',
-            billing: {
-              enabled: false,
-              entitled: true,
-              status: 'none',
-              hasCustomer: false,
-            },
-          });
-        }
-        if (req.method === 'PATCH' && url.pathname === '/v1/auth/me') {
-          await slow.promise;
-          return Response.json({
-            id: 'u-slow',
-            email: 'slow@example.com',
-            name: 'Delayed',
-          });
-        }
-        return new Response(null, { status: 204 });
-      },
-    });
-    try {
-      const slowDevice = await makeDevice(
-        root,
-        'device-slow',
-        `http://127.0.0.1:${slowServer.port}`,
-      );
-      await slowDevice.sync.verifyOtp('slow@example.com', '123456');
-      const pendingRename = slowDevice.sync.updateNickname('Delayed');
-      await slowDevice.sync.signOut();
-      slow.resolve();
-      await expect(pendingRename).rejects.toThrow('superseded');
-      expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
-    } finally {
-      slowServer.stop(true);
-    }
-  });
-
-  test('requestEmailChange and verifyEmailChange update cached account and handle errors safely', async () => {
-    const server = startMockSyncServer();
-    const root = await makeTempDir('ziegel-email-change-');
-    const device = await makeDevice(root, 'device-a', server.url);
-
-    await expect(
-      device.sync.requestEmailChange('new@example.com'),
-    ).rejects.toThrow('Sign in');
-
-    await device.sync.verifyOtp('ada@example.com', '123456');
-    expect((await device.sync.getAccount()).user?.email).toBe(
-      'ada@example.com',
-    );
-
-    await expect(
-      device.sync.requestEmailChange('taken@example.com'),
-    ).rejects.toThrow('already in use');
-
-    const requested = await device.sync.requestEmailChange(
-      '  ada.new@example.com  ',
-    );
-    expect(Date.parse(requested.expiresAt)).toBeGreaterThan(Date.now());
-
-    await expect(
-      device.sync.verifyEmailChange('ada.new@example.com', 'abc'),
-    ).rejects.toThrow('six-digit');
-    await expect(
-      device.sync.verifyEmailChange('ada.new@example.com', '000000'),
-    ).rejects.toThrow('Invalid or expired code');
-
-    const updated = await device.sync.verifyEmailChange(
-      'ada.new@example.com',
-      ' 654321 ',
-    );
-    expect(updated.user).toEqual({
-      id: 'user-1',
-      email: 'ada.new@example.com',
-      name: 'ada.new',
-    });
-    expect(device.accounts.at(-1)?.user).toEqual(updated.user);
-    expect((await device.sync.getAccount()).user).toEqual(updated.user);
-
-    // A delayed verifyEmailChange response must not resurrect a signed-out session.
-    const slow = Promise.withResolvers<void>();
-    const requestStarted = Promise.withResolvers<void>();
-    const slowServer = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === 'POST' && url.pathname === '/v1/auth/otp/verify') {
-          return Response.json({
-            token: 'slow-token',
-            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-            user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
-          });
-        }
-        if (req.method === 'GET' && url.pathname === '/v1/auth/me') {
-          return Response.json({
-            id: 'u-slow',
-            email: 'slow@example.com',
-            name: 'slow',
-            billing: {
-              enabled: false,
-              entitled: true,
-              status: 'none',
-              hasCustomer: false,
-            },
-          });
-        }
-        if (req.method === 'POST' && url.pathname === '/v1/auth/email/verify') {
-          requestStarted.resolve();
-          await slow.promise;
-          return Response.json({
-            id: 'u-slow',
-            email: 'slow.new@example.com',
-            name: 'slow.new',
-          });
-        }
-        return new Response(null, { status: 204 });
-      },
-    });
-    try {
-      const slowDevice = await makeDevice(
-        root,
-        'device-slow',
-        `http://127.0.0.1:${slowServer.port}`,
-      );
-      await slowDevice.sync.verifyOtp('slow@example.com', '123456');
-      const pending = slowDevice.sync.verifyEmailChange(
-        'slow.new@example.com',
-        '123456',
-      );
-      const outcome = pending.catch((error: unknown) => error);
-      await requestStarted.promise;
-      const signingOut = slowDevice.sync.signOut();
-      slow.resolve();
-      await signingOut;
-      expect(await outcome).toEqual(new Error('Sign-in was superseded.'));
-      expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
-    } finally {
-      slowServer.stop(true);
-    }
-  });
-
   test('deleteActiveWorkspace and deleteRemoteWorkspace remove hosted workspaces from server and detach locally', async () => {
     const server = startMockSyncServer();
     const root = await makeTempDir('ziegel-remote-delete-');
     const deviceA = await makeDevice(root, 'device-a', server.url);
     const deviceB = await makeDevice(root, 'device-b', server.url);
 
-    await deviceA.sync.verifyOtp('ada@example.com', '123456');
-    await deviceB.sync.verifyOtp('ada@example.com', '123456');
+    await browserSignIn(deviceA.sync);
+    await browserSignIn(deviceB.sync);
 
     await deviceA.manager.createManagedWorkspace('Alpha Study');
     await deviceA.manager.createNote('notes/keep.md', '# Keep locally');

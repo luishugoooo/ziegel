@@ -1,6 +1,10 @@
-import type { Account, HostedWorkspace } from '@ziegel-app/sync-protocol';
+import type {
+  Account,
+  HostedWorkspace,
+  MeResponse,
+} from '@ziegel-app/sync-protocol';
 
-export type Session = { origin: string; user: Account };
+export type Session = { origin: string; user: Account | MeResponse };
 export type Row = [key: string, value: string | null];
 export type Imported = { name: string; hash: string; size: number };
 export type BlobKind = 'pdf' | 'png' | 'nosco';
@@ -14,8 +18,6 @@ export interface Device {
   rows(scope: string): Promise<Row[]>;
   write(scope: string, rows: Row[]): Promise<void>;
   session(): Promise<Session | null>;
-  code(email: string): Promise<void>;
-  login(email: string, code: string): Promise<Session>;
   logout(): Promise<void>;
   workspaces(): Promise<HostedWorkspace[]>;
   socket(workspace: string): Promise<string>;
