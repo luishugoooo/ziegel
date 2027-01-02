@@ -141,10 +141,12 @@ test('system browser handoff only accepts the configured endpoint and exact call
   ).toThrow();
   const callback = `ziegel://auth/callback?code=${code}`;
   expect(callbackCode(callback)).toBe(code);
+  expect(callbackCode(`ZIEGEL://AUTH/callback?code=${code}`)).toBe(code);
   for (const value of [
     `${callback}#`,
     `${callback}&code=${code}`,
     callback.replace('auth', 'user@auth'),
+    `ziegel://auth/CALLBACK?code=${code}`,
   ])
     expect(callbackCode(value)).toBeNull();
   expect(accountUrl(origin, 'subscribe', 'abc')).toBe(

@@ -141,6 +141,11 @@ export class SyncService {
     { abort: AbortController; promise: Promise<boolean>; rerun: boolean }
   >();
   private handoff?: { endpoint: string; verifier: string; expiresAt: string };
+  private pendingCompletion?: {
+    handoff: { endpoint: string; verifier: string; expiresAt: string };
+    code: string;
+    promise: Promise<SyncAccount>;
+  };
   private cachedAccountState?: {
     endpointUrl: string;
     userId: string;
@@ -332,6 +337,7 @@ export class SyncService {
   async cancelSignIn() {
     this.authRevision++;
     this.handoff = undefined;
+    this.pendingCompletion = undefined;
   }
 
   async handleBillingReturn(
@@ -379,6 +385,7 @@ export class SyncService {
 
   async startBrowserSignIn() {
     this.handoff = undefined;
+    this.pendingCompletion = undefined;
     const revision = ++this.authRevision;
     const endpoint = await this.endpoint();
     const verifier = randomBytes(32).toString('base64url');
@@ -400,30 +407,48 @@ export class SyncService {
   }
 
   async completeBrowserSignIn(code: string) {
-    if (!AUTH_CODE.test(code.trim())) throw new Error('Invalid sign-in code.');
+    const trimmed = code.trim();
+    if (!AUTH_CODE.test(trimmed)) throw new Error('Invalid sign-in code.');
     const revision = this.authRevision;
     const pending = this.handoff;
     if (!pending || Date.parse(pending.expiresAt) <= Date.now())
       throw new Error('Start a new browser sign-in.');
-    const session = await new SyncHttpClient(
-      pending.endpoint,
-    ).exchangeBrowserCode(code.trim(), pending.verifier);
-    if (this.handoff !== pending || revision !== this.authRevision) {
-      await new SyncHttpClient(pending.endpoint, session.token)
-        .logout()
-        .catch(() => {});
-      throw new Error('Sign-in was superseded.');
+    if (
+      this.pendingCompletion &&
+      this.pendingCompletion.handoff === pending &&
+      this.pendingCompletion.code === trimmed
+    ) {
+      return this.pendingCompletion.promise;
     }
-    this.handoff = undefined;
-    // Invalidate any in-flight refresh of the previous credential.
-    await this.saveAccount(pending.endpoint, session, ++this.authRevision);
-    return this.getAccount();
+    const promise = (async () => {
+      const session = await new SyncHttpClient(
+        pending.endpoint,
+      ).exchangeBrowserCode(trimmed, pending.verifier);
+      if (this.handoff !== pending || revision !== this.authRevision) {
+        await new SyncHttpClient(pending.endpoint, session.token)
+          .logout()
+          .catch(() => {});
+        throw new Error('Sign-in was superseded.');
+      }
+      this.handoff = undefined;
+      // Invalidate any in-flight refresh of the previous credential.
+      await this.saveAccount(pending.endpoint, session, ++this.authRevision);
+      return this.getAccount();
+    })();
+    const entry = { handoff: pending, code: trimmed, promise };
+    this.pendingCompletion = entry;
+    try {
+      return await promise;
+    } finally {
+      if (this.pendingCompletion === entry) this.pendingCompletion = undefined;
+    }
   }
 
   async signOut() {
     const revision = ++this.authRevision;
     this.appliedRefreshSeq = ++this.refreshSeq;
     this.handoff = undefined;
+    this.pendingCompletion = undefined;
     this.cachedAccountState = undefined;
     const credential = await this.options.authStore
       .load()

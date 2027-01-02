@@ -27,70 +27,74 @@ afterEach(async () => {
   await removeTempDirs();
 });
 
-const GiB = 1024 ** 3;
-const MiB = 1024 ** 2;
-const KiB = 1024;
+const GB = 1000 ** 3;
+const MB = 1000 ** 2;
+const KB = 1000;
 
 describe('storage usage helpers', () => {
-  test('formatStorageBytes formats binary sizes cleanly across units', () => {
+  test('formatStorageBytes formats decimal SI sizes cleanly across units', () => {
     expect(formatStorageBytes(0)).toBe('0 B');
     expect(formatStorageBytes(-10)).toBe('0 B');
     expect(formatStorageBytes(Number.NaN)).toBe('0 B');
     expect(formatStorageBytes(512)).toBe('512 B');
-    expect(formatStorageBytes(KiB)).toBe('1 KB');
-    expect(formatStorageBytes(1.5 * KiB)).toBe('1.5 KB');
-    expect(formatStorageBytes(512 * KiB)).toBe('512 KB');
-    expect(formatStorageBytes(1023.9 * KiB)).toBe('1 MB');
-    expect(formatStorageBytes(12.4 * MiB)).toBe('12.4 MB');
-    expect(formatStorageBytes(420 * MiB)).toBe('420 MB');
-    expect(formatStorageBytes(1.4 * GiB)).toBe('1.4 GB');
-    expect(formatStorageBytes(2 * GiB)).toBe('2 GB');
-    expect(formatStorageBytes(50 * GiB)).toBe('50 GB');
-    expect(formatStorageBytes(1.25 * 1024 ** 4)).toBe('1.3 TB');
+    expect(formatStorageBytes(KB)).toBe('1 KB');
+    expect(formatStorageBytes(1.5 * KB)).toBe('1.5 KB');
+    expect(formatStorageBytes(512 * KB)).toBe('512 KB');
+    expect(formatStorageBytes(999.9 * KB)).toBe('1 MB');
+    expect(formatStorageBytes(12.4 * MB)).toBe('12.4 MB');
+    expect(formatStorageBytes(420 * MB)).toBe('420 MB');
+    expect(formatStorageBytes(1.4 * GB)).toBe('1.4 GB');
+    expect(formatStorageBytes(2 * GB)).toBe('2 GB');
+    expect(formatStorageBytes(25_000_000_000)).toBe('25 GB');
+    expect(formatStorageBytes(50 * GB)).toBe('50 GB');
+    expect(formatStorageBytes(1.25 * 1000 ** 4)).toBe('1.3 TB');
   });
 
   test('percent, tone, summary, doc visibility, and tooltip handle thresholds', () => {
-    expect(storageUsagePercent(0, 50 * GiB)).toBe(0);
-    expect(storageUsagePercent(25 * GiB, 50 * GiB)).toBe(50);
-    expect(storageUsagePercent(60 * GiB, 50 * GiB)).toBe(100);
+    expect(storageUsagePercent(0, 50 * GB)).toBe(0);
+    expect(storageUsagePercent(25 * GB, 50 * GB)).toBe(50);
+    expect(storageUsagePercent(60 * GB, 50 * GB)).toBe(100);
     expect(storageUsagePercent(10, 0)).toBe(100);
 
-    expect(storageUsageTone(39 * GiB, 50 * GiB)).toBe('normal');
-    expect(storageUsageTone(40 * GiB, 50 * GiB)).toBe('warning');
-    expect(storageUsageTone(47.4 * GiB, 50 * GiB)).toBe('warning');
-    expect(storageUsageTone(47.5 * GiB, 50 * GiB)).toBe('critical');
-    expect(storageUsageTone(50 * GiB, 50 * GiB)).toBe('critical');
+    expect(storageUsageTone(39 * GB, 50 * GB)).toBe('normal');
+    expect(storageUsageTone(40 * GB, 50 * GB)).toBe('warning');
+    expect(storageUsageTone(47.4 * GB, 50 * GB)).toBe('warning');
+    expect(storageUsageTone(47.5 * GB, 50 * GB)).toBe('critical');
+    expect(storageUsageTone(50 * GB, 50 * GB)).toBe('critical');
 
-    expect(storageSummary(1.4 * GiB, 50 * GiB)).toBe('1.4 GB of 50 GB');
-    expect(storageSummary(50 * GiB, 50 * GiB)).toBe('50 GB of 50 GB · Full');
+    expect(storageSummary(1.4 * GB, 25 * GB)).toBe('1.4 GB of 25 GB');
+    expect(storageSummary(25 * GB, 25 * GB)).toBe('25 GB of 25 GB · Full');
 
     expect(
       shouldShowDocStorage({
-        blobBytes: 100 * MiB,
-        blobQuotaBytes: 50 * GiB,
-        docBytes: 10 * MiB,
-        docQuotaBytes: 2 * GiB,
+        blobBytes: 100 * MB,
+        blobQuotaBytes: 25 * GB,
+        docBytes: 10 * MB,
+        docQuotaBytes: 2 * GB,
       }),
     ).toBe(false);
     expect(
       shouldShowDocStorage({
-        blobBytes: 100 * MiB,
-        blobQuotaBytes: 50 * GiB,
-        docBytes: 1.5 * GiB,
-        docQuotaBytes: 2 * GiB,
+        blobBytes: 100 * MB,
+        blobQuotaBytes: 25 * GB,
+        docBytes: 1.5 * GB,
+        docQuotaBytes: 2 * GB,
       }),
     ).toBe(true);
 
     expect(
       storageTooltip({
-        blobBytes: 1.5 * GiB,
-        blobQuotaBytes: 50 * GiB,
-        docBytes: 4 * MiB,
-        docQuotaBytes: 2 * GiB,
+        blobBytes: 1.5 * GB,
+        blobQuotaBytes: 25 * GB,
+        docBytes: 4 * MB,
+        docQuotaBytes: 2 * GB,
       }),
-    ).toBe('Files: 1.5 GB of 50 GB · Notes & history: 4 MB of 2 GB');
+    ).toBe('Files: 1.5 GB of 25 GB · Notes & history: 4 MB of 2 GB');
   });
 });
+
+const GiB = 1024 ** 3;
+const MiB = 1024 ** 2;
 
 function startStorageMockServer() {
   const user = { id: 'user-1', email: 'ada@example.com', name: 'ada' };

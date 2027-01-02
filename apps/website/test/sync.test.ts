@@ -4,6 +4,8 @@ import { syncOrigin } from '../src/lib/links';
 
 test('public account links point at a validated origin and expose declarations without login', async () => {
   expect(syncOrigin()).toBe('https://sync.ziegel.app');
+  expect(syncOrigin('')).toBe('https://sync.ziegel.app');
+  expect(syncOrigin('   ')).toBe('https://sync.ziegel.app');
   expect(syncOrigin('http://localhost:8787/')).toBe('http://localhost:8787');
   for (const url of [
     'https://u@sync.example',

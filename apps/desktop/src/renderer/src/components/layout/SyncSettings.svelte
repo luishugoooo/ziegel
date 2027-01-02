@@ -29,7 +29,9 @@
     }
   }
 
-  onMount(() => { void run(() => syncStore.refreshAccount()); });
+  onMount(() => {
+    void syncStore.refreshAccount({ force: true });
+  });
 
 </script>
 

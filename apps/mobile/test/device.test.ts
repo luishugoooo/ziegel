@@ -40,6 +40,8 @@ let browserUrl = '';
 let challenge = '';
 let credential = '';
 let beforeUnauthorized: (() => void) | undefined;
+let beforeMeResponse: (() => void) | undefined;
+let meUserOverride: { id: string; name: string; email: string } | undefined;
 const stored = new Map<string, string>();
 const issued = {
   user: { id: 'ada', name: 'Ada', email: 'ada@example.test' },
@@ -73,8 +75,12 @@ mock.module('expo/fetch', () => ({
       beforeUnauthorized = undefined;
       return new Response(null, { status: 401 });
     }
+    if (beforeMeResponse) {
+      beforeMeResponse();
+      beforeMeResponse = undefined;
+    }
     return Response.json({
-      ...issued.user,
+      ...(meUserOverride ?? issued.user),
       billing: { enabled: true, entitled: false },
     });
   },
@@ -137,6 +143,27 @@ test('a late 401 cannot remove a new credential for the same mobile account', as
   beforeUnauthorized = () => {};
   expect(await refreshSession()).toBeNull();
   expect(stored.size).toBe(0);
+});
+test('refreshSession persists profile updates and does not resurrect a signed-out session', async () => {
+  await login.start();
+  await login.finish('a'.repeat(43));
+  meUserOverride = {
+    id: 'ada',
+    name: 'Ada Lovelace',
+    email: 'ada2@example.test',
+  };
+  const refreshed = await refreshSession();
+  expect(refreshed?.user.name).toBe('Ada Lovelace');
+  expect(await device.session()).toEqual({
+    origin: 'https://sync.ziegel.app',
+    user: { id: 'ada', name: 'Ada Lovelace', email: 'ada2@example.test' },
+  });
+  beforeMeResponse = () => {
+    stored.delete('ziegel.session');
+  };
+  expect(await refreshSession()).toBeNull();
+  expect(stored.size).toBe(0);
+  meUserOverride = undefined;
 });
 const hash = 'a'.repeat(64);
 

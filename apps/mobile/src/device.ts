@@ -1,3 +1,12 @@
+import {
+  type AccountPage,
+  accountUrl,
+  type InvitePreviewResponse,
+  type ListWorkspacesResponse,
+  type MeResponse,
+  routes,
+  type WsTicketResponse,
+} from '@ziegel-app/sync-protocol';
 import { fromByteArray } from 'base64-js';
 import { fetch } from 'expo/fetch';
 import {
@@ -12,15 +21,6 @@ import { File, FileMode, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { openDatabaseSync } from 'expo-sqlite';
 import { Linking } from 'react-native';
-import {
-  type AccountPage,
-  accountUrl,
-  type InvitePreviewResponse,
-  type ListWorkspacesResponse,
-  type MeResponse,
-  routes,
-  type WsTicketResponse,
-} from '../../../packages/sync-protocol/src/rest';
 import type { BlobKind, Device, Session } from './api';
 import { handoff } from './handoff';
 
@@ -203,21 +203,47 @@ export const login = handoff(SYNC_URL, {
     ),
 });
 export async function refreshSession() {
-  const session = await device.session();
-  if (!session) return null;
+  const raw = await SecureStore.getItemAsync(authKey);
+  if (!raw) return null;
+  const current = JSON.parse(raw) as Session & {
+    token: string;
+    expiresAt?: string;
+  };
+  if (current.origin !== SYNC_URL) return null;
   try {
     const user = await request<MeResponse>(routes.me);
-    return { origin: SYNC_URL, user };
+    let matched = false;
+    await updateCredentials(async () => {
+      const latestRaw = await SecureStore.getItemAsync(authKey);
+      if (!latestRaw) return;
+      const latest = JSON.parse(latestRaw) as Session & {
+        token: string;
+        expiresAt?: string;
+      };
+      if (latest.token !== current.token || latest.origin !== SYNC_URL) return;
+      matched = true;
+      await SecureStore.setItemAsync(
+        authKey,
+        JSON.stringify({
+          ...latest,
+          user: { id: user.id, email: user.email, name: user.name },
+          ...(user.sessionExpiresAt
+            ? { expiresAt: user.sessionExpiresAt }
+            : {}),
+        }),
+      );
+    });
+    return matched ? { origin: SYNC_URL, user } : await device.session();
   } catch (error) {
     if (error instanceof SessionExpired) {
       await updateCredentials(async () => {
-        const raw = await SecureStore.getItemAsync(authKey);
-        if (raw && JSON.parse(raw).token === error.rejected)
+        const latestRaw = await SecureStore.getItemAsync(authKey);
+        if (latestRaw && JSON.parse(latestRaw).token === error.rejected)
           await SecureStore.deleteItemAsync(authKey);
       });
       return device.session();
     }
-    return session;
+    return device.session();
   }
 }
 export async function openAccount(page: AccountPage) {

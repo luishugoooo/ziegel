@@ -2,8 +2,8 @@ export const githubUrl = 'https://github.com/luishugoooo/ziegel';
 export const releasesUrl = 'https://github.com/luishugoooo/ziegel/releases';
 export const noscoUrl = 'https://github.com/luishugoooo/nosco';
 
-export function syncOrigin(value = 'https://sync.ziegel.app') {
-  const url = new URL(value);
+export function syncOrigin(value?: string) {
+  const url = new URL(value?.trim() || 'https://sync.ziegel.app');
   if (
     (url.protocol !== 'https:' &&
       !(url.protocol === 'http:' && url.hostname === 'localhost')) ||

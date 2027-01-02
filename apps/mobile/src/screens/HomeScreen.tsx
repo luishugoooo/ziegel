@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { type AccountBilling, callbackCode } from '@ziegel-app/sync-protocol';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,7 +12,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import { callbackCode } from '../../../../packages/sync-protocol/src/rest';
 import type { Session } from '../api';
 import { Icon } from '../components/Icon';
 import { LoginSheet, NameSheet } from '../components/Sheets';
@@ -32,6 +32,28 @@ import {
 } from '../workspace/workspace';
 
 let initialLinkRead = false;
+
+function billingStatusLabel(billing: AccountBilling | undefined): string {
+  if (!billing?.enabled) return '';
+  switch (billing.status) {
+    case 'active':
+    case 'trialing':
+      return billing.plan?.kind === 'yearly-pass'
+        ? 'Yearly pass'
+        : 'Monthly plan';
+    case 'comped':
+      return 'Complimentary access';
+    case 'past_due':
+      return billing.entitled ? 'Payment issue' : 'Payment overdue';
+    case 'unpaid':
+      return 'Payment failed';
+    case 'canceled':
+      return 'Subscription ended';
+    default:
+      return 'No active plan';
+  }
+}
+
 export function HomeScreen({
   onOpenWorkspace,
   pendingInvite,
@@ -47,31 +69,53 @@ export function HomeScreen({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
   const [invite, setInvite] = useState(pendingInvite);
-  const [loaded, setLoaded] = useState(false);
+  const mountedRef = useRef(true);
+  const sequenceRef = useRef(0);
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
   const user = session?.user;
   const details = user && 'billing' in user ? user : null;
+  const billingLabel = billingStatusLabel(details?.billing);
+  const needsBillingPortal =
+    details?.billing.enabled &&
+    (details.billing.status === 'past_due' ||
+      details.billing.status === 'unpaid');
+
+  const refresh = useCallback(() => {
+    const id = ++sequenceRef.current;
+    void refreshSession()
+      .then((result) => {
+        if (mountedRef.current && id === sequenceRef.current)
+          setSession(result);
+      })
+      .catch((e) => {
+        if (mountedRef.current)
+          setError(e instanceof Error ? e.message : String(e));
+      });
+  }, []);
+
   useEffect(() => {
-    if (!loaded) return;
-    let active = true;
-    let sequence = 0;
-    function refresh() {
-      const id = ++sequence;
-      void refreshSession()
-        .then((result) => {
-          if (active && id === sequence) setSession(result);
-        })
-        .catch((e) => setError(String(e)));
-    }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     function handle(url: string) {
       const code = callbackCode(url);
       if (code)
         void login
           .finish(code)
           .then(() => {
+            if (!mountedRef.current) return;
             setDialog('');
             refresh();
           })
-          .catch((e) => setError(String(e)));
+          .catch((e) => {
+            if (mountedRef.current)
+              setError(e instanceof Error ? e.message : String(e));
+          });
       const match = /^ziegel:\/\/join\/([A-Za-z0-9_-]{43})$/.exec(url);
       if (match) setInvite(match[1]);
       if (
@@ -79,22 +123,20 @@ export function HomeScreen({
       )
         refresh();
     }
-    refresh();
     const links = Linking.addEventListener('url', (event) => handle(event.url));
     const app = AppState.addEventListener('change', (value) => {
       if (value === 'active') refresh();
     });
     void Linking.getInitialURL().then((url) => {
-      if (!active || initialLinkRead) return;
+      if (!mountedRef.current || initialLinkRead) return;
       initialLinkRead = true;
       if (url) handle(url);
     });
     return () => {
-      active = false;
       links.remove();
       app.remove();
     };
-  }, [loaded]);
+  }, [refresh]);
   useEffect(() => {
     if (!invite || !session) return;
     setInvite('');
@@ -109,16 +151,21 @@ export function HomeScreen({
               text: 'Join',
               onPress: () => {
                 void joinInvite(invite)
-                  .then(refreshSession)
-                  .then(setSession)
-                  .catch((e) => setError(String(e)));
+                  .then(() => refresh())
+                  .catch((e) => {
+                    if (mountedRef.current)
+                      setError(e instanceof Error ? e.message : String(e));
+                  });
               },
             },
           ],
         ),
       )
-      .catch((e) => setError(String(e)));
-  }, [invite, session]);
+      .catch((e) => {
+        if (mountedRef.current)
+          setError(e instanceof Error ? e.message : String(e));
+      });
+  }, [invite, session, refresh]);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,29 +173,31 @@ export function HomeScreen({
       .then(([savedLocal, savedSession]) => {
         if (cancelled) return;
         setLocal(JSON.parse(savedLocal ?? '[]') as WorkspaceRef[]);
-        setSession(savedSession);
+        if (sequenceRef.current === 0) setSession(savedSession);
+        if (savedSession) refresh();
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (!cancelled) {
-          setBusy(false);
-          setLoaded(true);
-        }
+        if (!cancelled) setBusy(false);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refresh]);
 
+  const sessionOrigin = session?.origin;
+  const sessionUserId = session?.user.id;
   useEffect(() => {
-    if (!session) {
+    if (!sessionOrigin || !sessionUserId) {
       setHosted([]);
       return;
     }
+    const current = sessionRef.current;
+    if (!current) return;
     let cancelled = false;
-    const key = accountKey(session);
+    const key = accountKey(current);
     async function load() {
       const cache = await device.read('home', key);
       if (cancelled) return;
@@ -167,12 +216,13 @@ export function HomeScreen({
       }
     }
     void load().catch((error) => {
-      if (!cancelled) setError(String(error));
+      if (!cancelled)
+        setError(error instanceof Error ? error.message : String(error));
     });
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [sessionOrigin, sessionUserId]);
 
   async function openRef(ref: WorkspaceRef, remote = false, create = false) {
     setBusy(true);
@@ -230,12 +280,24 @@ export function HomeScreen({
               <Pressable
                 disabled={busy}
                 onPress={() => {
+                  sequenceRef.current++;
                   setBusy(true);
                   void device
                     .logout()
-                    .then(() => setSession(null))
-                    .catch((error) => setError(String(error)))
-                    .finally(() => setBusy(false));
+                    .then(() => {
+                      if (mountedRef.current) setSession(null);
+                    })
+                    .catch((error) => {
+                      if (mountedRef.current)
+                        setError(
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                        );
+                    })
+                    .finally(() => {
+                      if (mountedRef.current) setBusy(false);
+                    });
                 }}
                 style={({ pressed }) => [
                   styles.ghostButton,
@@ -271,8 +333,8 @@ export function HomeScreen({
             <Text
               style={[styles.accountEmail, { color: theme.mutedForeground }]}
             >
-              {session.user.name} · {session.user.email}{' '}
-              {details?.billing.status}
+              {session.user.name} · {session.user.email}
+              {billingLabel ? ` · ${billingLabel}` : ''}
             </Text>
           ) : null}
 
@@ -298,7 +360,14 @@ export function HomeScreen({
               }
             />
           ) : null}
-          {details?.billing.enabled && !details.billing.entitled ? (
+          {needsBillingPortal ? (
+            <PrimaryButton
+              title="Manage billing"
+              onPress={() =>
+                void openAccount('account').catch((e) => setError(String(e)))
+              }
+            />
+          ) : details?.billing.enabled && !details.billing.entitled ? (
             <PrimaryButton
               title="Subscribe to Ziegel Sync"
               onPress={() =>
@@ -436,9 +505,10 @@ export function HomeScreen({
             setDialog('');
           }}
           onDone={(next) => {
+            sequenceRef.current++;
             setSession(next);
-            void refreshSession().then(setSession);
             setDialog('');
+            refresh();
           }}
         />
       ) : null}
