@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import type { Session } from '../api';
 import { Icon } from '../components/Icon';
-import { LoginSheet, NameSheet } from '../components/Sheets';
+import { NameSheet } from '../components/Sheets';
 import { ErrorBanner, IconButton, PrimaryButton } from '../components/Ui';
 import {
   device,
@@ -65,7 +65,7 @@ export function HomeScreen({
   const [local, setLocal] = useState<WorkspaceRef[]>([]);
   const [hosted, setHosted] = useState<WorkspaceRef[]>([]);
   const [session, setSession] = useState<Session | null>(null);
-  const [dialog, setDialog] = useState<'' | 'login' | 'create'>('');
+  const [dialog, setDialog] = useState<'' | 'create'>('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
   const [invite, setInvite] = useState(pendingInvite);
@@ -107,9 +107,10 @@ export function HomeScreen({
       if (code)
         void login
           .finish(code)
-          .then(() => {
+          .then((next) => {
             if (!mountedRef.current) return;
-            setDialog('');
+            sequenceRef.current++;
+            setSession(next);
             refresh();
           })
           .catch((e) => {
@@ -341,12 +342,24 @@ export function HomeScreen({
                 title="Sign in"
                 disabled={busy}
                 onPress={() => {
+                  setError('');
                   setBusy(true);
                   void login
                     .start()
-                    .then(() => setDialog('login'))
-                    .catch((e) => setError(String(e)))
-                    .finally(() => setBusy(false));
+                    .then((result) => {
+                      if (!mountedRef.current || result.status !== 'signed-in')
+                        return;
+                      sequenceRef.current++;
+                      setSession(result.session);
+                      refresh();
+                    })
+                    .catch((e) => {
+                      if (mountedRef.current)
+                        setError(e instanceof Error ? e.message : String(e));
+                    })
+                    .finally(() => {
+                      if (mountedRef.current) setBusy(false);
+                    });
                 }}
               />
             )}
@@ -523,21 +536,6 @@ export function HomeScreen({
           onSave={(name) =>
             void openRef({ id: crypto.randomUUID(), name }, false, true)
           }
-        />
-      ) : null}
-
-      {dialog === 'login' ? (
-        <LoginSheet
-          onClose={() => {
-            void login.cancel();
-            setDialog('');
-          }}
-          onDone={(next) => {
-            sequenceRef.current++;
-            setSession(next);
-            setDialog('');
-            refresh();
-          }}
         />
       ) : null}
     </View>

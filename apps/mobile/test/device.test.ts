@@ -37,6 +37,13 @@ mock.module('expo-sqlite', () => ({
   }),
 }));
 let browserUrl = '';
+let authUrl = '';
+let authRedirectUrl = '';
+let authSessionOutcome: { type: 'success'; url: string } | { type: 'cancel' } =
+  {
+    type: 'success',
+    url: `ziegel://auth/callback?code=${'a'.repeat(43)}`,
+  };
 let challenge = '';
 let credential = '';
 let beforeUnauthorized: (() => void) | undefined;
@@ -108,6 +115,14 @@ mock.module('expo-secure-store', () => ({
     stored.delete(key);
   },
 }));
+mock.module('expo-web-browser', () => ({
+  async openAuthSessionAsync(url: string, redirectUrl?: string) {
+    authUrl = url;
+    authRedirectUrl = redirectUrl ?? '';
+    return authSessionOutcome;
+  },
+  dismissAuthSession() {},
+}));
 mock.module('react-native', () => ({
   Linking: {
     async openURL(value: string) {
@@ -118,11 +133,15 @@ mock.module('react-native', () => ({
 const { device, login, openAccount, refreshSession } = await import(
   '../src/device'
 );
-test('mobile binds an S256 exchange to secure storage, refreshes billing and logs out', async () => {
-  await login.start();
+test('mobile binds an S256 auth session to secure storage, refreshes billing and logs out', async () => {
+  const started = await login.start();
+  expect(started).toEqual({
+    status: 'signed-in',
+    session: { origin: 'https://sync.ziegel.app', user: issued.user },
+  });
   expect(challenge).toHaveLength(43);
-  expect(browserUrl).toContain('/sign-in#');
-  await login.finish('a'.repeat(43));
+  expect(authUrl).toContain('/sign-in#');
+  expect(authRedirectUrl).toBe('ziegel://auth/callback');
   expect(await device.session()).not.toHaveProperty('token');
   expect(await refreshSession()).toHaveProperty('user.billing.entitled', false);
   await openAccount('subscribe');
@@ -132,9 +151,20 @@ test('mobile binds an S256 exchange to secure storage, refreshes billing and log
   expect(credential).toBe(`Bearer ${issued.token}`);
   expect(stored.size).toBe(0);
 });
+test('mobile cancels cleanly when auth session is dismissed', async () => {
+  authSessionOutcome = { type: 'cancel' };
+  try {
+    expect(await login.start()).toEqual({ status: 'canceled' });
+    expect(stored.size).toBe(0);
+  } finally {
+    authSessionOutcome = {
+      type: 'success',
+      url: `ziegel://auth/callback?code=${'a'.repeat(43)}`,
+    };
+  }
+});
 test('a late 401 cannot remove a new credential for the same mobile account', async () => {
   await login.start();
-  await login.finish('a'.repeat(43));
   beforeUnauthorized = () => {
     const session = JSON.parse(stored.get('ziegel.session') ?? '{}');
     stored.set('ziegel.session', JSON.stringify({ ...session, token: 'new' }));
@@ -146,7 +176,6 @@ test('a late 401 cannot remove a new credential for the same mobile account', as
 });
 test('refreshSession persists profile updates and does not resurrect a signed-out session', async () => {
   await login.start();
-  await login.finish('a'.repeat(43));
   meUserOverride = {
     id: 'ada',
     name: 'Ada Lovelace',
