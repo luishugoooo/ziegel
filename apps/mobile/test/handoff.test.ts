@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { handoff } from '../src/handoff';
+import { type HandoffOpenResult, handoff } from '../src/handoff';
 
-function fixture() {
+function fixture(openResult?: (url: string) => Promise<HandoffOpenResult>) {
   const origin = 'https://sync.example.test';
   let pending: Parameters<Parameters<typeof handoff>[1]['write']>[0] = null;
   const result = Promise.withResolvers<{
@@ -10,6 +10,7 @@ function fixture() {
     expiresAt: string;
   }>();
   const saved: string[] = [];
+  let dismissed = 0;
   const exchange = Promise.withResolvers<void>();
   const session = {
     user: { id: 'id', email: 'a@example.org', name: 'A' },
@@ -28,6 +29,10 @@ function fixture() {
     },
     async open(url) {
       expect(url).not.toContain('verifier');
+      return openResult ? openResult(url) : undefined;
+    },
+    dismiss() {
+      dismissed++;
     },
     async read() {
       return pending;
@@ -44,16 +49,76 @@ function fixture() {
       saved.push(value.token);
     },
   });
-  return { client, result, session, exchange, saved };
+  return {
+    client,
+    result,
+    session,
+    exchange,
+    saved,
+    get pending() {
+      return pending;
+    },
+    get dismissed() {
+      return dismissed;
+    },
+  };
 }
 test('mobile consumes the pending verifier once and keeps credentials out of UI state', async () => {
   const { client, result, session, saved } = fixture();
-  await client.start();
+  expect(await client.start()).toEqual({ status: 'pending' });
   result.resolve(session);
   const account = await client.finish('a'.repeat(43));
   expect(account).not.toHaveProperty('token');
   expect(saved).toEqual(['secret']);
   await expect(client.finish('a'.repeat(43))).rejects.toThrow();
+});
+test('mobile completes auth session directly from callback URL', async () => {
+  const code = 'a'.repeat(43);
+  const { client, result, session, saved } = fixture(async () => ({
+    type: 'success',
+    url: `ziegel://auth/callback?code=${code}`,
+  }));
+  result.resolve(session);
+  const outcome = await client.start();
+  expect(outcome).toEqual({
+    status: 'signed-in',
+    session: { origin: 'https://sync.example.test', user: session.user },
+  });
+  expect(saved).toEqual(['secret']);
+});
+test('mobile clears pending handoff when auth session is canceled', async () => {
+  const ctx = fixture(async () => ({ type: 'cancel' }));
+  expect(await ctx.client.start()).toEqual({ status: 'canceled' });
+  expect(ctx.pending).toBeNull();
+  await expect(ctx.client.finish('a'.repeat(43))).rejects.toThrow();
+});
+test('mobile rejects malformed auth session callback URLs and clears pending handoff', async () => {
+  const ctx = fixture(async () => ({
+    type: 'success',
+    url: 'ziegel://auth/callback?code=bad',
+  }));
+  await expect(ctx.client.start()).rejects.toThrow('valid callback');
+  expect(ctx.pending).toBeNull();
+});
+test('mobile dismisses auth session if completed externally via deep link', async () => {
+  const opened = Promise.withResolvers<void>();
+  const authWindow = Promise.withResolvers<HandoffOpenResult>();
+  const ctx = fixture(() => {
+    opened.resolve();
+    return authWindow.promise;
+  });
+  const started = ctx.client.start();
+  await opened.promise;
+  ctx.result.resolve(ctx.session);
+  const account = await ctx.client.finish('a'.repeat(43));
+  expect(account).toEqual({
+    origin: 'https://sync.example.test',
+    user: ctx.session.user,
+  });
+  expect(ctx.dismissed).toBeGreaterThanOrEqual(2);
+  authWindow.resolve({ type: 'dismiss' });
+  expect(await started).toEqual({ status: 'canceled' });
+  expect(ctx.saved).toEqual(['secret']);
 });
 test('mobile deduplicates concurrent finish calls for the same handoff code', async () => {
   const { client, result, session, saved, exchange } = fixture();

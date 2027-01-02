@@ -20,6 +20,7 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { File, FileMode, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { openDatabaseSync } from 'expo-sqlite';
+import { dismissAuthSession, openAuthSessionAsync } from 'expo-web-browser';
 import { Linking } from 'react-native';
 import type { BlobKind, Device, Session } from './api';
 import { handoff } from './handoff';
@@ -166,6 +167,7 @@ function updateCredentials(write: () => Promise<void>) {
   return result;
 }
 const pendingKey = 'ziegel.pending';
+const authCallbackUrl = 'ziegel://auth/callback';
 function safe(value: string) {
   return value.replaceAll('/', '_').replaceAll('+', '-').replaceAll('=', '');
 }
@@ -182,8 +184,11 @@ export const login = handoff(SYNC_URL, {
     };
   },
   start: (challenge) => request(routes.browserHandoff, { challenge }, true),
-  async open(url) {
-    await Linking.openURL(url);
+  open: (url) => openAuthSessionAsync(url, authCallbackUrl),
+  dismiss() {
+    void Promise.resolve()
+      .then(() => dismissAuthSession())
+      .catch(() => {});
   },
   async read() {
     return JSON.parse((await SecureStore.getItemAsync(pendingKey)) ?? 'null');

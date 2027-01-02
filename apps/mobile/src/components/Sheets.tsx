@@ -20,8 +20,7 @@ import {
   type TextInputSelectionChangeEvent,
   View,
 } from 'react-native';
-import type { Jump, Session } from '../api';
-import { login } from '../device';
+import type { Jump } from '../api';
 import { useTheme } from '../theme';
 import {
   activeCommentMention,
@@ -50,45 +49,6 @@ import {
 } from './Ui';
 
 const CITE_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 } as const;
-
-export function LoginSheet({
-  onDone,
-  onClose,
-}: {
-  onDone: (session: Session) => void;
-  onClose: () => void;
-}) {
-  const theme = useTheme();
-  const [code, setCode] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  return (
-    <SheetModal title="Continue in your browser" onClose={onClose}>
-      {error ? <Text style={{ color: theme.destructive }}>{error}</Text> : null}
-      <Field
-        label="Or paste the code from your browser"
-        theme={theme}
-        value={code}
-        onChangeText={setCode}
-        autoCorrect={false}
-        autoCapitalize="none"
-      />
-      <PrimaryButton
-        title="Continue"
-        disabled={busy || !code.trim()}
-        onPress={() => {
-          setBusy(true);
-          void login
-            .finish(code.trim())
-            .then(onDone)
-            .catch((e) => setError(String(e)))
-            .finally(() => setBusy(false));
-        }}
-      />
-      <PrimaryButton title="Cancel" secondary onPress={onClose} />
-    </SheetModal>
-  );
-}
 
 export function NameSheet({
   title,
